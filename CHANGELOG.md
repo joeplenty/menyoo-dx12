@@ -2,6 +2,13 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## Unreleased
+
+### Fixes & Improvements
+- **Expanded Skin Browser:** Removed the 256-model truncation, grouped results by player, civilian, and animal categories, improved animal classification for unnamed models, and show full 64-bit hashes in fallback names and search.
+- **DXGI Proxy Chaining:** Skip chaining a previous Menyoo proxy found as `dxgi.dll.bak`, preventing duplicate overlays and ensuring the updated trainer/catalog is used once.
+- **Persistent Population & Diagnostics:** Save ped/traffic density and disable toggles in `menyooConfig.ini`, apply them when the game hook starts, and make proxy file logging configurable from Settings.
+
 ## v2.0.1 — Real-Time 3D Body Fat / Muscle Sculptor Fix
 
 ### Fixes & Improvements

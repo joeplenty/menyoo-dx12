@@ -482,6 +482,11 @@ pub struct MenyooConfig {
     pub show_description_bar: bool,
     pub uptime_badge: bool,
     pub quick_hotkeys: bool,
+    pub proxy_log_enabled: bool,
+    pub ped_density: f32,
+    pub veh_density: f32,
+    pub disable_all_npcs: bool,
+    pub disable_all_traffic: bool,
 
     pub vision_preset: usize,
     pub vision_strength: f32,
@@ -707,6 +712,11 @@ impl Default for MenyooConfig {
             show_description_bar: false,
             uptime_badge: false,
             quick_hotkeys: true,
+            proxy_log_enabled: true,
+            ped_density: 1.0,
+            veh_density: 1.0,
+            disable_all_npcs: false,
+            disable_all_traffic: false,
             vision_preset: 0,
             vision_strength: 0.75,
             vision_exposure: 0.0,
@@ -962,6 +972,23 @@ impl MenyooConfig {
                 ("hud", "show_description_bar") => cfg.show_description_bar = b(),
                 ("hud", "uptime_badge") => cfg.uptime_badge = b(),
                 ("settings", "quick_hotkeys") => cfg.quick_hotkeys = b(),
+                ("diagnostics", "proxy_log") => cfg.proxy_log_enabled = b(),
+                ("population", "ped_density") => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        cfg.ped_density = value.clamp(0.0, 3.0);
+                    }
+                }
+                ("population", "veh_density") => {
+                    if let Ok(value) = v.parse::<f32>()
+                        && value.is_finite()
+                    {
+                        cfg.veh_density = value.clamp(0.0, 3.0);
+                    }
+                }
+                ("population", "disable_all_npcs") => cfg.disable_all_npcs = b(),
+                ("population", "disable_all_traffic") => cfg.disable_all_traffic = b(),
                 ("freecam", "forward") => if let Some(vk) = parse_vk_any(v) { cfg.freecam_fwd_vk = vk; },
                 ("freecam", "backward") => if let Some(vk) = parse_vk_any(v) { cfg.freecam_back_vk = vk; },
                 ("freecam", "left") => if let Some(vk) = parse_vk_any(v) { cfg.freecam_left_vk = vk; },
@@ -1061,6 +1088,13 @@ impl MenyooConfig {
              show_instructional = {}\n\
              show_description_bar = {}\n\
              uptime_badge = {}\n\n\
+             [diagnostics]\n\
+             proxy_log = {}\n\n\
+             [population]\n\
+             ped_density = {:.2}\n\
+             veh_density = {:.2}\n\
+             disable_all_npcs = {}\n\
+             disable_all_traffic = {}\n\n\
              [freecam]\n\
              forward = {}\n\
              backward = {}\n\
@@ -1143,6 +1177,11 @@ impl MenyooConfig {
             b(self.show_instructional),
             b(self.show_description_bar),
             b(self.uptime_badge),
+            b(self.proxy_log_enabled),
+            self.ped_density.clamp(0.0, 3.0),
+            self.veh_density.clamp(0.0, 3.0),
+            b(self.disable_all_npcs),
+            b(self.disable_all_traffic),
             vk_name(self.freecam_fwd_vk),
             vk_name(self.freecam_back_vk),
             vk_name(self.freecam_left_vk),
@@ -1188,4 +1227,46 @@ pub fn resolve_stuff_dir() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("menyooStuff")))
         .unwrap_or_else(|| PathBuf::from("menyooStuff"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn population_and_proxy_logging_settings_roundtrip() {
+        let dir = tempfile::tempdir().expect("create config test directory");
+        let config = MenyooConfig {
+            proxy_log_enabled: false,
+            ped_density: 2.35,
+            veh_density: 0.65,
+            disable_all_npcs: true,
+            disable_all_traffic: false,
+            ..MenyooConfig::default()
+        };
+
+        config.save(dir.path()).expect("save config");
+        let loaded = MenyooConfig::load(dir.path());
+
+        assert!(!loaded.proxy_log_enabled);
+        assert!((loaded.ped_density - 2.35).abs() < 0.001);
+        assert!((loaded.veh_density - 0.65).abs() < 0.001);
+        assert!(loaded.disable_all_npcs);
+        assert!(!loaded.disable_all_traffic);
+    }
+
+    #[test]
+    fn population_config_clamps_values_and_ignores_non_finite_values() {
+        let dir = tempfile::tempdir().expect("create config test directory");
+        std::fs::write(
+            dir.path().join("menyooConfig.ini"),
+            "[population]\nped_density = 4.5\nveh_density = NaN\n",
+        )
+        .expect("write config");
+
+        let loaded = MenyooConfig::load(dir.path());
+
+        assert_eq!(loaded.ped_density, 3.0);
+        assert_eq!(loaded.veh_density, 1.0);
+    }
 }

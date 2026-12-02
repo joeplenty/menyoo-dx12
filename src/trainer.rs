@@ -31,11 +31,102 @@ pub struct PropCatalogEntry {
     pub hash64: u64,
 }
 
+/// Broad category used to organize discovered ped models in the skin browser.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PedCatalogCategory {
+    Player,
+    Npc,
+    Animal,
+}
+
+impl PedCatalogCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Player => "Story & Player Skins",
+            Self::Npc => "NPCs & Civilians",
+            Self::Animal => "Animals & Wildlife",
+        }
+    }
+}
+
+fn is_generic_ped_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_lowercase().as_str(),
+        "player"
+            | "jogador"
+            | "player character"
+            | "personagem do jogador"
+            | "character"
+            | "personagem"
+            | "ped"
+            | "npc"
+            | "civilian"
+            | "citizen"
+            | "animal"
+            | "wildlife"
+            | "law officer"
+    )
+}
+
+fn resolve_ped_name(
+    hash64: u64,
+    inline_name: Option<String>,
+    gxt_name: Option<String>,
+) -> Option<String> {
+    inline_name
+        .filter(|name| !is_generic_ped_name(name))
+        .or_else(|| gxt_name.filter(|name| !is_generic_ped_name(name)))
+        .or_else(|| {
+            let model = super::ped_names::lookup(hash64)?;
+            let display = model.display_name.filter(|name| !is_generic_ped_name(name));
+            Some(match display {
+                Some(display) => format!("{display} ({})", model.model_name),
+                None => model.model_name.to_owned(),
+            })
+        })
+}
+
 /// Live ped entry discovered from `g_ModelInfoHashTable` (`MI_TYPE_PED == 6`).
 #[derive(Clone, Debug)]
 pub struct PedCatalogEntry {
     pub name: String,
     pub hash64: u64,
+    pub category: PedCatalogCategory,
+    pub has_display_name: bool,
+    pub is_loaded: bool,
+    pub is_law: bool,
+}
+
+fn classify_ped_category(
+    name: &str,
+    extents: Option<[f32; 3]>,
+    is_law: bool,
+) -> PedCatalogCategory {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("player") || lower.trim() == "jogador" {
+        return PedCatalogCategory::Player;
+    }
+
+    let animal_name = [
+        "animal", "wildlife", "bird", "dog", "cat", "fish", "gator", "alligator", "deer",
+        "shark", "boar", "cow", "pig", "horse", "snake", "turtle", "whale", "rat", "rabbit",
+        "coyote", "wolf", "panther", "lion", "bear", "chicken", "hen", "goat", "sheep",
+        "pigeon", "seagull", "dolphin", "orca", "stingray", "monkey", "elk", "fox", "hawk",
+        "owl", "bat", "crab", "iguana", "moose", "ram", "swan", "duck", "turkey",
+    ]
+    .iter()
+    .any(|hint| lower.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|part| part == *hint));
+    let animal_shape = extents.is_some_and(|e| {
+        let horizontal = e[0].max(e[1]);
+        let height = e[2];
+        height < 0.85 || (horizontal > height * 1.35 && height < 1.55)
+    });
+
+    if !is_law && (animal_name || animal_shape) {
+        PedCatalogCategory::Animal
+    } else {
+        PedCatalogCategory::Npc
+    }
 }
 
 /// Live weather type discovered from `g_Weather` (`CWeatherTypeFromXmlFile` array).
@@ -2568,6 +2659,41 @@ fn try_read_inline_vehicle_name(reader: &mut FastSafeReader, mi: u64) -> Option<
                 return Some(title_case_vehicle_name(raw));
             }
         }
+    }
+    None
+}
+
+fn try_read_inline_ped_name(reader: &mut FastSafeReader, mi: u64) -> Option<String> {
+    let buf = reader.read::<[u8; 0x1C0]>((mi + 0x80) as usize)?;
+    for off in (0..buf.len().saturating_sub(40)).step_by(4) {
+        if !buf[off].is_ascii_alphabetic() {
+            continue;
+        }
+        let mut len = 0usize;
+        let mut has_alpha = false;
+        while off + len < buf.len() && len < 40 {
+            let byte = buf[off + len];
+            if byte == 0 {
+                break;
+            }
+            if !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b' ' | b'-')) {
+                break;
+            }
+            has_alpha |= byte.is_ascii_alphabetic();
+            len += 1;
+        }
+        if !has_alpha || !(3..=40).contains(&len) || off + len >= buf.len() || buf[off + len] != 0 {
+            continue;
+        }
+        let raw = std::str::from_utf8(&buf[off..off + len]).ok()?.trim();
+        if raw.eq_ignore_ascii_case("null")
+            || raw.eq_ignore_ascii_case("unknown")
+            || raw.eq_ignore_ascii_case("default")
+            || is_generic_ped_name(raw)
+        {
+            continue;
+        }
+        return Some(raw.to_owned());
     }
     None
 }
@@ -5318,7 +5444,7 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
     let mut world_raw: Vec<(u64, u64, bool, Option<String>, Option<[f32; 3]>, bool)> =
         Vec::with_capacity(64);
     let mut table_raw: Vec<(u64, u64, bool, Option<String>, Option<[f32; 3]>, bool)> =
-        Vec::with_capacity(256);
+        Vec::with_capacity(512);
 
     let inspect_ped_mi = |reader: &mut FastSafeReader, mi: u64| -> (Option<[f32; 3]>, bool) {
         let ext = (|| {
@@ -5400,7 +5526,7 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
             if hash64 == 0 || !seen.insert(hash64) {
                 continue;
             }
-            let inline = try_read_inline_vehicle_name(&mut reader, mi);
+            let inline = try_read_inline_ped_name(&mut reader, mi);
             let (ext, is_law) = inspect_ped_mi(&mut reader, mi);
             world_raw.push((mi, hash64, true, inline, ext, is_law));
             if world_raw.len() >= 48 {
@@ -5441,7 +5567,7 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
             }
             for i in 0..cnt as u64 {
                 visited += 1;
-                if visited > 250_000 || table_raw.len() >= 256 {
+                if visited > 250_000 {
                     break;
                 }
                 let Some(hash64) = reader.read::<u64>((hashes_ptr + i * 8) as usize) else {
@@ -5478,18 +5604,17 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
                 if (tb & 7) != 6 {
                     continue;
                 }
-                let inline = try_read_inline_vehicle_name(&mut reader, mi);
+                let inline = try_read_inline_ped_name(&mut reader, mi);
                 let (ext, is_law) = inspect_ped_mi(&mut reader, mi);
                 table_raw.push((mi, hash64, false, inline, ext, is_law));
             }
-            if table_raw.len() >= 256 || visited > 250_000 {
+            if visited > 250_000 {
                 break;
             }
         }
     }
 
     world_raw.extend(table_raw);
-    world_raw.truncate(256);
 
     // Calibrate any `.gxt2` text hash offsets inside `CPedModelInfo` (`0x260` bytes) + `hash64` halves!
     let mut text_map = std::collections::HashMap::<u32, String>::new();
@@ -5521,7 +5646,7 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
 
     let mut ped_named = 0usize;
     let mut world_peds = Vec::<PedCatalogEntry>::with_capacity(world_raw.len());
-    for (idx, (mi, hash64, is_loaded, inline, ext, is_law)) in world_raw.into_iter().enumerate() {
+    for (mi, hash64, is_loaded, inline, ext, is_law) in world_raw {
         let mut gxt_name: Option<String> = None;
         for &off in &cal_offs {
             if let Some(h) = reader.read::<u32>((mi + off as u64) as usize)
@@ -5537,33 +5662,46 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
                 .or_else(|| text_map.get(&((hash64 >> 32) as u32)))
                 .cloned();
         }
-        let loaded_tag = if is_loaded { " [Loaded]" } else { "" };
-        let law_tag = if is_law { " [Law]" } else { "" };
-        let name = if let Some(real) = gxt_name {
+        let real_name = resolve_ped_name(hash64, inline, gxt_name);
+        let has_display_name = real_name.is_some();
+        if has_display_name {
             ped_named += 1;
-            format!("{real}{law_tag}{loaded_tag}")
-        } else if let Some(n) = inline {
-            ped_named += 1;
-            format!("{n}{law_tag}{loaded_tag}")
+        }
+        let category = classify_ped_category(real_name.as_deref().unwrap_or(""), ext, is_law);
+        let name = if let Some(real) = real_name {
+            real
         } else if let Some(e) = ext {
             let horiz = e[0].max(e[1]);
             let dz = e[2];
-            let cls = if is_law {
-                "Law Officer"
-            } else if dz < 0.85 || (horiz > dz * 1.35 && dz < 1.55) {
-                "Wildlife / Animal"
-            } else if (1.40..=2.35).contains(&dz) {
-                if is_loaded { "Metro NPC" } else { "Metro Civilian" }
-            } else {
-                "Ped Model"
+            let label = match category {
+                PedCatalogCategory::Player => "Player",
+                PedCatalogCategory::Npc if is_law => "Law Officer",
+                PedCatalogCategory::Npc if (1.40..=2.35).contains(&dz) => "Civilian",
+                PedCatalogCategory::Npc => "NPC",
+                PedCatalogCategory::Animal if dz < 0.85 || (horiz > dz * 1.35 && dz < 1.55) => {
+                    "Animal"
+                }
+                PedCatalogCategory::Animal => "Wildlife",
             };
-            format!("{cls} #{:02}{loaded_tag} [0x{:08X}]", idx + 1, (hash64 >> 32) as u32)
-        } else if is_loaded {
-            format!("Metro NPC #{:02}{law_tag} [0x{:08X}]", idx + 1, (hash64 >> 32) as u32)
+            format!("{label} model 0x{hash64:016X}")
         } else {
-            format!("Ped #{:03}{law_tag} [0x{:08X}]", idx + 1, (hash64 >> 32) as u32)
+            let label = match category {
+                PedCatalogCategory::Player => "Player",
+                PedCatalogCategory::Npc if is_law => "Law Officer",
+                PedCatalogCategory::Npc if is_loaded => "Loaded NPC",
+                PedCatalogCategory::Npc => "NPC",
+                PedCatalogCategory::Animal => "Animal",
+            };
+            format!("{label} model 0x{hash64:016X}")
         };
-        world_peds.push(PedCatalogEntry { name, hash64 });
+        world_peds.push(PedCatalogEntry {
+            name,
+            hash64,
+            category,
+            has_display_name,
+            is_loaded,
+            is_law,
+        });
     }
     // Sort loaded distinct humanoids ahead of local player & Wildlife/Animals so default Bodyguard
     // spawns pick a real visible NPC (while Clone Player stays its own dedicated option)!
@@ -5576,9 +5714,9 @@ pub fn scan_live_ped_catalog(base: u64, rvas: &RvaTable) -> Vec<PedCatalogEntry>
         .and_then(|mi| reader.read::<u64>((mi + 0x60) as usize))
         .unwrap_or(0);
     world_peds.sort_by_key(|p| {
-        let is_wildlife = p.name.contains("Wildlife / Animal");
-        let is_loaded = p.name.contains("[Loaded]");
-        let is_law = p.name.contains("[Law]") || p.name.contains("Law Officer");
+        let is_wildlife = p.category == PedCatalogCategory::Animal;
+        let is_loaded = p.is_loaded;
+        let is_law = p.is_law;
         let is_self = local_player_h64 != 0 && p.hash64 == local_player_h64;
         match (is_loaded, is_wildlife, is_self, is_law) {
             (true, false, false, true) => 0u8,
@@ -6174,6 +6312,63 @@ pub fn load_outfit(stuff_dir: &Path, name: &str) -> Option<SavedOutfit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ped_catalog_categories_use_names_and_shape_hints() {
+        assert_eq!(
+            classify_ped_category("Player Zero", None, false),
+            PedCatalogCategory::Player
+        );
+        assert_eq!(
+            classify_ped_category("Jogador", None, false),
+            PedCatalogCategory::Player
+        );
+        assert_eq!(
+            classify_ped_category("Wildlife / Animal", None, false),
+            PedCatalogCategory::Animal
+        );
+        assert_eq!(
+            classify_ped_category("Unknown model", Some([0.6, 0.6, 0.7]), false),
+            PedCatalogCategory::Animal
+        );
+        assert_eq!(
+            classify_ped_category("Law Officer", Some([0.6, 0.6, 0.7]), true),
+            PedCatalogCategory::Npc
+        );
+        assert_eq!(
+            classify_ped_category("Citizen", Some([0.45, 0.45, 1.8]), false),
+            PedCatalogCategory::Npc
+        );
+    }
+
+    #[test]
+    fn generic_localized_ped_labels_are_not_model_names() {
+        assert!(is_generic_ped_name("Jogador"));
+        assert!(is_generic_ped_name("Player"));
+        assert!(!is_generic_ped_name("a_m_y_skater_01"));
+    }
+
+    #[test]
+    fn ped_names_fall_back_to_verified_model_ids() {
+        assert_eq!(
+            resolve_ped_name(0x82c9_b129_7f82_b78f, None, None).as_deref(),
+            Some("Alex (cs_alex)")
+        );
+        assert_eq!(
+            resolve_ped_name(
+                0x82c9_b129_7f82_b78f,
+                Some("Inline Model Name".to_owned()),
+                Some("Localized Name".to_owned())
+            )
+            .as_deref(),
+            Some("Inline Model Name")
+        );
+        assert_eq!(
+            resolve_ped_name(0x82c9_b129_7f82_b78f, None, Some("Jogador".to_owned())).as_deref(),
+            Some("Alex (cs_alex)")
+        );
+        assert_eq!(resolve_ped_name(0xdead, None, Some("Player".to_owned())), None);
+    }
 
     #[test]
     fn weapon_categories_and_balanced_loadout() {

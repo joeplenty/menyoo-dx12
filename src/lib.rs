@@ -23,6 +23,7 @@ pub mod gpu;
 pub mod hook;
 pub mod host_bridge;
 pub mod menu;
+mod ped_names;
 pub mod postfx;
 pub mod previews;
 pub mod render;

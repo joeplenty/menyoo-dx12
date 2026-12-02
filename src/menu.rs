@@ -31,6 +31,36 @@ pub const MENU_SCROLLOP: usize = 8;
 pub const MENU_BETOP: usize = 6;
 pub const MENU_MAXOP: usize = 14;
 
+fn sorted_ped_entries<'a>(
+    peds: &'a [PedCatalogEntry],
+    category: trainer::PedCatalogCategory,
+    needle: &str,
+) -> Vec<(usize, &'a PedCatalogEntry)> {
+    let needle = needle.to_ascii_lowercase();
+    let mut entries: Vec<_> = peds
+        .iter()
+        .enumerate()
+        .filter(|(_, ped)| {
+            ped.category == category
+                && (needle.is_empty()
+                    || ped.name.to_ascii_lowercase().contains(&needle)
+                    || format!("0x{:016x}", ped.hash64).contains(&needle))
+        })
+        .collect();
+    entries.sort_by(|(_, a), (_, b)| {
+        b.has_display_name
+            .cmp(&a.has_display_name)
+            .then_with(|| {
+                a.name
+                    .bytes()
+                    .map(|byte| byte.to_ascii_lowercase())
+                    .cmp(b.name.bytes().map(|byte| byte.to_ascii_lowercase()))
+            })
+            .then_with(|| a.hash64.cmp(&b.hash64))
+    });
+    entries
+}
+
 /// Global live controls read on hot paths by `ambient.rs`, `host.rs`, `perfmon.rs`,
 /// `gameinput.rs`, and `pc_kbm.rs` with zero lock contention.
 pub struct LiveBridge {
@@ -763,6 +793,7 @@ pub enum Action {
     ToggleShowPreviews,
     SnapLivePreview,
     ToggleQuickHotkeys,
+    ToggleProxyLog,
     CycleOpenKey,
     ToggleSoundEnabled,
     AdjustSoundVolume,
@@ -1480,6 +1511,18 @@ impl MenyooState {
     pub fn new() -> Self {
         let stuff_dir = resolve_stuff_dir();
         let cfg = MenyooConfig::load(&stuff_dir);
+        let disable_all_npcs = cfg.disable_all_npcs;
+        let disable_all_traffic = cfg.disable_all_traffic;
+        let ped_density = if disable_all_npcs {
+            0.0
+        } else {
+            cfg.ped_density
+        };
+        let veh_density = if disable_all_traffic {
+            0.0
+        } else {
+            cfg.veh_density
+        };
         let rvas = RvaTable::load(&stuff_dir);
         let favourite_coords = trainer::load_favourites(&stuff_dir);
         let custom_themes = trainer::list_custom_themes(&stuff_dir);
@@ -1660,10 +1703,10 @@ impl MenyooState {
             spooner_dynamic: true,
             spooner_invincible: true,
             spooner_box: true,
-            decrease_peds: false,
-            decrease_vehs: false,
-            ped_density: 1.0,
-            veh_density: 1.0,
+            decrease_peds: ped_density < 0.5,
+            decrease_vehs: veh_density < 0.5,
+            ped_density,
+            veh_density,
             jump_around: false,
             meteor_shower: false,
             black_hole_mode: false,
@@ -1749,8 +1792,8 @@ impl MenyooState {
             hulk_slam_loop: false,
             grapple_pull_mode: false,
             freeze_world_photo: false,
-            disable_all_npcs: false,
-            disable_all_traffic: false,
+            disable_all_npcs,
+            disable_all_traffic,
             lod_scale: 1.0,
             body_fat: 0.0,
             body_muscle: 0.0,
@@ -1763,6 +1806,7 @@ impl MenyooState {
             seen_skin_swap_seq: 0,
         };
         state.sync_bridge();
+        state.sync_hook_loops();
         // Authentic Routine.cpp:94 compact Sandbox bottom-left load ticker (with a Sandbox Engine wink!)
         let key = state.cfg.open_key_short().to_owned();
         state.push_toast(
@@ -1898,6 +1942,20 @@ impl MenyooState {
     /// without restarting the game (`Ctrl+F7`).
     pub fn hot_reload_all(&mut self) {
         self.cfg = MenyooConfig::load(&self.stuff_dir);
+        self.disable_all_npcs = self.cfg.disable_all_npcs;
+        self.disable_all_traffic = self.cfg.disable_all_traffic;
+        self.ped_density = if self.disable_all_npcs {
+            0.0
+        } else {
+            self.cfg.ped_density
+        };
+        self.veh_density = if self.disable_all_traffic {
+            0.0
+        } else {
+            self.cfg.veh_density
+        };
+        self.decrease_peds = self.ped_density < 0.5;
+        self.decrease_vehs = self.veh_density < 0.5;
         self.rvas = RvaTable::load(&self.stuff_dir);
         hook::refresh_rvas(&self.rvas);
         if !hook::is_installed()
@@ -1935,8 +1993,26 @@ impl MenyooState {
         );
     }
 
+    fn save_config(&mut self) -> std::io::Result<PathBuf> {
+        self.cfg.ped_density = self.ped_density.clamp(0.0, 3.0);
+        self.cfg.veh_density = self.veh_density.clamp(0.0, 3.0);
+        self.cfg.disable_all_npcs = self.disable_all_npcs;
+        self.cfg.disable_all_traffic = self.disable_all_traffic;
+        self.cfg.save(&self.stuff_dir)
+    }
+
     /// Synchronizes all active continuous main-thread trainer loops into a single lock-free `u64` mask.
     pub fn sync_hook_loops(&self) {
+        hook::set_ped_density_target(if self.disable_all_npcs {
+            0.0
+        } else {
+            self.ped_density
+        });
+        hook::set_veh_density_target(if self.disable_all_traffic {
+            0.0
+        } else {
+            self.veh_density
+        });
         let mut mask = 0u64;
         if self.player_invincible { mask |= hook::LOOP_PLAYER_GOD; }
         if self.player_never_wanted { mask |= hook::LOOP_NEVER_WANTED; }
@@ -2198,6 +2274,7 @@ impl MenyooState {
             .spawn(move || {
                 let scanned = trainer::scan_live_ped_catalog(base, &rvas);
                 let n = scanned.len();
+                let named = scanned.iter().filter(|ped| ped.has_display_name).count();
                 PED_SCAN_IN_FLIGHT.store(false, Ordering::Release);
                 super::with_state_mut(|s| {
                     s.live_peds = scanned;
@@ -2207,7 +2284,9 @@ impl MenyooState {
                         s.push_toast(
                             "Ped & Bodyguard Spawner",
                             "LIVE Ped Catalog",
-                            &format!("Discovered {n} real Sandbox Engine ped models from RAM!"),
+                            &format!(
+                                "Found {n} ped models; {named} have readable model names. Results are grouped by category and sorted by name."
+                            ),
                             Duration::from_secs(4),
                             n > 0,
                         );
@@ -3158,7 +3237,7 @@ impl MenyooState {
             && now.duration_since(self.last_auto_save) >= Duration::from_secs(30)
         {
             self.last_auto_save = now;
-            let _ = self.cfg.save(&self.stuff_dir);
+            let _ = self.save_config();
         }
     }
 
@@ -3677,7 +3756,15 @@ impl MenyooState {
                 let scan_lbl = if self.live_peds.is_empty() {
                     "Scan Live Playable Ped Skins".into()
                 } else {
-                    format!("Rescan Live Skins ({} Found)", self.live_peds.len())
+                    let named = self
+                        .live_peds
+                        .iter()
+                        .filter(|ped| ped.has_display_name)
+                        .count();
+                    format!(
+                        "Rescan Live Skins ({}; {named} named)",
+                        self.live_peds.len()
+                    )
                 };
                 items.push(MenuItem::option(&scan_lbl, Action::ScanLivePeds, "Scans all live ped models from the engine's model catalog!", true));
                 items.push(MenuItem::slider("Skin Category Filter", filter_lbl.into(), Action::CycleSkinFilter, "Filter between Story/Player skins, NPCs/Civilians, Animals, or All", true));
@@ -3699,34 +3786,40 @@ impl MenyooState {
                 if !self.live_peds.is_empty() {
                     let needle = self.skin_search.to_ascii_lowercase();
                     let fidx = self.skin_filter_idx % SKIN_FILTERS.len();
+                    const PED_CATEGORIES: [trainer::PedCatalogCategory; 3] = [
+                        trainer::PedCatalogCategory::Player,
+                        trainer::PedCatalogCategory::Npc,
+                        trainer::PedCatalogCategory::Animal,
+                    ];
+                    let visible_categories = match fidx {
+                        1 => &PED_CATEGORIES[0..1],
+                        2 => &PED_CATEGORIES[1..2],
+                        3 => &PED_CATEGORIES[2..3],
+                        _ => &PED_CATEGORIES[..],
+                    };
                     let mut shown = 0usize;
-                    items.push(MenuItem::sep(&format!("---Playable Skins ({})---", self.live_peds.len())));
-                    for (idx, p) in self.live_peds.iter().enumerate() {
-                        let nlo = p.name.to_ascii_lowercase();
-                        let is_player = nlo.contains("player");
-                        let is_animal = nlo.contains("animal") || nlo.contains("bird") || nlo.contains("dog") || nlo.contains("cat") || nlo.contains("fish") || nlo.contains("gator") || nlo.contains("deer") || nlo.contains("shark");
-                        let cat_ok = match fidx {
-                            1 => is_player,
-                            2 => !is_player && !is_animal,
-                            3 => is_animal,
-                            _ => true,
-                        };
-                        if !cat_ok {
+                    for category in visible_categories {
+                        let category_peds = sorted_ped_entries(&self.live_peds, *category, &needle);
+                        if category_peds.is_empty() {
                             continue;
                         }
-                        if !needle.is_empty()
-                            && !nlo.contains(&needle)
-                            && !format!("{:016x}", p.hash64).contains(&needle)
-                        {
-                            continue;
+                        shown += category_peds.len();
+                        items.push(MenuItem::sep(&format!(
+                            "---{} ({})---",
+                            category.label(),
+                            category_peds.len()
+                        )));
+                        for (idx, p) in category_peds {
+                            items.push(MenuItem::option(
+                                &format!("Become: {}", p.name),
+                                Action::BecomePlayerSkin(idx),
+                                &format!(
+                                    "LIVE ChangePlayerPed swap into {} (0x{:016X}); loaded: {}, law: {}. Camera and wardrobe supported.",
+                                    p.name, p.hash64, p.is_loaded, p.is_law
+                                ),
+                                true,
+                            ));
                         }
-                        shown += 1;
-                        items.push(MenuItem::option(
-                            &format!("Become: {}", p.name),
-                            Action::BecomePlayerSkin(idx),
-                            &format!("LIVE ChangePlayerPed swap into {} (0x{:016X}) with full camera & wardrobe support!", p.name, p.hash64),
-                            true,
-                        ));
                     }
                     if shown == 0 {
                         items.push(MenuItem::tag("No Skins Match Filter", "0 Found".into(), "Clear search or switch Skin Category Filter above.", true));
@@ -3856,7 +3949,12 @@ impl MenyooState {
                 let scan_lbl = if self.live_peds.is_empty() {
                     "Scan Live Sandbox Engine Ped Table".into()
                 } else {
-                    format!("Rescan Live Peds ({} Found)", self.live_peds.len())
+                    let named = self
+                        .live_peds
+                        .iter()
+                        .filter(|ped| ped.has_display_name)
+                        .count();
+                    format!("Rescan Live Peds ({}; {named} named)", self.live_peds.len())
                 };
                 items.push(MenuItem::option(&scan_lbl, Action::ScanLivePeds, "Walks g_PedPool & g_ModelInfoHashTable for live MI_TYPE_PED models!", true));
                 let filter_lbl = if self.ped_search.is_empty() {
@@ -3869,29 +3967,62 @@ impl MenyooState {
                     items.push(MenuItem::option("Clear Ped Search", Action::ClearPedSearch, "Show full ped catalog", true));
                 }
                 if !self.live_peds.is_empty() {
-                    items.push(MenuItem::sep(&format!("---Live Ped Models ({})---", self.live_peds.len())));
                     let needle = self.ped_search.to_ascii_lowercase();
-                    for (idx, p) in self.live_peds.iter().enumerate() {
-                        if !needle.is_empty()
-                            && !p.name.to_ascii_lowercase().contains(&needle)
-                            && !format!("{:016x}", p.hash64).contains(&needle)
-                        {
+                    let categories = [
+                        trainer::PedCatalogCategory::Player,
+                        trainer::PedCatalogCategory::Npc,
+                        trainer::PedCatalogCategory::Animal,
+                    ];
+                    let mut shown = 0usize;
+                    for category in categories {
+                        let category_peds = sorted_ped_entries(&self.live_peds, category, &needle);
+                        if category_peds.is_empty() {
                             continue;
                         }
-                        items.push(MenuItem::option(
-                            &p.name,
-                            Action::SpawnLivePed { idx, bodyguard: self.ped_spawn_role == 1 },
-                            &format!("Spawn {} as {} armed with {} (0x{:016X})", p.name, role_lbl, wep_name, p.hash64),
+                        shown += category_peds.len();
+                        items.push(MenuItem::sep(&format!(
+                            "---{} ({})---",
+                            category.label(),
+                            category_peds.len()
+                        )));
+                        for (idx, p) in category_peds {
+                            let category_slug = match category {
+                                trainer::PedCatalogCategory::Npc => "metro_npc",
+                                trainer::PedCatalogCategory::Player
+                                | trainer::PedCatalogCategory::Animal => "default",
+                            };
+                            items.push(
+                                MenuItem::option(
+                                    &p.name,
+                                    Action::SpawnLivePed {
+                                        idx,
+                                        bodyguard: self.ped_spawn_role == 1,
+                                    },
+                                    &format!(
+                                        "Spawn {} as {} armed with {} (0x{:016X})",
+                                        p.name, role_lbl, wep_name, p.hash64
+                                    ),
+                                    true,
+                                )
+                                .with_preview_spec(PreviewSpec {
+                                    kind: PreviewKind::Ped,
+                                    title: p.name.clone(),
+                                    subtitle: format!("Hash 0x{:016X}  •  {}", p.hash64, role_lbl),
+                                    badge: "PED".into(),
+                                    exact_slug: slugify(&p.name),
+                                    hash_hex: format!("{:016x}", p.hash64),
+                                    category_slug: category_slug.into(),
+                                }),
+                            );
+                        }
+                    }
+                    if shown == 0 {
+                        items.push(MenuItem::tag(
+                            "No Peds Match Search",
+                            "0 Found".into(),
+                            "Clear the search or use a model hash.",
                             true,
-                        ).with_preview_spec(PreviewSpec {
-                            kind: PreviewKind::Ped,
-                            title: p.name.clone(),
-                            subtitle: format!("Hash 0x{:016X}  •  {}", p.hash64, role_lbl),
-                            badge: "PED".into(),
-                            exact_slug: slugify(&p.name),
-                            hash_hex: format!("{:016x}", p.hash64),
-                            category_slug: "metro_npc".into(),
-                        }));
+                        ));
                     }
                 }
             }
@@ -5059,6 +5190,7 @@ impl MenyooState {
                 items.push(MenuItem::toggle("Show Item Preview PNGs", self.cfg.show_previews, Action::ToggleShowPreviews, "Floating visual PNG preview cards for Vehicles, Weapons, Peds, Props & Weathers", true));
                 items.push(MenuItem::toggle("Show Description Bar", self.cfg.show_description_bar, Action::ToggleShowDescriptionBar, "Optional tooltip box beneath footer (OFF = pure 1:1 Menyoo)", true));
                 items.push(MenuItem::toggle("Quick Hotkeys (Alt+H/B/V/T)", self.cfg.quick_hotkeys, Action::ToggleQuickHotkeys, "Alt+H Heal, Alt+B Bullet Time, Alt+V Vision Hax, Alt+T Warp Forward", true));
+                items.push(MenuItem::toggle("Proxy Diagnostic Log", self.cfg.proxy_log_enabled, Action::ToggleProxyLog, "Write proxy startup and DX12 diagnostic messages to menyooStuff/menyoo_proxy.log", true));
                 items.push(MenuItem::toggle("Sync Menyoo With Config File", self.cfg.sync_with_config, Action::ToggleSyncConfig, "Auto-save settings to menyooStuff/menyooConfig.ini every 30s", true));
                 items.push(MenuItem::option("Save Config Now", Action::SaveConfigNow, "Write menyooStuff/menyooConfig.ini immediately", true));
                 items.push(MenuItem::option("Reset Menu Settings", Action::ResetMenuSettings, "Restore exact 1:1 Menyoo Classic Cyan defaults", true));
@@ -5266,7 +5398,7 @@ impl MenyooState {
         self.set_freecam_vk(slot, norm_vk);
         self.sync_bridge();
         if self.cfg.sync_with_config {
-            let _ = self.cfg.save(&self.stuff_dir);
+            let _ = self.save_config();
         }
         sound::play(MenuSound::Select);
         let label = Self::freecam_slot_name(slot);
@@ -7248,6 +7380,8 @@ impl MenyooState {
             Action::ToggleDecreasePeds => {
                 self.decrease_peds = !self.decrease_peds;
                 self.ped_density = if self.decrease_peds { 0.15 } else { 1.0 };
+                self.disable_all_npcs = false;
+                self.sync_hook_loops();
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 if !hook::enqueue(MainThreadCmd::SetPedDensity(self.ped_density)) {
                     let _ = trainer::direct_set_ped_density(base, &self.rvas, self.ped_density);
@@ -7263,6 +7397,8 @@ impl MenyooState {
             Action::ToggleDecreaseVehs => {
                 self.decrease_vehs = !self.decrease_vehs;
                 self.veh_density = if self.decrease_vehs { 0.15 } else { 1.0 };
+                self.disable_all_traffic = false;
+                self.sync_hook_loops();
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 if !hook::enqueue(MainThreadCmd::SetVehDensity(self.veh_density)) {
                     let _ = trainer::direct_set_veh_density(base, &self.rvas, self.veh_density);
@@ -7281,8 +7417,8 @@ impl MenyooState {
                 self.decrease_peds = self.ped_density < 0.5;
                 if self.ped_density > 0.01 && self.disable_all_npcs {
                     self.disable_all_npcs = false;
-                    self.sync_hook_loops();
                 }
+                self.sync_hook_loops();
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 if !hook::enqueue(MainThreadCmd::SetPedDensity(self.ped_density)) {
                     let _ = trainer::direct_set_ped_density(base, &self.rvas, self.ped_density);
@@ -7294,8 +7430,8 @@ impl MenyooState {
                 self.decrease_vehs = self.veh_density < 0.5;
                 if self.veh_density > 0.01 && self.disable_all_traffic {
                     self.disable_all_traffic = false;
-                    self.sync_hook_loops();
                 }
+                self.sync_hook_loops();
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 if !hook::enqueue(MainThreadCmd::SetVehDensity(self.veh_density)) {
                     let _ = trainer::direct_set_veh_density(base, &self.rvas, self.veh_density);
@@ -8601,6 +8737,19 @@ impl MenyooState {
                 );
             }
             Action::ToggleQuickHotkeys => self.cfg.quick_hotkeys = !self.cfg.quick_hotkeys,
+            Action::ToggleProxyLog => {
+                self.cfg.proxy_log_enabled = !self.cfg.proxy_log_enabled;
+                match self.save_config() {
+                    Ok(_) => self.push_toast(
+                        "Proxy Diagnostics",
+                        if self.cfg.proxy_log_enabled { "Logging Enabled" } else { "Logging Disabled" },
+                        "Updated proxy_log in menyooConfig.ini.",
+                        Duration::from_secs(3),
+                        false,
+                    ),
+                    Err(_) => sound::play(MenuSound::Error),
+                }
+            }
             Action::CycleOpenKey => {
                 let cur = OPEN_KEYS
                     .iter()
@@ -8635,7 +8784,7 @@ impl MenyooState {
                     self.set_freecam_vk(slot, new_vk);
                     self.sync_bridge();
                     if self.cfg.sync_with_config {
-                        let _ = self.cfg.save(&self.stuff_dir);
+                        let _ = self.save_config();
                     }
                 }
             }
@@ -8657,7 +8806,7 @@ impl MenyooState {
                 self.pending_rebind = None;
                 self.sync_bridge();
                 if self.cfg.sync_with_config {
-                    let _ = self.cfg.save(&self.stuff_dir);
+                    let _ = self.save_config();
                 }
                 self.push_toast(
                     "FreeCam Keybinds",
@@ -8679,7 +8828,7 @@ impl MenyooState {
                 self.pending_rebind = None;
                 self.sync_bridge();
                 if self.cfg.sync_with_config {
-                    let _ = self.cfg.save(&self.stuff_dir);
+                    let _ = self.save_config();
                 }
                 self.push_toast(
                     "FreeCam Keybinds",
@@ -8880,9 +9029,9 @@ impl MenyooState {
             }
             Action::ToggleSyncConfig => {
                 self.cfg.sync_with_config = !self.cfg.sync_with_config;
-                let _ = self.cfg.save(&self.stuff_dir);
+                let _ = self.save_config();
             }
-            Action::SaveConfigNow => match self.cfg.save(&self.stuff_dir) {
+            Action::SaveConfigNow => match self.save_config() {
                 Ok(_) => self.push_toast(
                     "",
                     "",
@@ -8905,7 +9054,7 @@ impl MenyooState {
         let humanoids: Vec<u64> = self
             .live_peds
             .iter()
-            .filter(|p| !p.name.contains("Wildlife / Animal"))
+            .filter(|p| p.category != trainer::PedCatalogCategory::Animal)
             .map(|p| p.hash64)
             .collect();
         if !humanoids.is_empty() {
@@ -8994,4 +9143,60 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
         ((g + m) * 255.0).round() as u8,
         ((b + m) * 255.0).round() as u8,
     )
+}
+
+#[cfg(test)]
+mod ped_catalog_menu_tests {
+    use super::*;
+
+    #[test]
+    fn ped_categories_sort_named_entries_first_without_changing_source_indices() {
+        let peds = vec![
+            PedCatalogEntry {
+                name: "NPC model 0x0000000000000003".into(),
+                hash64: 3,
+                category: trainer::PedCatalogCategory::Npc,
+                has_display_name: false,
+                is_loaded: false,
+                is_law: false,
+            },
+            PedCatalogEntry {
+                name: "Zed".into(),
+                hash64: 2,
+                category: trainer::PedCatalogCategory::Npc,
+                has_display_name: true,
+                is_loaded: false,
+                is_law: false,
+            },
+            PedCatalogEntry {
+                name: "Alpha".into(),
+                hash64: 1,
+                category: trainer::PedCatalogCategory::Npc,
+                has_display_name: true,
+                is_loaded: false,
+                is_law: false,
+            },
+            PedCatalogEntry {
+                name: "Dog".into(),
+                hash64: 4,
+                category: trainer::PedCatalogCategory::Animal,
+                has_display_name: true,
+                is_loaded: false,
+                is_law: false,
+            },
+        ];
+
+        let sorted = sorted_ped_entries(&peds, trainer::PedCatalogCategory::Npc, "");
+        assert_eq!(
+            sorted.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            vec![2, 1, 0]
+        );
+        assert_eq!(
+            sorted_ped_entries(&peds, trainer::PedCatalogCategory::Animal, "dog")
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+    }
 }

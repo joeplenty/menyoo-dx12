@@ -1241,6 +1241,14 @@ pub fn set_loop_mask_ex(mask: u64) {
     LOOP_MASK_EX.store(mask, Ordering::Release);
 }
 
+pub fn set_ped_density_target(mult: f32) {
+    PED_DENSITY_BITS.store(mult.clamp(0.0, 3.0).to_bits(), Ordering::Release);
+}
+
+pub fn set_veh_density_target(mult: f32) {
+    VEH_DENSITY_BITS.store(mult.clamp(0.0, 3.0).to_bits(), Ordering::Release);
+}
+
 pub fn active_loop_mask_ex() -> u64 {
     LOOP_MASK_EX.load(Ordering::Relaxed)
 }
@@ -4135,13 +4143,13 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         MainThreadCmd::SetPedNoRagdoll(on) => apply_ped_no_ragdoll(base, rvas, on),
         MainThreadCmd::SetEntityFrozen(on) => apply_entity_freeze(base, rvas, on),
         MainThreadCmd::SetPedDensity(mult) => {
-            let v = mult.clamp(0.0, 2.0);
-            PED_DENSITY_BITS.store(v.to_bits(), Ordering::Relaxed);
+            let v = mult.clamp(0.0, 3.0);
+            set_ped_density_target(v);
             let _ = trainer::direct_set_ped_density(base, rvas, v);
         }
         MainThreadCmd::SetVehDensity(mult) => {
-            let v = mult.clamp(0.0, 2.0);
-            VEH_DENSITY_BITS.store(v.to_bits(), Ordering::Relaxed);
+            let v = mult.clamp(0.0, 3.0);
+            set_veh_density_target(v);
             let _ = trainer::direct_set_veh_density(base, rvas, v);
         }
         MainThreadCmd::WantedUp => {

@@ -87,6 +87,17 @@ static mut PASSTHRU_UPDATE_HMD: usize = 0;
 
 static CHAINED_BACKEND: OnceLock<String> = OnceLock::new();
 
+fn image_is_menyoo_proxy(image: &[u8]) -> bool {
+    const MENYOO_PROXY_MARKER: &[u8] = b"[Menyoo DX12]";
+    image
+        .windows(MENYOO_PROXY_MARKER.len())
+        .any(|window| window == MENYOO_PROXY_MARKER)
+}
+
+fn is_menyoo_proxy(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|image| image_is_menyoo_proxy(&image))
+}
+
 extern "system" fn init_real_dxgi_exports() {
     INIT_EXPORTS_ONCE.call_once(|| {
         // Resolve the folder containing this proxy DLL (safe outside DllMain).
@@ -127,6 +138,13 @@ extern "system" fn init_real_dxgi_exports() {
             for cand_name in ["dxgi_chain.dll", "dxgi.dll.bak"] {
                 let cand = dir.join(cand_name);
                 if cand.is_file() {
+                    if is_menyoo_proxy(&cand) {
+                        proxy_log(&format!(
+                            "[Menyoo DX12] Skipping recursive Menyoo proxy chain: {}",
+                            cand.display()
+                        ));
+                        continue;
+                    }
                     let wide: Vec<u16> = cand
                         .as_os_str()
                         .to_string_lossy()
@@ -772,6 +790,9 @@ static FIRST_PRESENT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn proxy_log(line: &str) {
     let stuff = menyoo_dx12::config::resolve_stuff_dir();
+    if !menyoo_dx12::config::MenyooConfig::load(&stuff).proxy_log_enabled {
+        return;
+    }
     let path = stuff.join("menyoo_proxy.log");
     let _ = std::fs::create_dir_all(&stuff);
     let mut fresh = false;
@@ -1728,4 +1749,17 @@ unsafe extern "system" fn proxy_wndproc(
         return unsafe { CallWindowProcW(Some(f), hwnd, msg, wparam, lparam) };
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_is_menyoo_proxy;
+
+    #[test]
+    fn identifies_previous_menyoo_proxy_images() {
+        assert!(image_is_menyoo_proxy(
+            b"DXGI exports...[Menyoo DX12] Attached pid=123..."
+        ));
+        assert!(!image_is_menyoo_proxy(b"unrelated dxgi backend"));
+    }
 }

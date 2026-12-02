@@ -14,7 +14,7 @@
 
 ---
 
-Universal DirectX 12 mod menu overlay & trainer framework in pure Rust. Drop-in **`dxgi.dll`** works on any DX12 game or runner (SDR, HDR10, scRGB FP16, and ReShade/OptiScaler `dxgi.dll.bak` chaining) with `0.00 ms` closed-menu GPU overhead, **First-Person Mode**, **Detached Photo/Drone FreeCam**, customizable **FreeCam Keybinds**, native DX12 Vision Hax filters, studio preview cards, and external JSON offset schema (`Ctrl+F7` hot-reload).
+Universal DirectX 12 mod menu overlay & trainer framework in pure Rust. Drop-in **`dxgi.dll`** works on any DX12 game or runner (SDR, HDR10, scRGB FP16, and ReShade/OptiScaler chaining) with `0.00 ms` closed-menu GPU overhead, **First-Person Mode**, **Detached Photo/Drone FreeCam**, customizable **FreeCam Keybinds**, native DX12 Vision Hax filters, studio preview cards, and external JSON offset schema (`Ctrl+F7` hot-reload).
 
 ## Gallery
 
@@ -36,7 +36,7 @@ Universal DirectX 12 mod menu overlay & trainer framework in pure Rust. Drop-in 
 3. Pick the folder containing your Windows DirectX 12 **runner / game `.exe`** *(if using an emulator/runner, pick the **runner `.exe` folder**, NOT the game data folder)*, then launch normally and press **`F7`** (or **`RB + D-Pad Left`**).
 
 - **Everything is included** in the Release zip (`dxgi.dll`, `menyooStuff\rvas.json`, `menyooConfig.ini`, 32 studio preview cards, and `Uninstall-Menyoo.cmd`). You can also **drag-and-drop** `dxgi.dll` + `menyooStuff\` straight into your runner/game `.exe` folder manually.
-- **ReShade / OptiScaler / Special K:** Any existing `dxgi.dll` backed up as `dxgi.dll.bak` (or named `dxgi_chain.dll`) is automatically chain-loaded!
+- **ReShade / OptiScaler / Special K:** A third-party `dxgi.dll` backed up as `dxgi.dll.bak` (or named `dxgi_chain.dll`) is chain-loaded. A previous Menyoo proxy backup is detected and skipped to prevent loading two Menyoo overlays.
 - **Uninstall:** Double-click `Uninstall-Menyoo.cmd` in your game folder (or delete `dxgi.dll`).
 - **Desktop preview (no game):** Run `Install-Menyoo.cmd` and pick **`2`**.
 - **Building from source:** Install [Rust](https://rustup.rs/) and run `Install-Menyoo.cmd`.
@@ -54,6 +54,13 @@ See **[docs/INSTALL.md](docs/INSTALL.md)** for CLI flags / Rust crate embedding 
 | FreeCam / Photo Cam | `WASD` + `Space`/`Ctrl` *(rebindable in Settings → FreeCam Keybinds)* | Left Stick + Triggers |
 | First-Person Mode | **Player Options → First-Person & Camera** | Same |
 | Fun Gun | `LMB` | `RT` |
+
+## Ped Model Names
+
+The live ped catalog uses verified names joined to the game's 64-bit model IDs.
+Unknown models keep their category and hash instead of receiving a guessed name.
+The bundled catalog covers 582 confirmed models from the current game data,
+including 124 verified in-game display names.
 
 ## Tests
 ```powershell
