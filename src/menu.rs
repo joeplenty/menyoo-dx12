@@ -395,6 +395,9 @@ pub enum Action {
     ApplyWardrobeSeed,
     LoadSavedOutfit(usize),
     ScanLivePeds,
+    /// Takes live pictures of the ped models that have none: the list on screen, or every model (`all`).
+    ShootPedPictures { all: bool, retake: bool },
+    StopPedPictures,
     ClearPedSearch,
     SpawnLivePed { idx: usize, bodyguard: bool },
     ToggleBodyguardFollow,
@@ -893,6 +896,20 @@ pub struct MenuItem {
     pub preview_colour: Option<Rgba>,
     pub preview_spec: Option<PreviewSpec>,
     pub action: Action,
+}
+
+/// The preview card of a live ped model: its own picture (`Previews/peds/<hash>.png`, taken by
+/// Ped Spawner -> Take Live Pictures) when there is one, else the generic card.
+fn live_ped_preview(p: &PedCatalogEntry, subtitle: String) -> PreviewSpec {
+    PreviewSpec {
+        kind: PreviewKind::Ped,
+        title: p.name.clone(),
+        subtitle,
+        badge: "PED".into(),
+        exact_slug: String::new(),
+        hash_hex: format!("{:016x}", p.hash64),
+        category_slug: "metro_npc".into(),
+    }
 }
 
 impl MenuItem {
@@ -4580,7 +4597,10 @@ impl MenyooState {
                             Action::BecomePlayerSkin(idx),
                             &desc,
                             true,
-                        ));
+                        ).with_preview_spec(live_ped_preview(
+                            p,
+                            format!("{}  •  0x{:016X}", p.category.label(), p.hash64),
+                        )));
                     }
                     if shown == 0 {
                         items.push(MenuItem::tag("No Skins Match Filter", "0 Found".into(), "Clear search or switch Category Filter above.", true));
@@ -4766,7 +4786,7 @@ impl MenyooState {
                             Action::BecomeAnimalSkin(idx),
                             &desc,
                             true,
-                        ));
+                        ).with_preview_spec(live_ped_preview(p, format!("Animal  •  0x{:016X}", p.hash64))));
                     }
                 } else if !self.live_peds.is_empty() {
                     items.push(MenuItem::tag(
@@ -5158,6 +5178,35 @@ impl MenyooState {
                 };
                 items.push(MenuItem::option(&scan_lbl, Action::ScanLivePeds, "Walks g_PedPool & g_ModelInfoHashTable for live MI_TYPE_PED models!", true));
                 if !self.live_peds.is_empty() {
+                    let (done, failed, total, running) = hook::ped_shoot_progress();
+                    if running {
+                        items.push(MenuItem::tag(
+                            "Taking Live Pictures",
+                            format!("{} / {total}", done + failed),
+                            "Close the menu and stand still: each model is put in front of the camera and photographed (it waits while the menu is open)",
+                            true,
+                        ));
+                        items.push(MenuItem::option("Stop Taking Pictures", Action::StopPedPictures, "Stops after the model being photographed now; the pictures taken so far stay", true));
+                    } else {
+                        items.push(MenuItem::option(
+                            "Take Live Pictures (This List)",
+                            Action::ShootPedPictures { all: false, retake: false },
+                            "Photographs every model in the list below that has no picture yet, for its preview card. Stand somewhere open, close the menu and wait",
+                            true,
+                        ));
+                        items.push(MenuItem::option(
+                            "Take Live Pictures (All Models)",
+                            Action::ShootPedPictures { all: true, retake: false },
+                            "Photographs every live ped model that has no picture yet (about 2 s each)",
+                            true,
+                        ));
+                        items.push(MenuItem::option(
+                            "Retake All Pictures (From The Top)",
+                            Action::ShootPedPictures { all: true, retake: true },
+                            "Photographs every live ped model again from the first one, replacing the pictures already taken",
+                            true,
+                        ));
+                    }
                     let shown = self.filtered_ped_indices.len();
                     let header = if shown == self.live_peds.len() {
                         format!("---Live Ped Models ({shown})---")
@@ -5184,15 +5233,10 @@ impl MenyooState {
                             Action::SpawnLivePed { idx, bodyguard: self.ped_spawn_role == 1 },
                             &desc,
                             true,
-                        ).with_preview_spec(PreviewSpec {
-                            kind: PreviewKind::Ped,
-                            title: p.name.clone(),
-                            subtitle: format!("{}  •  0x{:016X}  •  {}", p.category.label(), p.hash64, role_lbl),
-                            badge: "PED".into(),
-                            exact_slug: slugify(&p.display_name),
-                            hash_hex: format!("{:016x}", p.hash64),
-                            category_slug: "metro_npc".into(),
-                        }));
+                        ).with_preview_spec(live_ped_preview(
+                            p,
+                            format!("{}  •  0x{:016X}  •  {}", p.category.label(), p.hash64, role_lbl),
+                        )));
                     }
                     if shown == 0 {
                         items.push(MenuItem::tag("No Peds Match Filter", "0 Found".into(), "Clear search or switch Ped Category Filter above.", true));
@@ -7220,6 +7264,39 @@ impl MenyooState {
                     );
                 }
             }
+            Action::ShootPedPictures { all, retake } => {
+                let dir = self.stuff_dir.join("Previews").join("peds");
+                let _ = std::fs::create_dir_all(&dir);
+                let skip_path = dir.join(".shoot-skip");
+                let skipped: std::collections::HashSet<u64> = std::fs::read_to_string(&skip_path)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| u64::from_str_radix(l.trim(), 16).ok())
+                    .collect();
+                let indices: Vec<usize> = if all {
+                    (0..self.live_peds.len()).collect()
+                } else {
+                    self.filtered_ped_indices.clone()
+                };
+                let mut seen = std::collections::HashSet::new();
+                let jobs: Vec<hook::ShootJob> = indices
+                    .into_iter()
+                    .filter_map(|i| self.live_peds.get(i).map(|p| p.hash64))
+                    .filter(|h| *h != 0 && !skipped.contains(h) && seen.insert(*h))
+                    .map(|hash64| hook::ShootJob { hash64, path: dir.join(format!("{hash64:016x}.png")), retake })
+                    .filter(|job| retake || !job.path.is_file())
+                    .collect();
+                let n = jobs.len();
+                if n == 0 {
+                    self.push_toast("Live Pictures", "Done", "Every model here already has a picture.", Duration::from_secs(3), true);
+                } else if hook::start_ped_shoot(jobs, dir.join(".shoot-current"), &skip_path) {
+                    self.cfg.show_previews = true;
+                    self.close_menu();
+                } else {
+                    self.push_toast("Live Pictures", "Hook Off", "Enable Main-Thread Hook in RVA Inspector first.", Duration::from_secs(4), false);
+                }
+            }
+            Action::StopPedPictures => hook::stop_ped_shoot(),
             Action::ScanLivePeds => {
                 self.rescan_live_peds(false);
                 self.current_op = 0;

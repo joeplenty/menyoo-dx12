@@ -23,13 +23,63 @@ struct InflightSnap {
     path: PathBuf,
     ready_at_frame: u64,
     crop_preview: bool,
+    frame: Option<SnapFrame>,
+}
+
+/// Where a preview snapshot's subject is, as the camera sees it: the box it fills in camera
+/// tangents (`right / forward` and `up / forward` of its corners) and the tangent of half the
+/// vertical field of view. The crop is that box with a margin, widened to the card's 16:9.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapFrame {
+    pub tx: (f32, f32),
+    pub ty: (f32, f32),
+    pub tan_half_v: f32,
+}
+
+impl SnapFrame {
+    /// The crop in pixels of a `w` x `h` picture as `(x0, y0, crop_w, crop_h)`, 16:9 and inside
+    /// the picture: the subject's box plus `margin` (a fraction of its height) on every side.
+    pub fn crop(&self, w: usize, h: usize, margin: f32) -> Option<(usize, usize, usize, usize)> {
+        if w < 16 || h < 16 || !(self.tan_half_v.is_finite() && self.tan_half_v > 0.01) {
+            return None;
+        }
+        let scale = h as f32 * 0.5 / self.tan_half_v;
+        let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+        let x0 = cx + self.tx.0.min(self.tx.1) * scale;
+        let x1 = cx + self.tx.0.max(self.tx.1) * scale;
+        let y0 = cy - self.ty.0.max(self.ty.1) * scale;
+        let y1 = cy - self.ty.0.min(self.ty.1) * scale;
+        if ![x0, x1, y0, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let pad = (y1 - y0) * margin;
+        let (mut bw, mut bh) = (x1 - x0 + 2.0 * pad, y1 - y0 + 2.0 * pad);
+        let aspect = super::previews::PREVIEW_W as f32 / super::previews::PREVIEW_H as f32;
+        if bw / bh < aspect {
+            bw = bh * aspect;
+        } else {
+            bh = bw / aspect;
+        }
+        // Never larger than the picture, keeping 16:9. (Runs on the present path: no panics,
+        // so every bound is kept in order even when rounding puts the box a hair past the edge.)
+        let fit = (w as f32 / bw).min(h as f32 / bh).min(1.0);
+        let (bw, bh) = ((bw * fit).min(w as f32), (bh * fit).min(h as f32));
+        let (mx, my) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        let left = (mx - bw * 0.5).min(w as f32 - bw).max(0.0);
+        let top = (my - bh * 0.5).min(h as f32 - bh).max(0.0);
+        let (cw, ch) = ((bw.round() as usize).min(w), (bh.round() as usize).min(h));
+        if cw < 16 || ch < 9 {
+            return None;
+        }
+        Some(((left as usize).min(w - cw), (top as usize).min(h - ch), cw, ch))
+    }
 }
 
 // SAFETY: accessed solely under `SNAP_STATE` mutex on the present path.
 unsafe impl Send for InflightSnap {}
 
 struct SnapState {
-    requested: Option<(PathBuf, bool)>,
+    requested: Option<(PathBuf, bool, Option<SnapFrame>)>,
     inflight: Option<InflightSnap>,
 }
 
@@ -44,7 +94,7 @@ static SNAP_STATE: Mutex<SnapState> = Mutex::new(SnapState {
 /// (3D title + Post-FX + Menyoo overlay) saved to `path` as a full-resolution PNG.
 pub fn request_composited_png(path: PathBuf) {
     let mut g = SNAP_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    g.requested = Some((path, false));
+    g.requested = Some((path, false, None));
     SNAP_ACTIVE.store(true, Ordering::Release);
 }
 
@@ -52,7 +102,14 @@ pub fn request_composited_png(path: PathBuf) {
 /// `menyooStuff/Previews/.../*.png`, then invalidates `PreviewCache` immediately!
 pub(crate) fn request_preview_snap(path: PathBuf) {
     let mut g = SNAP_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    g.requested = Some((path, true));
+    g.requested = Some((path, true, None));
+    SNAP_ACTIVE.store(true, Ordering::Release);
+}
+
+/// Like `request_preview_snap`, cropped around a subject the camera sees in `frame`.
+pub(crate) fn request_preview_snap_framed(path: PathBuf, frame: SnapFrame) {
+    let mut g = SNAP_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    g.requested = Some((path, true, Some(frame)));
     SNAP_ACTIVE.store(true, Ordering::Release);
 }
 
@@ -128,11 +185,17 @@ fn save_inflight_png(snap: &InflightSnap) {
             // Crop clean 16:9 center-right 3D viewport (clear of left menu panel) -> 320x180 RGBA PNG!
             let dst_w = super::previews::PREVIEW_W;
             let dst_h = super::previews::PREVIEW_H;
-            let crop_w = ((w * 66) / 100).max(16).min(w);
-            let crop_h = ((crop_w * dst_h) / dst_w).max(16).min(h);
-            let crop_w = ((crop_h * dst_w) / dst_h).max(16).min(w);
-            let x0 = ((w * 30) / 100).min(w.saturating_sub(crop_w));
-            let y0 = (h.saturating_sub(crop_h)) / 2;
+            let (x0, y0, crop_w, crop_h) = match snap.frame.and_then(|f| f.crop(w, h, 0.10)) {
+                Some(rect) => rect,
+                None => {
+                    let crop_w = ((w * 66) / 100).max(16).min(w);
+                    let crop_h = ((crop_w * dst_h) / dst_w).max(16).min(h);
+                    let crop_w = ((crop_h * dst_w) / dst_h).max(16).min(w);
+                    let x0 = ((w * 30) / 100).min(w.saturating_sub(crop_w));
+                    let y0 = (h.saturating_sub(crop_h)) / 2;
+                    (x0, y0, crop_w, crop_h)
+                }
+            };
             let mut rgba = vec![0u8; dst_w * dst_h * 4];
             let read_rgb = |sx: usize, sy: usize| -> Option<[u8; 3]> {
                 let row = &rows[sy * pitch..];
@@ -173,29 +236,38 @@ fn save_inflight_png(snap: &InflightSnap) {
                 }
             };
             let mut ok = true;
-            for dy in 0..dst_h {
-                let sy = y0 + (dy * crop_h) / dst_h;
-                let sy2 = (sy + 1).min(h - 1);
+            // Each destination pixel is the mean of up to 4x4 samples spread over its source
+            // block, so a large crop shrinks to the card without aliasing.
+            let span = |d: usize, n: usize, len: usize, start: usize| {
+                let a = start + (d * len) / n;
+                let b = (start + ((d + 1) * len) / n).max(a + 1);
+                (a, b)
+            };
+            'rows: for dy in 0..dst_h {
+                let (sy0, sy1) = span(dy, dst_h, crop_h, y0);
                 for dx in 0..dst_w {
-                    let sx = x0 + (dx * crop_w) / dst_w;
-                    let sx2 = (sx + 1).min(w - 1);
-                    let (Some(a), Some(b), Some(c), Some(d)) = (
-                        read_rgb(sx, sy),
-                        read_rgb(sx2, sy),
-                        read_rgb(sx, sy2),
-                        read_rgb(sx2, sy2),
-                    ) else {
-                        ok = false;
-                        break;
-                    };
+                    let (sx0, sx1) = span(dx, dst_w, crop_w, x0);
+                    let (nx, ny) = ((sx1 - sx0).min(4), (sy1 - sy0).min(4));
+                    let mut acc = [0u32; 3];
+                    for j in 0..ny {
+                        let sy = (sy0 + (j * (sy1 - sy0)) / ny).min(h - 1);
+                        for i in 0..nx {
+                            let sx = (sx0 + (i * (sx1 - sx0)) / nx).min(w - 1);
+                            let Some(px) = read_rgb(sx, sy) else {
+                                ok = false;
+                                break 'rows;
+                            };
+                            for c in 0..3 {
+                                acc[c] += u32::from(px[c]);
+                            }
+                        }
+                    }
+                    let n = (nx * ny) as u32;
                     let idx = (dy * dst_w + dx) * 4;
-                    rgba[idx] = ((u16::from(a[0]) + u16::from(b[0]) + u16::from(c[0]) + u16::from(d[0])) >> 2) as u8;
-                    rgba[idx + 1] = ((u16::from(a[1]) + u16::from(b[1]) + u16::from(c[1]) + u16::from(d[1])) >> 2) as u8;
-                    rgba[idx + 2] = ((u16::from(a[2]) + u16::from(b[2]) + u16::from(c[2]) + u16::from(d[2])) >> 2) as u8;
+                    for c in 0..3 {
+                        rgba[idx + c] = ((acc[c] + n / 2) / n) as u8;
+                    }
                     rgba[idx + 3] = 255;
-                }
-                if !ok {
-                    break;
                 }
             }
             snap.buffer.Unmap(0, None);
@@ -311,7 +383,7 @@ fn step_composited_snapshot(
 
     // 2. Kick off a newly requested backbuffer readback while `back` is in RENDER_TARGET state!
     if g.inflight.is_none()
-        && let Some((path, crop_preview)) = g.requested.take()
+        && let Some((path, crop_preview, frame)) = g.requested.take()
     {
         let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut total = 0u64;
@@ -393,6 +465,7 @@ fn step_composited_snapshot(
                     path,
                     ready_at_frame: cur_frame.saturating_add(4),
                     crop_preview,
+                    frame,
                 });
             }
         }
@@ -763,5 +836,42 @@ pub fn run_interactive_preview() {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+}
+
+#[cfg(test)]
+mod snap_frame_tests {
+    use super::SnapFrame;
+
+    #[test]
+    fn crop_is_16_by_9_around_the_subject_and_inside_the_picture() {
+        // A subject in the middle of a 2560x1440 picture, 0.3 of the half-height tall.
+        let f = SnapFrame { tx: (-0.05, 0.05), ty: (-0.15, 0.15), tan_half_v: 0.5 };
+        let (x, y, w, h) = f.crop(2560, 1440, 0.10).unwrap();
+        assert!((w as f32 / h as f32 - 16.0 / 9.0).abs() < 0.02, "{w}x{h}");
+        assert!(x + w <= 2560 && y + h <= 1440);
+        let (cx, cy) = (x + w / 2, y + h / 2);
+        assert!((cx as i32 - 1280).abs() <= 2 && (cy as i32 - 720).abs() <= 2, "{cx},{cy}");
+        // Box 432 px tall plus 10% on each side.
+        assert!((h as i32 - 518).abs() <= 3, "{h}");
+
+        // Near the edge it is moved inside, not cut.
+        let edge = SnapFrame { tx: (0.85, 0.95), ty: (0.2, 0.4), tan_half_v: 0.5 };
+        let (x, y, w, h) = edge.crop(2560, 1440, 0.10).unwrap();
+        assert!(x + w <= 2560 && y + h <= 1440);
+
+        // Larger than the picture: the whole picture.
+        let big = SnapFrame { tx: (-3.0, 3.0), ty: (-2.0, 2.0), tan_half_v: 0.5 };
+        assert_eq!(big.crop(2560, 1440, 0.10), Some((0, 0, 2560, 1440)));
+        // A box whose fitted size rounds a hair past the picture (it took the game down once).
+        for k in 0..2000 {
+            let t = 0.9 + k as f32 * 0.0007;
+            let f = SnapFrame { tx: (-t * 1.9, t * 1.9), ty: (-t, t), tan_half_v: 0.5 };
+            if let Some((x, y, w, h)) = f.crop(2560, 1440, 0.10) {
+                assert!(x + w <= 2560 && y + h <= 1440);
+            }
+        }
+        // Nothing to frame.
+        assert_eq!(SnapFrame { tx: (0.1, 0.1), ty: (0.0, 0.2), tan_half_v: 0.5 }.crop(2560, 1440, 0.1), None);
     }
 }

@@ -1974,6 +1974,13 @@ pub fn install(base: u64, rvas: &RvaTable) -> Result<(), &'static str> {
 /// updates `g_RenderedCamFrame` (`cam_mat_base`) and right before `grcViewport` renders 3D!
 /// Drives True First-Person Mode (On-Foot + Vehicle POV), Detached Photo/Drone Cam, and Live FOV!
 extern "system" fn menyoo_cam_fov_post_update() {
+    if SHOOT_CAM_LOCK.load(Ordering::Acquire) {
+        let cam_mat = CAM_MAT_ADDR.load(Ordering::Relaxed) as usize;
+        if cam_mat > 0x10000 {
+            shoot_write_camera(cam_mat);
+        }
+        return;
+    }
     let mask = LOOP_MASK_EX.load(Ordering::Relaxed);
     let want_fov = (mask & LOOP_EX_CAM_FOV_LOCK) != 0;
     let want_fp = (mask & LOOP_EX_FIRST_PERSON) != 0;
@@ -2678,6 +2685,8 @@ pub fn uninstall() -> Result<(), &'static str> {
     HAS_PENDING_VEH_DROP.store(false, Ordering::Relaxed);
     HAS_PENDING_VEH_WARP.store(false, Ordering::Relaxed);
     HAS_PENDING_HANDS_UP.store(false, Ordering::Relaxed);
+    HAS_SHOOT.store(false, Ordering::Relaxed);
+    SHOOT_CAM_LOCK.store(false, Ordering::Relaxed);
     HAS_PENDING_ANIM.store(false, Ordering::Relaxed);
     HAS_METAPED_WORK.store(false, Ordering::Relaxed);
     PERM_SKIN_ACTIVE.store(false, Ordering::Relaxed);
@@ -2923,6 +2932,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let pending_veh_drop = HAS_PENDING_VEH_DROP.load(Ordering::Relaxed);
     let pending_veh_warp = HAS_PENDING_VEH_WARP.load(Ordering::Relaxed);
     let pending_hands_up = HAS_PENDING_HANDS_UP.load(Ordering::Relaxed);
+    let pending_shoot = HAS_SHOOT.load(Ordering::Relaxed);
     let pending_anim = HAS_PENDING_ANIM.load(Ordering::Relaxed);
     let pending_metaped = HAS_METAPED_WORK.load(Ordering::Relaxed);
     let pending_wep_equip = HAS_PENDING_WEP_EQUIP.load(Ordering::Relaxed);
@@ -3022,6 +3032,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let need_veh_drop = pending_veh_drop;
     let need_veh_warp = pending_veh_warp;
     let need_hands_up = pending_hands_up;
+    let need_shoot = pending_shoot;
     let need_anim = pending_anim;
     let need_metaped = pending_metaped;
     let need_wep_equip = pending_wep_equip && (tick % 2 == 0);
@@ -3042,6 +3053,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         && !need_veh_drop
         && !need_veh_warp
         && !need_hands_up
+        && !need_shoot
         && !need_anim
         && !need_metaped
         && !need_wep_equip
@@ -3129,6 +3141,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     }
     if need_hands_up {
         step_pending_hands_up(base, &rvas);
+    }
+    if need_shoot {
+        step_ped_shoot(base, &rvas);
     }
     if need_anim {
         step_pending_anim(base, &rvas);
@@ -10090,6 +10105,477 @@ fn step_ped_spawn_queue(base: u64, rvas: &RvaTable) {
             j.escort_seat,
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Ped photo shoot: a live picture of every ped model for its preview card
+// ---------------------------------------------------------------------------
+
+/// One model to photograph, and the PNG its card picks up (`Previews/peds/<hash>.png`).
+pub struct ShootJob {
+    pub hash64: u64,
+    pub path: std::path::PathBuf,
+    /// Take it again even if it has a picture (the old one is replaced once the new one is taken).
+    pub retake: bool,
+}
+
+/// Where a photographed ped is held: its spot and the way it faces (right, forward).
+#[derive(Clone, Copy, Debug)]
+struct ShootSpot {
+    pos: [f32; 3],
+    right: [f32; 3],
+    forward: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ShootPhase {
+    /// Waiting for the model to stream in.
+    Loading { token: u32, model_id: u32, ticks: u32 },
+    /// The ped stands in front of the camera; it is photographed once it has settled.
+    Posing { ped: u64, token: u32, ticks: u32, spot: ShootSpot },
+    /// The picture is being read back from the GPU and written.
+    Saving { ped: u64, token: u32, ticks: u32, spot: ShootSpot },
+}
+
+struct ShootState {
+    hash64: u64,
+    path: std::path::PathBuf,
+    retake: bool,
+    phase: ShootPhase,
+}
+
+static SHOOT_QUEUE: Mutex<VecDeque<ShootJob>> = Mutex::new(VecDeque::new());
+static SHOOT_STATE: Mutex<Option<ShootState>> = Mutex::new(None);
+/// The file that names the model being photographed right now: if the game goes down while
+/// one is out, the next shoot leaves that model out (see `start_ped_shoot`).
+static SHOOT_MARKER: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+static HAS_SHOOT: AtomicBool = AtomicBool::new(false);
+static SHOOT_STOP: AtomicBool = AtomicBool::new(false);
+static SHOOT_HID_PLAYER: AtomicBool = AtomicBool::new(false);
+/// The shoot made the world ignore the player (animals flee from it otherwise).
+static SHOOT_IGNORED_PLAYER: AtomicBool = AtomicBool::new(false);
+/// The camera a photo shoot holds still (right, forward, up, position, vertical FOV as f32 bits):
+/// standing still for minutes brings on the game's idle cinematic camera, which would swing the
+/// view away from the subjects. `menyoo_cam_fov_post_update` writes it back every frame.
+static SHOOT_CAM: [AtomicU32; 13] = [const { AtomicU32::new(0) }; 13];
+static SHOOT_CAM_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// Holds the camera where it is now for the length of the shoot. Needs the camera hook.
+fn shoot_lock_camera(base: u64, rvas: &RvaTable) {
+    if CAM_MAT_ADDR.load(Ordering::Acquire) == 0 || SHOOT_CAM_LOCK.load(Ordering::Acquire) {
+        return;
+    }
+    let Some((r, f, u, p)) = trainer::read_camera_mat34(base, rvas) else {
+        return;
+    };
+    let fov = if rvas.cam_fov_deg != 0 {
+        trainer::safe_read::<f32>((base + rvas.cam_fov_deg) as usize)
+            .filter(|v| (10.0..=130.0).contains(v))
+            .unwrap_or(50.0)
+    } else {
+        50.0
+    };
+    for (i, v) in r.iter().chain(&f).chain(&u).chain(&p).chain(std::iter::once(&fov)).enumerate() {
+        SHOOT_CAM[i].store(v.to_bits(), Ordering::Relaxed);
+    }
+    SHOOT_CAM_LOCK.store(true, Ordering::Release);
+}
+
+/// The held camera: `(right, forward, up, position, vertical FOV)`.
+fn shoot_camera() -> Option<([f32; 3], [f32; 3], [f32; 3], [f32; 3], f32)> {
+    if !SHOOT_CAM_LOCK.load(Ordering::Acquire) {
+        return None;
+    }
+    let v = |i: usize| f32::from_bits(SHOOT_CAM[i].load(Ordering::Relaxed));
+    Some(([v(0), v(1), v(2)], [v(3), v(4), v(5)], [v(6), v(7), v(8)], [v(9), v(10), v(11)], v(12)))
+}
+
+/// Writes the held camera over the one the game just computed (from the camera hook).
+fn shoot_write_camera(cam_mat: usize) {
+    let Some((r, f, u, p, fov)) = shoot_camera() else {
+        return;
+    };
+    if !p.iter().all(|c| c.is_finite() && c.abs() < 80_000.0) {
+        return;
+    }
+    for (off, row) in [(0usize, r), (0x10, f), (0x20, u)] {
+        let w = trainer::safe_read::<[f32; 4]>(cam_mat + off).map_or(0.0, |o| o[3]);
+        // SAFETY: `cam_mat` is the game's rendered camera frame, written on its own camera path.
+        unsafe { std::ptr::write_volatile((cam_mat + off) as *mut [f32; 4], [row[0], row[1], row[2], w]) };
+    }
+    unsafe { std::ptr::write_volatile((cam_mat + 0x30) as *mut [u32; 4], trainer::pack_sector_pos(p)) };
+    let fov_addr = CAM_FOV_ADDR.load(Ordering::Relaxed) as usize;
+    if fov_addr > 0x10000 && (10.0..=130.0).contains(&fov) {
+        unsafe { std::ptr::write_volatile(fov_addr as *mut f32, fov) };
+    }
+}
+static SHOOT_TOTAL: AtomicU32 = AtomicU32::new(0);
+static SHOOT_DONE: AtomicU32 = AtomicU32::new(0);
+static SHOOT_FAILED: AtomicU32 = AtomicU32::new(0);
+
+/// How far ahead of the player the model stands (m), how long it is given to stream in and to
+/// settle (ticks), and the box it is framed by: around its position, from below the feet to
+/// above the head, and either side (m).
+const SHOOT_AHEAD: f32 = 3.2;
+const SHOOT_LOAD_TICKS: u32 = 240;
+const SHOOT_SETTLE_TICKS: u32 = 40;
+const SHOOT_SAVE_TICKS: u32 = 240;
+const SHOOT_BOX_Z: (f32, f32) = (-1.1, 0.95);
+const SHOOT_BOX_HALF_W: f32 = 0.55;
+
+/// Starts photographing `jobs` in order (models that already have a picture are skipped as
+/// they come up). `marker` names the model out at any moment; a model a previous shoot left
+/// named there took the game down with it and is written to `skip` instead of tried again.
+pub fn start_ped_shoot(jobs: Vec<ShootJob>, marker: std::path::PathBuf, skip: &std::path::Path) -> bool {
+    if !is_installed() {
+        return false;
+    }
+    if let Ok(text) = std::fs::read_to_string(&marker)
+        && let Ok(hash) = u64::from_str_radix(text.trim(), 16)
+    {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(skip) {
+            let _ = writeln!(f, "{hash:016x}");
+        }
+        tracing::warn!(hash = format_args!("{hash:016x}"), "ped shoot: the last model out did not come back; it is skipped from now on");
+    }
+    let _ = std::fs::remove_file(&marker);
+    let total = jobs.len() as u32;
+    if let Ok(mut q) = SHOOT_QUEUE.lock() {
+        q.clear();
+        q.extend(jobs);
+    }
+    if let Ok(mut m) = SHOOT_MARKER.lock() {
+        *m = Some(marker);
+    }
+    SHOOT_TOTAL.store(total, Ordering::Relaxed);
+    SHOOT_DONE.store(0, Ordering::Relaxed);
+    SHOOT_FAILED.store(0, Ordering::Relaxed);
+    SHOOT_STOP.store(false, Ordering::Relaxed);
+    HAS_SHOOT.store(total > 0, Ordering::Release);
+    total > 0
+}
+
+pub fn stop_ped_shoot() {
+    if HAS_SHOOT.load(Ordering::Acquire) {
+        SHOOT_STOP.store(true, Ordering::Release);
+    }
+}
+
+/// `(pictures taken, models that gave none, models asked for, still running)`.
+pub fn ped_shoot_progress() -> (u32, u32, u32, bool) {
+    (
+        SHOOT_DONE.load(Ordering::Relaxed),
+        SHOOT_FAILED.load(Ordering::Relaxed),
+        SHOOT_TOTAL.load(Ordering::Relaxed),
+        HAS_SHOOT.load(Ordering::Relaxed),
+    )
+}
+
+fn shoot_marker(hash64: Option<u64>) {
+    let Ok(m) = SHOOT_MARKER.lock() else {
+        return;
+    };
+    let Some(path) = m.as_ref() else {
+        return;
+    };
+    match hash64 {
+        Some(h) => {
+            let _ = std::fs::write(path, format!("{h:016x}\n"));
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn entity_alive(ent: u64) -> bool {
+    ent > 0x10000 && trainer::safe_read::<u64>(ent as usize).is_some_and(|v| v > 0x10000)
+}
+
+/// Puts a ped of `model_id` `SHOOT_AHEAD` m in front of the player, on the camera's line and
+/// turned to face it, dressed the way `finish_ped_spawn_now` dresses its peds, and held still.
+fn shoot_spawn(base: u64, rvas: &RvaTable, model_id: u32) -> Option<(u64, ShootSpot)> {
+    if rvas.fn_ped_params_ctor == 0 || rvas.fn_create_ped_direct == 0 || rvas.fn_add_ped_to_world == 0 {
+        return None;
+    }
+    let player = read_local_ped(base, rvas)?;
+    let (_, _, _, ppos) = trainer::read_entity_basis_and_pos(player, rvas)?;
+    let (cr, cf) = match shoot_camera() {
+        Some((r, f, _, _, _)) => (r, f),
+        None => trainer::read_camera_mat34(base, rvas).map(|(r, f, _, _)| (r, f))?,
+    };
+    let flen = cf[0].hypot(cf[1]);
+    let rlen = cr[0].hypot(cr[1]);
+    if flen < 0.05 || rlen < 0.05 {
+        return None;
+    }
+    let (fx, fy) = (cf[0] / flen, cf[1] / flen);
+    let (rx, ry) = (cr[0] / rlen, cr[1] / rlen);
+    let pos = [ppos[0] + fx * SHOOT_AHEAD, ppos[1] + fy * SHOOT_AHEAD, ppos[2] + 0.15];
+    #[repr(C, align(16))]
+    struct Mat44([f32; 16]);
+    // Facing the camera: its forward is the camera's backward.
+    let mat = Mat44([
+        -rx, -ry, 0.0, 0.0,
+        -fx, -fy, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        pos[0], pos[1], pos[2], 0.0,
+    ]);
+    let mut params = trainer::PedCreationParams::default();
+    let ctor: extern "system" fn(*mut trainer::PedCreationParams, *const u32, *const Mat44) -> *mut u8 =
+        unsafe { std::mem::transmute((base + rvas.fn_ped_params_ctor) as usize) };
+    let _ = ctor(&mut params, &model_id, &mat);
+    params.raw[0x00..0x02].copy_from_slice(&1u16.to_le_bytes());
+    params.raw[0x04..0x08].copy_from_slice(&7u32.to_le_bytes());
+    params.raw[0x08..0x0a].copy_from_slice(&6u16.to_le_bytes());
+    params.raw[0x60] = 0;
+    params.raw[0x64] = 1;
+    params.raw[0x69] = 1;
+    let create: extern "system" fn(*mut trainer::PedCreationParams) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_create_ped_direct) as usize) };
+    let ped = create(&mut params);
+    if ped < 0x10000 {
+        return None;
+    }
+    if rvas.fn_set_ped_random_variation != 0 {
+        let rand_var: extern "system" fn(u64, u32, u32) =
+            unsafe { std::mem::transmute((base + rvas.fn_set_ped_random_variation) as usize) };
+        rand_var(ped, 0, 0);
+    }
+    let add_world: extern "system" fn(u64, u32, u32, u32, u64, u8) =
+        unsafe { std::mem::transmute((base + rvas.fn_add_ped_to_world) as usize) };
+    add_world(ped, 0, 0, 0, 0, 0);
+    if ped_has_metaped(base, rvas, ped) {
+        let _ = apply_metaped_outfit_for_ped(base, rvas, ped, 0);
+    }
+    if rvas.fn_reset_entity_alpha != 0 {
+        let reset_alpha: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_reset_entity_alpha) as usize) };
+        reset_alpha(ped);
+    }
+    if rvas.fn_clear_ped_tasks != 0 {
+        let clear: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks) as usize) };
+        clear(ped);
+    }
+    let spot = ShootSpot { pos, right: [-rx, -ry, 0.0], forward: [-fx, -fy, 0.0] };
+    shoot_hold(base, rvas, ped, spot, 0);
+    Some((ped, spot))
+}
+
+/// Keeps a photographed ped where it was put, facing the camera: put back on its spot every
+/// tick (animals run off the moment they can), and its tasks cleared and physics frozen again
+/// every few ticks.
+fn shoot_hold(base: u64, rvas: &RvaTable, ped: u64, spot: ShootSpot, tick: u32) {
+    let _ = teleport_entity_native(base, rvas, ped, spot.pos, Some((spot.right, spot.forward)), true);
+    if tick % 6 != 0 {
+        return;
+    }
+    if rvas.fn_clear_ped_tasks != 0 {
+        let clear: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks) as usize) };
+        clear(ped);
+    }
+    if rvas.fn_phys_freeze != 0 {
+        let freeze: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_phys_freeze) as usize) };
+        freeze(ped);
+    }
+}
+
+/// Where `ped` is on screen, for the crop: the corners of a box around it in camera tangents,
+/// with the vertical field of view the camera renders with.
+fn shoot_frame(base: u64, rvas: &RvaTable, ped: u64) -> Option<crate::gpu::SnapFrame> {
+    let (_, _, _, pos) = trainer::read_entity_basis_and_pos(ped, rvas)?;
+    let (cr, cf, cu, cpos, vfov) = match shoot_camera() {
+        Some(held) => held,
+        None => {
+            let (r, f, u, p) = trainer::read_camera_mat34(base, rvas)?;
+            let vfov = if rvas.cam_fov_deg != 0 {
+                trainer::safe_read::<f32>((base + rvas.cam_fov_deg) as usize)
+                    .filter(|v| (10.0..=130.0).contains(v))
+                    .unwrap_or(50.0)
+            } else {
+                50.0
+            };
+            (r, f, u, p, vfov)
+        }
+    };
+    let rlen = cr[0].hypot(cr[1]).max(0.001);
+    let (rx, ry) = (cr[0] / rlen, cr[1] / rlen);
+    let (mut tx, mut ty) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
+    for dz in [SHOOT_BOX_Z.0, SHOOT_BOX_Z.1] {
+        for side in [-SHOOT_BOX_HALF_W, SHOOT_BOX_HALF_W] {
+            let p = [pos[0] + rx * side, pos[1] + ry * side, pos[2] + dz];
+            let d = [p[0] - cpos[0], p[1] - cpos[1], p[2] - cpos[2]];
+            let depth = d[0] * cf[0] + d[1] * cf[1] + d[2] * cf[2];
+            if depth < 0.3 {
+                return None;
+            }
+            let x = (d[0] * cr[0] + d[1] * cr[1] + d[2] * cr[2]) / depth;
+            let y = (d[0] * cu[0] + d[1] * cu[1] + d[2] * cu[2]) / depth;
+            tx = (tx.0.min(x), tx.1.max(x));
+            ty = (ty.0.min(y), ty.1.max(y));
+        }
+    }
+    Some(crate::gpu::SnapFrame {
+        tx,
+        ty,
+        tan_half_v: (vfov.to_radians() * 0.5).tan(),
+    })
+}
+
+fn shoot_cleanup(base: u64, rvas: &RvaTable, phase: ShootPhase) {
+    let (ped, mut token) = match phase {
+        ShootPhase::Loading { token, .. } => (0, token),
+        ShootPhase::Posing { ped, token, .. } | ShootPhase::Saving { ped, token, .. } => (ped, token),
+    };
+    if ped != 0 && entity_alive(ped) && rvas.fn_phys_unfreeze != 0 {
+        let unfreeze: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_phys_unfreeze) as usize) };
+        unfreeze(ped);
+    }
+    if entity_alive(ped) && rvas.fn_destroy_entity != 0 {
+        let destroy: extern "system" fn(u64, u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
+        destroy(ped, 0);
+    }
+    release_str_request(base, rvas, &mut token);
+    shoot_marker(None);
+}
+
+fn shoot_finish(base: u64, rvas: &RvaTable) {
+    if let Ok(mut q) = SHOOT_QUEUE.lock() {
+        q.clear();
+    }
+    if SHOOT_HID_PLAYER.swap(false, Ordering::Relaxed) && (LOOP_MASK.load(Ordering::Relaxed) & LOOP_INVISIBLE) == 0 {
+        apply_player_invisible(base, rvas, false);
+    }
+    if SHOOT_IGNORED_PLAYER.swap(false, Ordering::Relaxed)
+        && (LOOP_MASK.load(Ordering::Relaxed) & LOOP_IGNORED_BY_ALL) == 0
+    {
+        apply_ignored_by_all(base, rvas, false);
+    }
+    SHOOT_CAM_LOCK.store(false, Ordering::Release);
+    HAS_SHOOT.store(false, Ordering::Release);
+    SHOOT_STOP.store(false, Ordering::Relaxed);
+    let (done, failed, total, _) = ped_shoot_progress();
+    tracing::info!(done, failed, total, "ped shoot finished");
+}
+
+/// One step of the shoot, every tick: the next model is streamed, put in front of the camera,
+/// photographed and taken away. It waits while the menu is open (it would be in the picture).
+fn step_ped_shoot(base: u64, rvas: &RvaTable) {
+    let Ok(mut slot) = SHOOT_STATE.try_lock() else {
+        return;
+    };
+    if SHOOT_STOP.load(Ordering::Acquire) {
+        if let Some(st) = slot.take() {
+            shoot_cleanup(base, rvas, st.phase);
+        }
+        shoot_finish(base, rvas);
+        return;
+    }
+    let menu_open = BRIDGE.menu_open.load(Ordering::Relaxed);
+    let Some(mut st) = slot.take() else {
+        if menu_open {
+            return;
+        }
+        let next = SHOOT_QUEUE.lock().ok().and_then(|mut q| q.pop_front());
+        let Some(job) = next else {
+            shoot_finish(base, rvas);
+            return;
+        };
+        if !job.retake && job.path.is_file() {
+            SHOOT_DONE.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let model_id = resolve_model_id_any(base, rvas, job.hash64);
+        if (model_id & 0x3F_FFFF) == 0x3F_FFFF || rvas.fn_request_model_by_id == 0 || rvas.fn_has_model_loaded == 0 {
+            SHOOT_FAILED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if !SHOOT_HID_PLAYER.swap(true, Ordering::Relaxed) {
+            apply_player_invisible(base, rvas, true);
+        }
+        if !SHOOT_IGNORED_PLAYER.swap(true, Ordering::Relaxed) {
+            apply_ignored_by_all(base, rvas, true);
+        }
+        shoot_lock_camera(base, rvas);
+        shoot_marker(Some(job.hash64));
+        let mut token: u32 = 0;
+        let req: extern "system" fn(*mut u32, u32) -> *mut u32 =
+            unsafe { std::mem::transmute((base + rvas.fn_request_model_by_id) as usize) };
+        req(&mut token, model_id);
+        *slot = Some(ShootState {
+            hash64: job.hash64,
+            path: job.path,
+            retake: job.retake,
+            phase: ShootPhase::Loading { token, model_id, ticks: 0 },
+        });
+        return;
+    };
+    let failed = |st: &ShootState| {
+        tracing::info!(hash = format_args!("{:016x}", st.hash64), phase = ?st.phase, "ped shoot: no picture");
+        shoot_cleanup(base, rvas, st.phase);
+        SHOOT_FAILED.fetch_add(1, Ordering::Relaxed);
+    };
+    match st.phase {
+        ShootPhase::Loading { token, model_id, ticks } => {
+            let has_loaded: extern "system" fn(*const u32) -> u8 =
+                unsafe { std::mem::transmute((base + rvas.fn_has_model_loaded) as usize) };
+            if has_loaded(&token) != 0 {
+                match shoot_spawn(base, rvas, model_id) {
+                    Some((ped, spot)) => st.phase = ShootPhase::Posing { ped, token, ticks: 0, spot },
+                    None => return failed(&st),
+                }
+            } else if ticks >= SHOOT_LOAD_TICKS {
+                return failed(&st);
+            } else {
+                st.phase = ShootPhase::Loading { token, model_id, ticks: ticks + 1 };
+            }
+        }
+        ShootPhase::Posing { ped, token, ticks, spot } => {
+            if !entity_alive(ped) {
+                return failed(&st);
+            }
+            shoot_hold(base, rvas, ped, spot, ticks);
+            if ticks < SHOOT_SETTLE_TICKS || menu_open {
+                st.phase = ShootPhase::Posing { ped, token, ticks: ticks + 1, spot };
+            } else {
+                match shoot_frame(base, rvas, ped) {
+                    Some(frame) => {
+                        // The new picture is told apart from an old one by being there at all.
+                        if st.retake {
+                            let _ = std::fs::remove_file(&st.path);
+                        }
+                        crate::gpu::request_preview_snap_framed(st.path.clone(), frame);
+                        st.phase = ShootPhase::Saving { ped, token, ticks: 0, spot };
+                    }
+                    None => return failed(&st),
+                }
+            }
+        }
+        ShootPhase::Saving { ped, token, ticks, spot } => {
+            if entity_alive(ped) {
+                shoot_hold(base, rvas, ped, spot, ticks);
+            }
+            if crate::gpu::composited_png_pending() && ticks < SHOOT_SAVE_TICKS {
+                st.phase = ShootPhase::Saving { ped, token, ticks: ticks + 1, spot };
+            } else {
+                let ok = st.path.is_file();
+                shoot_cleanup(base, rvas, st.phase);
+                if ok {
+                    SHOOT_DONE.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    SHOOT_FAILED.fetch_add(1, Ordering::Relaxed);
+                }
+                return;
+            }
+        }
+    }
+    *slot = Some(st);
 }
 
 fn step_pending_ped_spawn(base: u64, rvas: &RvaTable) {
