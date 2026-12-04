@@ -1171,7 +1171,8 @@ pub fn note_present_frame() {
     if enabled() {
         ensure_input_thread();
         HOST_NOTES_PRESENT.store(true, Ordering::Relaxed);
-        BRIDGE.frame_count.fetch_add(1, Ordering::Relaxed);
+        let frame = BRIDGE.frame_count.fetch_add(1, Ordering::Relaxed);
+        hook::service_cash_limits(frame);
     }
 }
 

@@ -390,6 +390,8 @@ pub enum Action {
     ForcePlayerSkyfall,
     RandomizeWardrobe,
     AddStoryCash { amount: i64, bank: bool },
+    MoveStoryCash { to_bank: bool, amount: i64 },
+    RemoveStoryCash { bank: bool, amount: i64 },
     RefreshCashBalances,
     AdjustWardrobeSeed,
     ApplyWardrobeSeed,
@@ -869,6 +871,7 @@ pub enum Action {
     ToggleCentreBreaks,
     ToggleMouseSupport,
     ToggleCategoryBanners,
+    ToggleCashNoLimits,
     ToggleShowPreviews,
     SnapLivePreview,
     ToggleQuickHotkeys,
@@ -2242,6 +2245,7 @@ impl MenyooState {
 
     /// Synchronizes all active continuous main-thread trainer loops into a single lock-free `u64` mask.
     pub fn sync_hook_loops(&self) {
+        hook::set_cash_no_limits(self.cfg.cash_no_limits);
         let mut mask = 0u64;
         if self.player_invincible { mask |= hook::LOOP_PLAYER_GOD; }
         if self.player_never_wanted { mask |= hook::LOOP_NEVER_WANTED; }
@@ -4286,26 +4290,83 @@ impl MenyooState {
                     let formatted: String = out.chars().rev().collect();
                     format!("{sign}${formatted}")
                 };
-                items.push(MenuItem::sep("---Live Story Mode Balances---"));
+                // Balances first, above the sections, so they stay in view on the folded page;
+                // each section begins with the two balances its rows change.
+                let now = format!("{}  |  {}", fmt_dollars(d.cash_pocket), fmt_dollars(d.cash_accounts));
+                let now_row = |items: &mut Vec<MenuItem>| {
+                    items.push(MenuItem::tag("Pocket  |  Bank", now.clone(), "Live balances; they update after every request", true));
+                };
                 items.push(MenuItem::tag("Pocket Cash", fmt_dollars(d.cash_pocket), "Live Story Mode pocket CURRENCY_CASH balance (matches top-right HUD)", true));
-                items.push(MenuItem::tag("Wallet Cash", fmt_dollars(d.cash_wallet), "Live Story Mode wallet + holding CURRENCY_CASH balance", true));
-                items.push(MenuItem::tag("Bank Account", fmt_dollars(d.cash_bank), "Live Story Mode bank + safe CURRENCY_CASH balance", true));
+                items.push(MenuItem::tag("Bank Accounts", fmt_dollars(d.cash_accounts), "Live Story Mode bank account + holding CURRENCY_CASH balance", true));
+                items.push(MenuItem::tag("Safe", fmt_dollars(d.cash_safe), "Live Story Mode safe / stash CURRENCY_CASH balance", true));
                 items.push(MenuItem::tag(
                     "Total Net Cash",
-                    fmt_dollars(d.cash_wallet.saturating_add(d.cash_bank).saturating_add(d.cash_pocket)),
-                    "Combined Pocket + Wallet + Bank currency balance",
+                    fmt_dollars(d.cash_accounts.saturating_add(d.cash_safe).saturating_add(d.cash_pocket)),
+                    "Combined Pocket + Bank Accounts + Safe currency balance",
+                    true,
+                ));
+                items.push(MenuItem::tag("Last Request", d.cash_status.text().into(), "How the last Add / Deposit / Transfer ended", true));
+                items.push(MenuItem::toggle(
+                    "No Cash Limits",
+                    self.cfg.cash_no_limits,
+                    Action::ToggleCashNoLimits,
+                    &format!(
+                        "Lifts the game's own limit on each cash slot (pocket $20,000, starter bank $15,000...) so more survives save & load ({} lifted)",
+                        hook::cash_limits_lifted()
+                    ),
                     true,
                 ));
                 items.push(MenuItem::option("Refresh Live Balances", Action::RefreshCashBalances, "Queries CInventory::GetCurrencyBalance on main simulation thread", true));
-                items.push(MenuItem::sep("---Add Story Mode Cash (LIVE)---"));
-                items.push(MenuItem::option("Add $1,000 Cash", Action::AddStoryCash { amount: 1_000, bank: false }, "Adds +$1,000 directly into live Story Mode CURRENCY_CASH inventory!", true));
-                items.push(MenuItem::option("Add $10,000 Cash", Action::AddStoryCash { amount: 10_000, bank: false }, "Adds +$10,000 directly into live Story Mode CURRENCY_CASH inventory!", true));
-                items.push(MenuItem::option("Add $100,000 Cash", Action::AddStoryCash { amount: 100_000, bank: false }, "Adds +$100,000 directly into live Story Mode CURRENCY_CASH inventory!", true));
-                items.push(MenuItem::option("Add $1,000,000 Cash", Action::AddStoryCash { amount: 1_000_000, bank: false }, "Adds +$1,000,000 directly into live Story Mode CURRENCY_CASH inventory!", true));
-                items.push(MenuItem::option("Add $10,000,000 Cash", Action::AddStoryCash { amount: 10_000_000, bank: false }, "Adds +$10,000,000 directly into live Story Mode CURRENCY_CASH inventory!", true));
-                items.push(MenuItem::sep("---Direct Bank Deposits (LIVE)---"));
-                items.push(MenuItem::option("Deposit $100,000 to Bank", Action::AddStoryCash { amount: 100_000, bank: true }, "Deposits +$100,000 directly into live Story Mode Bank account slot!", true));
-                items.push(MenuItem::option("Deposit $1,000,000 to Bank", Action::AddStoryCash { amount: 1_000_000, bank: true }, "Deposits +$1,000,000 directly into live Story Mode Bank account slot!", true));
+                items.push(MenuItem::sep("---Add To Pocket (LIVE)---"));
+                now_row(&mut items);
+                for (label, amount) in [("$1,000", 1_000i64), ("$10,000", 10_000), ("$100,000", 100_000), ("$1,000,000", 1_000_000), ("$10,000,000", 10_000_000)] {
+                    items.push(MenuItem::option(
+                        &format!("Add {label} Cash"),
+                        Action::AddStoryCash { amount, bank: false },
+                        &format!("Adds +{label} to the pocket cash the HUD shows (CURRENCY_CASH)"),
+                        true,
+                    ));
+                }
+                items.push(MenuItem::sep("---Add To Bank (LIVE)---"));
+                now_row(&mut items);
+                for (label, amount) in [("$100,000", 100_000i64), ("$1,000,000", 1_000_000)] {
+                    items.push(MenuItem::option(
+                        &format!("Deposit {label} to Bank"),
+                        Action::AddStoryCash { amount, bank: true },
+                        &format!("Deposits +{label} directly into live Story Mode Bank account slot!"),
+                        true,
+                    ));
+                }
+                items.push(MenuItem::sep("---Transfer Pocket <-> Bank---"));
+                now_row(&mut items);
+                for (label, amount) in [("$100,000", 100_000i64), ("$1,000,000", 1_000_000), ("All", 0)] {
+                    items.push(MenuItem::option(
+                        &format!("Pocket -> Bank  {label}"),
+                        Action::MoveStoryCash { to_bank: true, amount },
+                        "Moves pocket cash into the bank account (the total stays the same)",
+                        true,
+                    ));
+                }
+                for (label, amount) in [("$100,000", 100_000i64), ("$1,000,000", 1_000_000), ("All", 0)] {
+                    items.push(MenuItem::option(
+                        &format!("Bank -> Pocket  {label}"),
+                        Action::MoveStoryCash { to_bank: false, amount },
+                        "Moves bank account cash into the pocket (the total stays the same)",
+                        true,
+                    ));
+                }
+                items.push(MenuItem::sep("---Remove Cash (LIVE)---"));
+                now_row(&mut items);
+                for (bank, from) in [(false, "Pocket"), (true, "Bank")] {
+                    for (label, amount) in [("$100,000", 100_000i64), ("$1,000,000", 1_000_000), ("All", 0)] {
+                        items.push(MenuItem::option(
+                            &format!("Remove {label} from {from}"),
+                            Action::RemoveStoryCash { bank, amount },
+                            "Takes the cash away for good, the way a purchase does",
+                            true,
+                        ));
+                    }
+                }
             }
 
             SubmenuId::WardrobeOutfits => {
@@ -7174,7 +7235,33 @@ impl MenyooState {
                     self.push_toast(
                         "Cash & Bank",
                         "CURRENCY_CASH",
-                        &format!("Added +${amount} directly to Story Mode inventory!"),
+                        &format!("Sent +${amount} to the {} (see Last Request).", if bank { "bank account" } else { "pocket" }),
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    self.push_toast("Cash & Bank", "Hook Off", "Enable Main-Thread Hook in RVA Inspector first.", Duration::from_secs(4), false);
+                }
+            }
+            Action::MoveStoryCash { to_bank, amount } => {
+                if hook::enqueue(MainThreadCmd::MoveStoryCash { to_bank, amount }) {
+                    self.push_toast(
+                        "Cash & Bank",
+                        "CURRENCY_CASH",
+                        if to_bank { "Moving pocket cash to the bank account (see Last Request)." } else { "Moving bank cash to the pocket (see Last Request)." },
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    self.push_toast("Cash & Bank", "Hook Off", "Enable Main-Thread Hook in RVA Inspector first.", Duration::from_secs(4), false);
+                }
+            }
+            Action::RemoveStoryCash { bank, amount } => {
+                if hook::enqueue(MainThreadCmd::RemoveStoryCash { bank, amount }) {
+                    self.push_toast(
+                        "Cash & Bank",
+                        "CURRENCY_CASH",
+                        if bank { "Removing cash from the bank account (see Last Request)." } else { "Removing cash from the pocket (see Last Request)." },
                         Duration::from_secs(4),
                         true,
                     );
@@ -10926,6 +11013,10 @@ impl MenyooState {
             Action::ToggleCentreBreaks => self.cfg.centre_breaks = !self.cfg.centre_breaks,
             Action::ToggleMouseSupport => self.cfg.mouse_support = !self.cfg.mouse_support,
             Action::ToggleCategoryBanners => self.cfg.category_banners = !self.cfg.category_banners,
+            Action::ToggleCashNoLimits => {
+                self.cfg.cash_no_limits = !self.cfg.cash_no_limits;
+                hook::set_cash_no_limits(self.cfg.cash_no_limits);
+            }
             Action::ToggleShowPreviews => {
                 self.cfg.show_previews = !self.cfg.show_previews;
                 self.push_toast(
@@ -11432,6 +11523,26 @@ fn filter_ped_indices(peds: &[PedCatalogEntry], filter_idx: usize, search: &str)
 mod tests {
     use super::*;
     use crate::names::PedCatalogCategory;
+
+    #[test]
+    fn cash_page_shows_balances_then_add_transfer_and_remove_rows() {
+        let mut state = MenyooState::new();
+        state.current_sub = SubmenuId::CashEditor;
+        let items = state.build_items();
+        assert_eq!(items[0].label, "Pocket Cash");
+        let headers: Vec<&str> = items.iter().filter(|it| it.is_break).map(|it| it.label.as_str()).collect();
+        assert_eq!(
+            headers,
+            ["---Add To Pocket (LIVE)---", "---Add To Bank (LIVE)---", "---Transfer Pocket <-> Bank---", "---Remove Cash (LIVE)---"]
+        );
+        let has = |f: &dyn Fn(&Action) -> bool| items.iter().any(|it| f(&it.action));
+        assert!(has(&|a| matches!(a, Action::AddStoryCash { amount: 1_000, bank: false })));
+        assert!(has(&|a| matches!(a, Action::AddStoryCash { amount: 1_000_000, bank: true })));
+        assert!(has(&|a| matches!(a, Action::MoveStoryCash { to_bank: true, amount: 0 })));
+        assert!(has(&|a| matches!(a, Action::MoveStoryCash { to_bank: false, amount: 100_000 })));
+        assert!(has(&|a| matches!(a, Action::RemoveStoryCash { bank: true, amount: 0 })));
+        assert!(has(&|a| matches!(a, Action::ToggleCashNoLimits)));
+    }
 
     #[test]
     fn ped_filter_categories_and_search() {

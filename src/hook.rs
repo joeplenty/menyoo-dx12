@@ -214,6 +214,11 @@ pub enum MainThreadCmd {
     },
     // Schema v7.0 Ultimate Metro live actions
     AddStoryCash { amount: i64, bank: bool },
+    /// Moves `amount` dollars (0 = all there is) from the pocket to the bank account
+    /// (`to_bank`) or from the account to the pocket.
+    MoveStoryCash { to_bank: bool, amount: i64 },
+    /// Takes `amount` dollars (0 = all there is) out of the pocket, or out of the bank account.
+    RemoveStoryCash { bank: bool, amount: i64 },
     RefreshCashBalances,
     SetPedWardrobeSeed(u32),
     SetVehicleNeonRgb([u8; 3]),
@@ -1181,10 +1186,22 @@ static DIAG_LAST_SPAWNED_PED: AtomicU64 = AtomicU64::new(0);
 static DIAG_WARP_CALLS: AtomicU32 = AtomicU32::new(0);
 static DIAG_REMOVE_WEPS_CALLS: AtomicU32 = AtomicU32::new(0);
 static DIAG_LAST_REMOVE_TX: AtomicU32 = AtomicU32::new(0);
-static DIAG_CASH_WALLET: AtomicI64 = AtomicI64::new(0);
-static DIAG_CASH_BANK: AtomicI64 = AtomicI64::new(0);
+/// `CURRENCY_CASH` the player carries (the HUD's figure), holds in bank accounts, and keeps in the safe.
 static DIAG_CASH_POCKET: AtomicI64 = AtomicI64::new(0);
+static DIAG_CASH_ACCOUNTS: AtomicI64 = AtomicI64::new(0);
+static DIAG_CASH_SAFE: AtomicI64 = AtomicI64::new(0);
 static DIAG_LAST_CASH_TX: AtomicU32 = AtomicU32::new(0);
+/// How the last cash request ended (`CashStatus`).
+static DIAG_CASH_STATUS: AtomicU32 = AtomicU32::new(0);
+/// A cash request is being followed up (`CASH_JOB`), and how many more looks (one every fourth
+/// tick) it is given.
+static HAS_PENDING_CASH: AtomicBool = AtomicBool::new(false);
+/// Whether the title's per-slot limits on `CURRENCY_CASH` are lifted (Cash & Bank -> No Cash
+/// Limits), and the limits lifted so far as `(address, limit)`, to put back when it is turned off.
+static CASH_NO_LIMITS: AtomicBool = AtomicBool::new(false);
+static CASH_LIMITS_LIFTED: AtomicU32 = AtomicU32::new(0);
+static CASH_LIMITS_SAVED: Mutex<Vec<(usize, i64)>> = Mutex::new(Vec::new());
+static PENDING_CASH_LOOKS: AtomicU32 = AtomicU32::new(0);
 static DIAG_LAST_NEON_APPLIED: AtomicU32 = AtomicU32::new(0);
 static DIAG_LAST_WARDROBE_SEED: AtomicU32 = AtomicU32::new(0);
 static DIAG_VEH_FUEL_COMP: AtomicU64 = AtomicU64::new(0);
@@ -1305,10 +1322,11 @@ pub struct LiveDiagSnapshot {
     pub warp_calls: u32,
     pub remove_weps_calls: u32,
     pub last_remove_tx: u32,
-    pub cash_wallet: i64,
-    pub cash_bank: i64,
     pub cash_pocket: i64,
+    pub cash_accounts: i64,
+    pub cash_safe: i64,
     pub last_cash_tx: u32,
+    pub cash_status: CashStatus,
     pub last_neon_applied: u32,
     pub last_wardrobe_seed: u32,
     pub veh_fuel_comp: u64,
@@ -1424,10 +1442,11 @@ pub fn live_diag_snapshot() -> LiveDiagSnapshot {
         warp_calls: DIAG_WARP_CALLS.load(Ordering::Relaxed),
         remove_weps_calls: DIAG_REMOVE_WEPS_CALLS.load(Ordering::Relaxed),
         last_remove_tx: DIAG_LAST_REMOVE_TX.load(Ordering::Relaxed),
-        cash_wallet: DIAG_CASH_WALLET.load(Ordering::Relaxed),
-        cash_bank: DIAG_CASH_BANK.load(Ordering::Relaxed),
         cash_pocket: DIAG_CASH_POCKET.load(Ordering::Relaxed),
+        cash_accounts: DIAG_CASH_ACCOUNTS.load(Ordering::Relaxed),
+        cash_safe: DIAG_CASH_SAFE.load(Ordering::Relaxed),
         last_cash_tx: DIAG_LAST_CASH_TX.load(Ordering::Relaxed),
+        cash_status: CashStatus::from_code(DIAG_CASH_STATUS.load(Ordering::Relaxed)),
         last_neon_applied: DIAG_LAST_NEON_APPLIED.load(Ordering::Relaxed),
         last_wardrobe_seed: DIAG_LAST_WARDROBE_SEED.load(Ordering::Relaxed),
         veh_fuel_comp: DIAG_VEH_FUEL_COMP.load(Ordering::Relaxed),
@@ -2678,6 +2697,7 @@ pub fn uninstall() -> Result<(), &'static str> {
     HAS_PENDING_VEH_DROP.store(false, Ordering::Relaxed);
     HAS_PENDING_VEH_WARP.store(false, Ordering::Relaxed);
     HAS_PENDING_HANDS_UP.store(false, Ordering::Relaxed);
+    HAS_PENDING_CASH.store(false, Ordering::Relaxed);
     HAS_PENDING_ANIM.store(false, Ordering::Relaxed);
     HAS_METAPED_WORK.store(false, Ordering::Relaxed);
     PERM_SKIN_ACTIVE.store(false, Ordering::Relaxed);
@@ -2923,6 +2943,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let pending_veh_drop = HAS_PENDING_VEH_DROP.load(Ordering::Relaxed);
     let pending_veh_warp = HAS_PENDING_VEH_WARP.load(Ordering::Relaxed);
     let pending_hands_up = HAS_PENDING_HANDS_UP.load(Ordering::Relaxed);
+    let pending_cash = HAS_PENDING_CASH.load(Ordering::Relaxed);
     let pending_anim = HAS_PENDING_ANIM.load(Ordering::Relaxed);
     let pending_metaped = HAS_METAPED_WORK.load(Ordering::Relaxed);
     let pending_wep_equip = HAS_PENDING_WEP_EQUIP.load(Ordering::Relaxed);
@@ -3022,6 +3043,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let need_veh_drop = pending_veh_drop;
     let need_veh_warp = pending_veh_warp;
     let need_hands_up = pending_hands_up;
+    let need_cash = pending_cash && (tick % 4 == 0);
     let need_anim = pending_anim;
     let need_metaped = pending_metaped;
     let need_wep_equip = pending_wep_equip && (tick % 2 == 0);
@@ -3042,6 +3064,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         && !need_veh_drop
         && !need_veh_warp
         && !need_hands_up
+        && !need_cash
         && !need_anim
         && !need_metaped
         && !need_wep_equip
@@ -3129,6 +3152,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     }
     if need_hands_up {
         step_pending_hands_up(base, &rvas);
+    }
+    if need_cash {
+        step_pending_cash(base, &rvas);
     }
     if need_anim {
         step_pending_anim(base, &rvas);
@@ -4950,6 +4976,12 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         }
         MainThreadCmd::AddStoryCash { amount, bank } => {
             apply_add_story_cash(base, rvas, amount, bank);
+        }
+        MainThreadCmd::MoveStoryCash { to_bank, amount } => {
+            apply_move_story_cash(base, rvas, to_bank, amount);
+        }
+        MainThreadCmd::RemoveStoryCash { bank, amount } => {
+            apply_remove_story_cash(base, rvas, bank, amount);
         }
         MainThreadCmd::RefreshCashBalances => {
             refresh_cash_balances(base, rvas);
@@ -9131,7 +9163,447 @@ fn read_local_ped_inventory_primary(base: u64, rvas: &RvaTable) -> Option<u64> {
     None
 }
 
-/// Reads live Story Mode Wallet, Bank & Pocket `CURRENCY_CASH` balances (in cents) via `inv_get_currency_balance`.
+/// How the last cash request ended; the Cash & Bank page shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CashStatus {
+    #[default]
+    None,
+    Working,
+    PocketUpdated,
+    AccountUpdated,
+    Moved,
+    Removed,
+    PocketWritten,
+    AccountWritten,
+    PocketNotCreated,
+    NoAccountCash,
+    NothingToMove,
+    NotTaken,
+    NoInventory,
+    Legacy,
+}
+
+impl CashStatus {
+    const ALL: [Self; 14] = [
+        Self::None,
+        Self::Working,
+        Self::PocketUpdated,
+        Self::AccountUpdated,
+        Self::Moved,
+        Self::Removed,
+        Self::PocketWritten,
+        Self::AccountWritten,
+        Self::PocketNotCreated,
+        Self::NoAccountCash,
+        Self::NothingToMove,
+        Self::NotTaken,
+        Self::NoInventory,
+        Self::Legacy,
+    ];
+
+    fn from_code(code: u32) -> Self {
+        Self::ALL.get(code as usize).copied().unwrap_or(Self::None)
+    }
+
+    fn set(self) {
+        DIAG_CASH_STATUS.store(self as u32, Ordering::Relaxed);
+    }
+
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::None => "-",
+            Self::Working => "Working: the game is making the transaction...",
+            Self::PocketUpdated => "Pocket cash updated",
+            Self::AccountUpdated => "Bank account updated",
+            Self::Moved => "Moved between pocket & bank",
+            Self::Removed => "Cash removed",
+            Self::PocketWritten => "Pocket written directly (game screens may lag)",
+            Self::AccountWritten => "Bank written directly (game screens may lag)",
+            Self::PocketNotCreated => "Pocket empty & the game added none: pick up any cash once",
+            Self::NoAccountCash => "No cash in the bank yet: deposit any amount in-game once",
+            Self::NothingToMove => "Nothing there",
+            Self::NotTaken => "The game would not take the cash: nothing moved",
+            Self::NoInventory => "Player inventory not found",
+            Self::Legacy => "No item catalog in rvas.json: best-guess item used",
+        }
+    }
+}
+
+/// Tables of `CInventoryItemCatalog` (`[inv_catalog_db]`) as `(array, u16 count, stride)`, each
+/// sorted by the 32-bit key its rows begin with (the title looks them up by binary search):
+/// - items: `{u32 hash, .., +0x08 -> properties}`, properties `{.., +0x08 -> [(u32 key, u32 value)], +0x10 u16 count}`;
+/// - places: `{u32 key, .., +0x10 -> [u32 part], +0x18 u16 count}`: what a balance is asked of
+///   (the pocket, a bank account, the safe);
+/// - parts: `{u32 key, .., +0x10 -> [(u32 container, u32 slot)], +0x18 u16 count}`: one path from
+///   a root item of the inventory down to the slot the item sits in.
+const CATALOG_ITEMS: (u64, u64, u64) = (0x58, 0x60, 0x68);
+const CATALOG_PARTS: (u64, u64, u64) = (0x98, 0xa0, 0x20);
+const CATALOG_PLACES: (u64, u64, u64) = (0xb0, 0xb8, 0x20);
+/// Keys among an item's catalog properties: the place the title's own add puts the item in
+/// (for cash the pocket, the HUD's figure) and, for cash, the bank account's place.
+const ITEM_DEFAULT_PLACE: u32 = 0xe4df_46d5;
+const ITEM_ACCOUNT_PLACE: u32 = 0x59f0_b5b9;
+/// As a path's first container: "the root of the character being played".
+const PATH_CURRENT_CHARACTER: u32 = 0x4f31_c2d3;
+/// How many looks (one every fourth tick) the pocket's cash item is given to appear.
+const PENDING_CASH_MAX_LOOKS: u32 = 90;
+
+/// With the cash item's catalog row: `+0x48 -> [{i64 limit, u32 slot, u32 0}]`, `+0x50` u16 count.
+/// The most cash each slot holds (the pocket's $20,000, a starter bank account's $15,000 ...);
+/// -1 is "no limit", which the title's own data gives the best accounts. A balance over its
+/// slot's limit is cut down to it when the game is saved and loaded.
+const ITEM_SLOT_LIMITS: (u64, u64) = (0x48, 0x50);
+
+pub fn set_cash_no_limits(on: bool) {
+    CASH_NO_LIMITS.store(on, Ordering::Relaxed);
+}
+
+/// How many of the title's cash limits are lifted right now.
+pub fn cash_limits_lifted() -> u32 {
+    CASH_LIMITS_LIFTED.load(Ordering::Relaxed)
+}
+
+/// The catalog's list of cash limits as it stands now: `(first row, rows)`.
+fn cash_limit_rows(reader: &mut trainer::FastSafeReader) -> Option<(usize, usize)> {
+    let (base, catalog_rva, cash) = match HOOK_STATE.try_lock() {
+        Ok(guard) => guard
+            .as_ref()
+            .map(|h| (h.base, h.rvas.inv_catalog_db, h.rvas.currency_cash_hash))?,
+        Err(_) => return None,
+    };
+    if catalog_rva == 0 || cash == 0 {
+        return None;
+    }
+    let cat = reader.read::<u64>((base + catalog_rva) as usize).filter(|&c| c > 0x10000)?;
+    let row = catalog_find(reader, cat, CATALOG_ITEMS, cash)?;
+    let list = reader.read::<u64>((row + ITEM_SLOT_LIMITS.0) as usize).filter(|&l| l > 0x10000)?;
+    let count = reader.read::<u16>((row + ITEM_SLOT_LIMITS.1) as usize)?;
+    Some((list as usize, usize::from(count).min(64)))
+}
+
+/// Keeps the cash limits as `set_cash_no_limits` asks. Called once per presented frame, from
+/// the first frame on, so the limits are already lifted when a save is loaded. It looks every
+/// 64th frame (every 1024th once they are lifted) and only reads or writes the catalog's own
+/// numbers: no title code runs.
+pub fn service_cash_limits(frame: u64) {
+    if frame % 64 != 0 {
+        return;
+    }
+    let want = CASH_NO_LIMITS.load(Ordering::Relaxed);
+    let lifted = CASH_LIMITS_LIFTED.load(Ordering::Relaxed);
+    if (!want && lifted == 0) || (want && lifted != 0 && frame % 1024 != 0) {
+        return;
+    }
+    let Ok(mut saved) = CASH_LIMITS_SAVED.try_lock() else {
+        return;
+    };
+    let mut reader = trainer::FastSafeReader::new();
+    let Some((list, count)) = cash_limit_rows(&mut reader) else {
+        return;
+    };
+    // Rows remembered from a list the title has since let go of are not written to again.
+    saved.retain(|&(addr, _)| (list..list + count * 0x10).contains(&addr));
+    if !want {
+        for (addr, limit) in saved.drain(..) {
+            if trainer::safe_read::<i64>(addr) == Some(-1) {
+                trainer::safe_write::<i64>(addr, limit);
+            }
+        }
+        CASH_LIMITS_LIFTED.store(0, Ordering::Relaxed);
+        return;
+    }
+    for i in 0..count {
+        let addr = list + i * 0x10;
+        let (Some(limit), Some([slot, pad])) =
+            (reader.read::<i64>(addr), reader.read::<[u32; 2]>(addr + 8))
+        else {
+            break;
+        };
+        if limit >= 0 && slot != 0 && pad == 0 && trainer::safe_write::<i64>(addr, -1) {
+            saved.push((addr, limit));
+        }
+    }
+    CASH_LIMITS_LIFTED.store(saved.len() as u32, Ordering::Relaxed);
+}
+
+/// The row of a sorted catalog table that begins with `key`.
+fn catalog_find(
+    reader: &mut trainer::FastSafeReader,
+    cat: u64,
+    table: (u64, u64, u64),
+    key: u32,
+) -> Option<u64> {
+    let (array_off, count_off, stride) = table;
+    let array = reader.read::<u64>((cat + array_off) as usize)?;
+    let count = u64::from(reader.read::<u16>((cat + count_off) as usize)?);
+    if array < 0x10000 || count == 0 {
+        return None;
+    }
+    let (mut lo, mut hi) = (0u64, count);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if reader.read::<u32>((array + mid * stride) as usize)? < key {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let row = array + lo * stride;
+    (lo < count && reader.read::<u32>(row as usize)? == key).then_some(row)
+}
+
+fn cash_catalog(base: u64, rvas: &RvaTable, reader: &mut trainer::FastSafeReader) -> Option<u64> {
+    if rvas.inv_catalog_db == 0 {
+        return None;
+    }
+    reader
+        .read::<u64>((base + rvas.inv_catalog_db) as usize)
+        .filter(|&cat| cat > 0x10000)
+}
+
+/// The place the catalog names for `item` under property `key`.
+fn catalog_item_place(
+    reader: &mut trainer::FastSafeReader,
+    cat: u64,
+    item: u32,
+    key: u32,
+) -> Option<u32> {
+    let row = catalog_find(reader, cat, CATALOG_ITEMS, item)?;
+    let props = reader.read::<u64>((row + 0x08) as usize).filter(|&p| p > 0x10000)?;
+    let pairs = reader.read::<u64>((props + 0x08) as usize).filter(|&p| p > 0x10000)?;
+    let count = u64::from(reader.read::<u16>((props + 0x10) as usize)?).min(64);
+    for i in 0..count {
+        let [k, v] = reader.read::<[u32; 2]>((pairs + i * 8) as usize)?;
+        if k == key && v != 0 {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Where cash lives: the pocket (what the HUD shows; the title's own add puts cash here) and
+/// the bank account. Read from the catalog; `rvas.json`'s `cash_pocket_slot` and
+/// `cash_wallet_slot` (its name for the account's place) stand in when the catalog has neither.
+struct CashPlaces {
+    pocket: u32,
+    account: u32,
+}
+
+fn cash_places(reader: &mut trainer::FastSafeReader, cat: Option<u64>, rvas: &RvaTable) -> CashPlaces {
+    let cash = rvas.currency_cash_hash;
+    let (mut pocket, mut account) = (None, None);
+    if let Some(cat) = cat {
+        pocket = catalog_item_place(reader, cat, cash, ITEM_DEFAULT_PLACE);
+        account = catalog_item_place(reader, cat, cash, ITEM_ACCOUNT_PLACE);
+    }
+    CashPlaces {
+        pocket: pocket.unwrap_or(rvas.cash_pocket_slot),
+        account: account.unwrap_or(rvas.cash_wallet_slot),
+    }
+}
+
+/// The paths of a place: for each of its parts, `(container, slot)` from a root item down.
+fn place_paths(reader: &mut trainer::FastSafeReader, cat: u64, place: u32) -> Vec<Vec<[u32; 2]>> {
+    let mut out = Vec::new();
+    let Some(row) = catalog_find(reader, cat, CATALOG_PLACES, place) else {
+        return out;
+    };
+    let (Some(parts), Some(count)) = (
+        reader.read::<u64>((row + 0x10) as usize),
+        reader.read::<u16>((row + 0x18) as usize),
+    ) else {
+        return out;
+    };
+    if parts < 0x10000 {
+        return out;
+    }
+    for i in 0..u64::from(count).min(32) {
+        let Some(part) = reader.read::<u32>((parts + i * 4) as usize) else {
+            break;
+        };
+        let Some(part_row) = catalog_find(reader, cat, CATALOG_PARTS, part) else {
+            continue;
+        };
+        let (Some(steps), Some(len)) = (
+            reader.read::<u64>((part_row + 0x10) as usize),
+            reader.read::<u16>((part_row + 0x18) as usize),
+        ) else {
+            continue;
+        };
+        if steps < 0x10000 || len == 0 || len > 8 {
+            continue;
+        }
+        let path: Vec<[u32; 2]> = (0..u64::from(len))
+            .filter_map(|j| reader.read::<[u32; 2]>((steps + j * 8) as usize))
+            .collect();
+        if path.len() == usize::from(len) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// One item of an inventory: its catalog name, the slot of its container it sits in, and that
+/// container (0 for a root item).
+struct InvRow {
+    ptr: u64,
+    name: u32,
+    slot: u32,
+    parent: u64,
+}
+
+/// Every item of `inv` (`[inv + 0x10]` SwissTable: groups of 16 control bytes and 16 slots of
+/// 0x18 bytes, the item pointer at slot `+0x10`; in an item the container at `+0x30`, the catalog
+/// row at `+0x38` (its name at `+0x08`) and the slot at `+0x40`).
+fn inventory_rows(reader: &mut trainer::FastSafeReader, inv: u64) -> Vec<InvRow> {
+    let mut rows = Vec::new();
+    let Some(inner) = reader.read::<u64>((inv + 0x10) as usize).filter(|&p| p > 0x10000) else {
+        return rows;
+    };
+    let (Some(groups), Some(table)) = (
+        reader.read::<u32>((inner + 0x60) as usize),
+        reader.read::<u64>((inner + 0x68) as usize),
+    ) else {
+        return rows;
+    };
+    if groups == 0 || groups > 4096 || table < 0x10000 {
+        return rows;
+    }
+    for g in 0..u64::from(groups) {
+        let g_addr = table + g * 0x190;
+        let Some(ctrl) = reader.read::<[u8; 16]>(g_addr as usize) else {
+            break;
+        };
+        for (s, &c) in ctrl.iter().enumerate() {
+            if (c & 0x80) != 0 {
+                continue;
+            }
+            let slot_addr = g_addr + 0x10 + (s as u64) * 0x18;
+            let Some(ptr) = reader.read::<u64>((slot_addr + 0x10) as usize).filter(|&p| p > 0x10000) else {
+                continue;
+            };
+            let name = reader
+                .read::<u64>((ptr + 0x38) as usize)
+                .filter(|&meta| meta > 0x10000)
+                .and_then(|meta| reader.read::<u32>((meta + 8) as usize))
+                .unwrap_or(0);
+            rows.push(InvRow {
+                ptr,
+                name,
+                slot: reader.read::<u32>((ptr + 0x40) as usize).unwrap_or(0),
+                parent: reader.read::<u64>((ptr + 0x30) as usize).unwrap_or(0),
+            });
+        }
+    }
+    rows
+}
+
+/// The items a path may begin at: the inventory's root item (`[[inv + 0x10] + 0x70]`, which has
+/// to carry the path's first name), or for `PATH_CURRENT_CHARACTER` the root of the character
+/// being played, `[inv + 0x70 + index * 8]`. The index is the byte at `current_character_idx`;
+/// an `rvas.json` without it gives both characters' roots, for the caller to tell apart.
+fn path_starts(
+    reader: &mut trainer::FastSafeReader,
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    rows: &[InvRow],
+    first: u32,
+) -> Vec<u64> {
+    if first == PATH_CURRENT_CHARACTER {
+        let indices = if rvas.current_character_idx != 0 {
+            match reader.read::<u8>((base + rvas.current_character_idx) as usize) {
+                Some(index) if index < 2 => index..index + 1,
+                _ => return Vec::new(),
+            }
+        } else {
+            0u8..2
+        };
+        return indices
+            .filter_map(|i| reader.read::<u64>((inv + 0x70 + u64::from(i) * 8) as usize))
+            .filter(|&root| root > 0x10000)
+            .collect();
+    }
+    let root = reader
+        .read::<u64>((inv + 0x10) as usize)
+        .filter(|&inner| inner > 0x10000)
+        .and_then(|inner| reader.read::<u64>((inner + 0x70) as usize));
+    match root {
+        Some(root) if rows.iter().any(|row| row.ptr == root && row.name == first) => vec![root],
+        _ => Vec::new(),
+    }
+}
+
+/// The cash items the player holds in `place` as `(item, dollars)`, in the order of the place's
+/// parts: each path is walked down from its start, slot by slot, to the cash item at its end.
+fn place_cash_items(
+    reader: &mut trainer::FastSafeReader,
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    rows: &[InvRow],
+    cat: u64,
+    place: u32,
+) -> Vec<(u64, i64)> {
+    let mut found: Vec<(u64, i64)> = Vec::new();
+    if place == 0 {
+        return found;
+    }
+    for path in place_paths(reader, cat, place) {
+        for start in path_starts(reader, base, rvas, inv, rows, path[0][0]) {
+            let mut node = start;
+            for (depth, step) in path.iter().enumerate() {
+                let wanted = path.get(depth + 1).map_or(rvas.currency_cash_hash, |next| next[0]);
+                match rows
+                    .iter()
+                    .find(|row| row.parent == node && row.slot == step[1] && row.name == wanted)
+                {
+                    Some(row) => node = row.ptr,
+                    None => {
+                        node = 0;
+                        break;
+                    }
+                }
+            }
+            if node != 0
+                && !found.iter().any(|&(item, _)| item == node)
+                && let Some(dollars) = reader.read::<i64>((node + 0x18) as usize)
+            {
+                found.push((node, dollars));
+            }
+        }
+    }
+    found
+}
+
+/// The cash item of the pocket of the character being played. With `current_character_idx`
+/// unknown both characters' pockets were walked: the one whose amount is the balance the title
+/// reports for the pocket is the played character's, and a reported $0 means it has none.
+fn pocket_cash_item(
+    reader: &mut trainer::FastSafeReader,
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    rows: &[InvRow],
+    cat: u64,
+    place: u32,
+) -> Option<(u64, i64)> {
+    let items = place_cash_items(reader, base, rvas, inv, rows, cat, place);
+    if rvas.current_character_idx != 0 || rvas.fn_inv_get_currency_balance == 0 {
+        return items.first().copied();
+    }
+    // SAFETY: `CInventory::GetCurrencyBalance(inv, currency_hash32, place_hash32) -> i64`, as in `refresh_cash_balances`.
+    let get_bal: extern "system" fn(u64, u32, u32) -> i64 =
+        unsafe { std::mem::transmute((base + rvas.fn_inv_get_currency_balance) as usize) };
+    let reported = get_bal(inv, rvas.currency_cash_hash, place);
+    if reported == 0 {
+        return items.iter().find(|&&(_, dollars)| dollars == 0).copied();
+    }
+    items.iter().find(|&&(_, dollars)| dollars == reported).copied()
+}
+
+/// Reads the live Story Mode `CURRENCY_CASH` balances (whole dollars) via `inv_get_currency_balance`:
+/// the pocket (the HUD's figure), the bank accounts and the safe.
 fn refresh_cash_balances(base: u64, rvas: &RvaTable) {
     if rvas.fn_inv_get_currency_balance == 0 || rvas.currency_cash_hash == 0 {
         return;
@@ -9144,26 +9616,374 @@ fn refresh_cash_balances(base: u64, rvas: &RvaTable) {
         unsafe { std::mem::transmute((base + rvas.fn_inv_get_currency_balance) as usize) };
     const CASH_HOLDING_SLOT: u32 = 0x0606_76cb;
     const CASH_SAFE_SLOT: u32 = 0xa176_8710;
-    if rvas.cash_wallet_slot != 0 {
-        let w = get_bal(inv, rvas.currency_cash_hash, rvas.cash_wallet_slot)
-            .saturating_add(get_bal(inv, rvas.currency_cash_hash, CASH_HOLDING_SLOT));
-        DIAG_CASH_WALLET.store(w, Ordering::Relaxed);
+    let mut reader = trainer::FastSafeReader::new();
+    let cat = cash_catalog(base, rvas, &mut reader);
+    let places = cash_places(&mut reader, cat, rvas);
+    let bal = |place: u32| if place != 0 { get_bal(inv, rvas.currency_cash_hash, place) } else { 0 };
+    DIAG_CASH_POCKET.store(bal(places.pocket), Ordering::Relaxed);
+    // The bank total as the title itself sums it: the account's place and `cash_bank_slot`
+    // (a second account place); the holding slot is counted with them.
+    let second = if rvas.cash_bank_slot != places.account { bal(rvas.cash_bank_slot) } else { 0 };
+    DIAG_CASH_ACCOUNTS.store(
+        bal(places.account).saturating_add(second).saturating_add(bal(CASH_HOLDING_SLOT)),
+        Ordering::Relaxed,
+    );
+    DIAG_CASH_SAFE.store(bal(CASH_SAFE_SLOT), Ordering::Relaxed);
+}
+
+/// The bank account's cash item: the first one the account's place holds, else `cash_bank_slot`'s.
+fn account_cash_item(
+    reader: &mut trainer::FastSafeReader,
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    rows: &[InvRow],
+    cat: u64,
+    account: u32,
+) -> Option<(u64, i64)> {
+    let mut items = place_cash_items(reader, base, rvas, inv, rows, cat, account);
+    if items.is_empty() && rvas.cash_bank_slot != account {
+        items = place_cash_items(reader, base, rvas, inv, rows, cat, rvas.cash_bank_slot);
     }
-    if rvas.cash_bank_slot != 0 {
-        let b = get_bal(inv, rvas.currency_cash_hash, rvas.cash_bank_slot)
-            .saturating_add(get_bal(inv, rvas.currency_cash_hash, CASH_SAFE_SLOT));
-        DIAG_CASH_BANK.store(b, Ordering::Relaxed);
+    items.first().copied()
+}
+
+/// The title's own transactions on cash. The item amounts could simply be written, and were:
+/// the title's balance functions then report the new figures, but its HUD and bank screens only
+/// redraw on an inventory transaction and kept showing the old ones until the next real one.
+/// So cash is added with `CInventory::AddItem` and taken with the routine purchases use, and a
+/// plain write is only the fallback for what a transaction leaves undone.
+///
+/// The price a payment is made in ("an amount of cash"), and the reason and flag the title's
+/// own callers pass with it.
+const PAY_PRICE_CASH: u32 = 0xed5c_756f;
+const PAY_REASON: u32 = 0x0390_94f0;
+const PAY_FLAG: u32 = 0x7398_8b76;
+
+/// What a cash request is still waiting for (looked at every fourth tick, `step_pending_cash`).
+#[derive(Clone, Copy, Debug)]
+enum CashJob {
+    /// The pocket (or `bank`: the account) is to reach `want` through the title's add. What is
+    /// missing when the looks run out is written to the item.
+    Credit { bank: bool, want: i64, moved: bool },
+    /// The pocket (or `from_bank`: the account) is to fall to `want` through the title's
+    /// payment; then `amount` is added to the other side. If it never falls nothing is added.
+    Debit { from_bank: bool, want: i64, amount: i64 },
+    /// The pocket (or `bank`: the account) is to fall to `want` through the title's payment,
+    /// and that is all. What is still there when the looks run out is written off the item.
+    Taken { bank: bool, want: i64 },
+}
+
+static CASH_JOB: Mutex<Option<CashJob>> = Mutex::new(None);
+
+fn set_cash_job(job: CashJob) {
+    if let Ok(mut slot) = CASH_JOB.lock() {
+        *slot = Some(job);
     }
-    if rvas.cash_pocket_slot != 0 {
-        let p = get_bal(inv, rvas.currency_cash_hash, rvas.cash_pocket_slot);
-        DIAG_CASH_POCKET.store(p, Ordering::Relaxed);
+    PENDING_CASH_LOOKS.store(PENDING_CASH_MAX_LOOKS, Ordering::Relaxed);
+    HAS_PENDING_CASH.store(true, Ordering::Release);
+}
+
+/// What the cash rows work with: the inventory, the catalog and the two places.
+struct CashCtx {
+    inv: u64,
+    cat: u64,
+    places: CashPlaces,
+}
+
+impl CashCtx {
+    fn open(base: u64, rvas: &RvaTable, reader: &mut trainer::FastSafeReader) -> Result<Self, CashStatus> {
+        let inv = read_local_ped_inventory_primary(base, rvas).ok_or(CashStatus::NoInventory)?;
+        let cat = cash_catalog(base, rvas, reader).ok_or(CashStatus::Legacy)?;
+        let places = cash_places(reader, Some(cat), rvas);
+        Ok(Self { inv, cat, places })
+    }
+
+    fn place(&self, bank: bool) -> u32 {
+        if bank { self.places.account } else { self.places.pocket }
+    }
+
+    /// The balance the title itself reports for the pocket or the account.
+    fn balance(&self, base: u64, rvas: &RvaTable, bank: bool) -> i64 {
+        let place = self.place(bank);
+        if rvas.fn_inv_get_currency_balance == 0 || place == 0 {
+            return 0;
+        }
+        // SAFETY: `CInventory::GetCurrencyBalance(inv, currency_hash32, place_hash32) -> i64`.
+        let get_bal: extern "system" fn(u64, u32, u32) -> i64 =
+            unsafe { std::mem::transmute((base + rvas.fn_inv_get_currency_balance) as usize) };
+        get_bal(self.inv, rvas.currency_cash_hash, place)
+    }
+
+    /// The cash item of the pocket or of the account, if there is one.
+    fn item(&self, base: u64, rvas: &RvaTable, reader: &mut trainer::FastSafeReader, bank: bool) -> Option<(u64, i64)> {
+        let rows = inventory_rows(reader, self.inv);
+        if bank {
+            account_cash_item(reader, base, rvas, self.inv, &rows, self.cat, self.places.account)
+        } else {
+            pocket_cash_item(reader, base, rvas, self.inv, &rows, self.cat, self.places.pocket)
+        }
+    }
+
+    /// Has the title add `amount` of cash to the pocket, or to the account. `AddItem` names no
+    /// place and uses the catalog's default one for the item, the pocket; for the account that
+    /// default is pointed at the account's place for the length of the call.
+    fn game_add(&self, base: u64, rvas: &RvaTable, reader: &mut trainer::FastSafeReader, bank: bool, amount: i64) -> bool {
+        if rvas.fn_inv_add_item_direct_slot == 0 || amount <= 0 {
+            return false;
+        }
+        let mut restore = None;
+        if bank {
+            let Some(addr) = catalog_item_place_addr(reader, self.cat, rvas.currency_cash_hash, ITEM_DEFAULT_PLACE) else {
+                return false;
+            };
+            let Some(old) = trainer::safe_read::<u32>(addr) else {
+                return false;
+            };
+            if !trainer::safe_write::<u32>(addr, self.places.account) {
+                return false;
+            }
+            restore = Some((addr, old));
+        }
+        let reason = if rvas.give_loadout_reason != 0 {
+            rvas.give_loadout_reason
+        } else {
+            rvas.add_item_reason
+        };
+        let mut tx_out: u32 = 0;
+        let zero_flags = [0u8; 16];
+        // SAFETY: `CInventory::AddItem(inv, tx_out, item_hash32, count, reason, flags)`.
+        let add_direct: extern "system" fn(u64, *mut u32, u32, i64, u32, *const u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_inv_add_item_direct_slot) as usize) };
+        add_direct(self.inv, &mut tx_out, rvas.currency_cash_hash, amount, reason, zero_flags.as_ptr());
+        if let Some((addr, old)) = restore {
+            trainer::safe_write::<u32>(addr, old);
+        }
+        if tx_out != 0 {
+            DIAG_LAST_CASH_TX.store(tx_out, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Has the title take `amount` of cash out of the pocket, or out of the account, the way a
+    /// purchase does.
+    fn game_take(&self, base: u64, rvas: &RvaTable, bank: bool, amount: i64) -> bool {
+        if rvas.fn_inv_pay_currency == 0 || amount <= 0 {
+            return false;
+        }
+        let mut out = [0u64; 8];
+        // SAFETY: `(tx_out, inv, price_hash32, amount, reason, place_hash32, flag)`, as the title's
+        // own purchase code calls it.
+        let pay: extern "system" fn(*mut u64, u64, u32, i64, u32, u32, u32) =
+            unsafe { std::mem::transmute((base + rvas.fn_inv_pay_currency) as usize) };
+        pay(out.as_mut_ptr(), self.inv, PAY_PRICE_CASH, amount, PAY_REASON, self.place(bank), PAY_FLAG);
+        true
+    }
+
+    /// The fallback: writes the item's amount up by `amount`. `false` when there is no item.
+    fn write_add(&self, base: u64, rvas: &RvaTable, reader: &mut trainer::FastSafeReader, bank: bool, amount: i64) -> bool {
+        match self.item(base, rvas, reader, bank) {
+            Some((item, dollars)) => {
+                trainer::safe_write::<i64>((item + 0x18) as usize, dollars.saturating_add(amount).max(0))
+            }
+            None => false,
+        }
     }
 }
 
-/// Adds Story Mode cash (`CURRENCY_CASH`, stored in whole dollars at `[CInventoryCurrencyItem + 0x18]`,
-/// verified 1:1 against the live HUD: `20000` == `$20,000` pocket, `2480` == `$2,480` bank!)
-/// directly into the player's live `[inv + 0x10]` SwissTable currency entry, with transaction fallback.
+/// Where the catalog keeps the place it names for `item` under property `key` (the value's address).
+fn catalog_item_place_addr(
+    reader: &mut trainer::FastSafeReader,
+    cat: u64,
+    item: u32,
+    key: u32,
+) -> Option<usize> {
+    let row = catalog_find(reader, cat, CATALOG_ITEMS, item)?;
+    let props = reader.read::<u64>((row + 0x08) as usize).filter(|&p| p > 0x10000)?;
+    let pairs = reader.read::<u64>((props + 0x08) as usize).filter(|&p| p > 0x10000)?;
+    let count = u64::from(reader.read::<u16>((props + 0x10) as usize)?).min(64);
+    (0..count).find_map(|i| {
+        let [k, _] = reader.read::<[u32; 2]>((pairs + i * 8) as usize)?;
+        (k == key).then_some((pairs + i * 8 + 4) as usize)
+    })
+}
+
+/// Adds Story Mode cash (`CURRENCY_CASH`, whole dollars) to the pocket (`bank == false`, the
+/// figure the HUD shows) or to the bank account, through the title's own add so its HUD and bank
+/// screens show it at once. `step_pending_cash` then checks that the balance arrived and writes
+/// what the title left out (a full slot with the cash limits on) straight to the item.
 fn apply_add_story_cash(base: u64, rvas: &RvaTable, amount_dollars: i64, bank: bool) {
+    if amount_dollars <= 0 || rvas.currency_cash_hash == 0 {
+        return;
+    }
+    let amount = amount_dollars.clamp(1, 100_000_000);
+    let mut reader = trainer::FastSafeReader::new();
+    let ctx = match CashCtx::open(base, rvas, &mut reader) {
+        Ok(ctx) => ctx,
+        Err(CashStatus::Legacy) => {
+            CashStatus::Legacy.set();
+            apply_add_story_cash_legacy(base, rvas, amount_dollars, bank);
+            return;
+        }
+        Err(status) => return status.set(),
+    };
+    let want = ctx.balance(base, rvas, bank).saturating_add(amount);
+    if ctx.game_add(base, rvas, &mut reader, bank, amount) {
+        set_cash_job(CashJob::Credit { bank, want, moved: false });
+        CashStatus::Working.set();
+    } else if ctx.write_add(base, rvas, &mut reader, bank, amount) {
+        if bank { CashStatus::AccountUpdated } else { CashStatus::PocketUpdated }.set();
+    } else {
+        if bank { CashStatus::NoAccountCash } else { CashStatus::PocketNotCreated }.set();
+    }
+    refresh_cash_balances(base, rvas);
+}
+
+/// Moves `amount` dollars (0 = all there is, and never more than there is) from the pocket to
+/// the bank account or back: the title takes it out of the one the way a purchase would, and
+/// once that shows in the balance adds it to the other (`step_pending_cash`), so both of its
+/// screens follow. Without the payment routine in `rvas.json` the two items are written instead.
+fn apply_move_story_cash(base: u64, rvas: &RvaTable, to_bank: bool, amount: i64) {
+    if rvas.currency_cash_hash == 0 || amount < 0 {
+        return;
+    }
+    let mut reader = trainer::FastSafeReader::new();
+    let ctx = match CashCtx::open(base, rvas, &mut reader) {
+        Ok(ctx) => ctx,
+        Err(status) => return status.set(),
+    };
+    let from_bank = !to_bank;
+    let there = ctx.balance(base, rvas, from_bank);
+    let moved = if amount == 0 { there } else { amount.min(there) };
+    if moved <= 0 {
+        CashStatus::NothingToMove.set();
+    } else if ctx.game_take(base, rvas, from_bank, moved) {
+        set_cash_job(CashJob::Debit { from_bank, want: there - moved, amount: moved });
+        CashStatus::Working.set();
+    } else if ctx.item(base, rvas, &mut reader, to_bank).is_some()
+        && ctx.write_add(base, rvas, &mut reader, from_bank, -moved)
+        && ctx.write_add(base, rvas, &mut reader, to_bank, moved)
+    {
+        CashStatus::Moved.set();
+    } else {
+        CashStatus::NothingToMove.set();
+    }
+    refresh_cash_balances(base, rvas);
+}
+
+/// Takes `amount` dollars (0 = all there is, and never more than there is) out of the pocket or
+/// out of the bank account, with the title's payment routine so its screens follow.
+fn apply_remove_story_cash(base: u64, rvas: &RvaTable, bank: bool, amount: i64) {
+    if rvas.currency_cash_hash == 0 || amount < 0 {
+        return;
+    }
+    let mut reader = trainer::FastSafeReader::new();
+    let ctx = match CashCtx::open(base, rvas, &mut reader) {
+        Ok(ctx) => ctx,
+        Err(status) => return status.set(),
+    };
+    let there = ctx.balance(base, rvas, bank);
+    let taken = if amount == 0 { there } else { amount.min(there) };
+    if taken <= 0 {
+        CashStatus::NothingToMove.set();
+    } else if ctx.game_take(base, rvas, bank, taken) {
+        set_cash_job(CashJob::Taken { bank, want: there - taken });
+        CashStatus::Working.set();
+    } else if ctx.write_add(base, rvas, &mut reader, bank, -taken) {
+        CashStatus::Removed.set();
+    } else {
+        CashStatus::NotTaken.set();
+    }
+    refresh_cash_balances(base, rvas);
+}
+
+/// Follows a cash request up until the title's balances show it (see `CashJob`).
+fn step_pending_cash(base: u64, rvas: &RvaTable) {
+    let finish = |status: CashStatus| {
+        if let Ok(mut slot) = CASH_JOB.lock() {
+            *slot = None;
+        }
+        HAS_PENDING_CASH.store(false, Ordering::Relaxed);
+        status.set();
+        refresh_cash_balances(base, rvas);
+    };
+    let job = CASH_JOB.lock().ok().and_then(|slot| *slot);
+    let Some(job) = job else {
+        return finish(CashStatus::None);
+    };
+    let mut reader = trainer::FastSafeReader::new();
+    let ctx = match CashCtx::open(base, rvas, &mut reader) {
+        Ok(ctx) => ctx,
+        Err(status) => return finish(status),
+    };
+    let looks = PENDING_CASH_LOOKS.load(Ordering::Relaxed);
+    let last_look = looks <= 1;
+    match job {
+        CashJob::Credit { bank, want, moved } => {
+            let now = ctx.balance(base, rvas, bank);
+            if now >= want {
+                finish(if moved {
+                    CashStatus::Moved
+                } else if bank {
+                    CashStatus::AccountUpdated
+                } else {
+                    CashStatus::PocketUpdated
+                });
+            } else if last_look {
+                // The title took less than was asked (a slot at its limit) or nothing.
+                if ctx.write_add(base, rvas, &mut reader, bank, want - now) {
+                    finish(if bank { CashStatus::AccountWritten } else { CashStatus::PocketWritten });
+                } else {
+                    finish(if bank { CashStatus::NoAccountCash } else { CashStatus::PocketNotCreated });
+                }
+            } else {
+                PENDING_CASH_LOOKS.store(looks - 1, Ordering::Relaxed);
+                refresh_cash_balances(base, rvas);
+            }
+        }
+        CashJob::Debit { from_bank, want, amount } => {
+            let now = ctx.balance(base, rvas, from_bank);
+            if now <= want {
+                let to_bank = !from_bank;
+                let credit = ctx.balance(base, rvas, to_bank).saturating_add(amount);
+                if ctx.game_add(base, rvas, &mut reader, to_bank, amount) {
+                    set_cash_job(CashJob::Credit { bank: to_bank, want: credit, moved: true });
+                    refresh_cash_balances(base, rvas);
+                } else if ctx.write_add(base, rvas, &mut reader, to_bank, amount) {
+                    finish(CashStatus::Moved);
+                } else {
+                    // Nowhere to put it: it goes back where it came from.
+                    let _ = ctx.write_add(base, rvas, &mut reader, from_bank, amount)
+                        || ctx.game_add(base, rvas, &mut reader, from_bank, amount);
+                    finish(if to_bank { CashStatus::NoAccountCash } else { CashStatus::PocketNotCreated });
+                }
+            } else if last_look {
+                finish(CashStatus::NotTaken);
+            } else {
+                PENDING_CASH_LOOKS.store(looks - 1, Ordering::Relaxed);
+            }
+        }
+        CashJob::Taken { bank, want } => {
+            let now = ctx.balance(base, rvas, bank);
+            if now <= want {
+                finish(CashStatus::Removed);
+            } else if last_look {
+                if ctx.write_add(base, rvas, &mut reader, bank, want - now) {
+                    finish(CashStatus::Removed);
+                } else {
+                    finish(CashStatus::NotTaken);
+                }
+            } else {
+                PENDING_CASH_LOOKS.store(looks - 1, Ordering::Relaxed);
+                refresh_cash_balances(base, rvas);
+            }
+        }
+    }
+}
+
+/// The earlier way to pick the cash item, kept for an `rvas.json` without `inv_catalog_db`:
+/// by the item's slot hash and by which item's amount equals a balance the title reports.
+fn apply_add_story_cash_legacy(base: u64, rvas: &RvaTable, amount_dollars: i64, bank: bool) {
     if amount_dollars <= 0 || rvas.currency_cash_hash == 0 {
         return;
     }
