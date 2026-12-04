@@ -1826,6 +1826,14 @@ const RIM_TYPEKEYBOARD: u32 = 1;
 const XINPUT_DPAD_MASK: u16 = 0x000F; // UP(0x1) | DOWN(0x2) | LEFT(0x4) | RIGHT(0x8)
 const XINPUT_DPAD_LEFT: u16 = 0x0004;
 const XINPUT_RB: u16 = 0x0200;
+/// The menu's Select and Back. While the menu is open they are the menu's alone, like the
+/// D-Pad: left to the title, every Select was also a jump and every Back a punch.
+const XINPUT_A: u16 = 0x1000;
+const XINPUT_B: u16 = 0x2000;
+const XINPUT_MENU_BUTTONS: u16 = XINPUT_A | XINPUT_B;
+/// Select / Back buttons that were down when the menu last had them: they stay hidden from the
+/// title until they are let go, so the press that closes the menu does not land in the game.
+static PAD_MENU_HELD: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 
 #[repr(C)]
 struct RawInputHeader {
@@ -1976,10 +1984,21 @@ unsafe fn xinput_get_state_filtered(
     if res == 0 && !p_state.is_null() && menyoo_dx12::enabled() {
         let gp = unsafe { &mut (*p_state).gamepad };
         if menyoo_dx12::blocks_game_dpad() {
-            gp.w_buttons &= !XINPUT_DPAD_MASK;
-        } else if (gp.w_buttons & (XINPUT_RB | XINPUT_DPAD_LEFT)) == (XINPUT_RB | XINPUT_DPAD_LEFT) {
-            // Suppress D-Pad Left on the exact toggle-chord frame before the 120 Hz poller wakes.
-            gp.w_buttons &= !XINPUT_DPAD_LEFT;
+            PAD_MENU_HELD.store(gp.w_buttons & XINPUT_MENU_BUTTONS, Ordering::Relaxed);
+            gp.w_buttons &= !(XINPUT_DPAD_MASK | XINPUT_MENU_BUTTONS);
+        } else {
+            let held = PAD_MENU_HELD.load(Ordering::Relaxed);
+            if held != 0 {
+                let still = held & gp.w_buttons;
+                if still != held {
+                    PAD_MENU_HELD.store(still, Ordering::Relaxed);
+                }
+                gp.w_buttons &= !still;
+            }
+            if (gp.w_buttons & (XINPUT_RB | XINPUT_DPAD_LEFT)) == (XINPUT_RB | XINPUT_DPAD_LEFT) {
+                // Suppress D-Pad Left on the exact toggle-chord frame before the 120 Hz poller wakes.
+                gp.w_buttons &= !XINPUT_DPAD_LEFT;
+            }
         }
     }
     res
@@ -2604,7 +2623,8 @@ mod tests {
         assert_eq!(pkt.keyboard.vkey, 0x57);
         assert_eq!(pkt.keyboard.message, WM_KEYDOWN);
 
-        // 4. XInputGetState: while open, clears ONLY 0x000F (D-Pad); preserves A/B/RB/sticks/triggers!
+        // 4. XInputGetState: while open, clears the D-Pad (0x000F) and the menu's Select / Back
+        //    (A / B); preserves RB/sticks/triggers!
         let mut xst = XInputState {
             dw_packet_number: 0,
             gamepad: XInputGamepad {
@@ -2619,7 +2639,7 @@ mod tests {
         };
         let btns_all: u32 = 0x1000 | 0x2000 | 0x0200 | 0x000F; // A + B + RB + all 4 D-Pad
         assert_eq!(unsafe { hook_xinput_get_state_1_4(btns_all, &mut xst) }, 0);
-        assert_eq!(xst.gamepad.w_buttons, 0x3200); // A + B + RB intact, all 4 D-Pad bits masked!
+        assert_eq!(xst.gamepad.w_buttons, 0x0200); // RB intact; D-Pad, A and B are the menu's!
         assert_eq!(xst.gamepad.b_left_trigger, 200);
         assert_eq!(xst.gamepad.b_right_trigger, 150);
         assert_eq!(xst.gamepad.s_thumb_lx, 12345);
@@ -2660,8 +2680,14 @@ mod tests {
         assert!(!menyoo_dx12::feed_gamepad_buttons(RB_LEFT, true));
         let _ = menyoo_dx12::feed_gamepad_buttons(0, true);
         assert!(!menyoo_dx12::is_open());
+        // B was down when the menu last saw the pad: it stays hidden until it is let go once.
+        PAD_MENU_HELD.store(XINPUT_B, Ordering::Relaxed);
+        assert_eq!(unsafe { hook_xinput_get_state_1_4(0x2001, &mut xst) }, 0);
+        assert_eq!(xst.gamepad.w_buttons, 0x0001); // the closing B press does not reach the title
         assert_eq!(unsafe { hook_xinput_get_state_1_4(0x0001, &mut xst) }, 0);
         assert_eq!(xst.gamepad.w_buttons, 0x0001); // D-Pad Up untouched while closed!
+        assert_eq!(unsafe { hook_xinput_get_state_1_4(0x3000, &mut xst) }, 0);
+        assert_eq!(xst.gamepad.w_buttons, 0x3000); // released once: A and B are the title's again
         assert_eq!(unsafe { hook_xinput_get_state_1_4(0x0204, &mut xst) }, 0);
         assert_eq!(xst.gamepad.w_buttons, 0x0200); // RB + D-Pad Left chord strips ONLY D-Pad Left!
 

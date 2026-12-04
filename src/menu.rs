@@ -369,6 +369,8 @@ pub struct TextPrompt {
 pub enum Action {
     None,
     OpenSub(SubmenuId),
+    /// Opens one `---Section---` of the current page as a sub-page (see `build_items`).
+    OpenSection(u16),
     OpenTextPrompt(TextPromptKind),
     // Player & Input
     ReplenishPlayer,
@@ -869,6 +871,7 @@ pub enum Action {
     ToggleCentreBreaks,
     ToggleMouseSupport,
     ToggleCategoryBanners,
+    ToggleSectionFolders,
     ToggleShowPreviews,
     SnapLivePreview,
     ToggleQuickHotkeys,
@@ -893,6 +896,143 @@ pub struct MenuItem {
     pub preview_colour: Option<Rgba>,
     pub preview_spec: Option<PreviewSpec>,
     pub action: Action,
+}
+
+/// The most rows of one category a catalog page lists under a single section header; a longer
+/// category is cut into alphabetical parts of at most about this many rows.
+const CATALOG_SECTION_ROWS: usize = 28;
+
+/// Section titles for the rows of a catalog list given as `(category, name)` in list order
+/// (grouped by category, names in order within it): the category, or for a category of more
+/// than `CATALOG_SECTION_ROWS` rows the category with the initials its part runs from and to,
+/// e.g. `Cars  A - C`. A part ends where an initial ends; only an initial with more rows than
+/// fit one part is itself cut.
+fn catalog_section_titles(rows: &[(&str, &str)]) -> Vec<String> {
+    let initial = |name: &str| {
+        name.chars()
+            .find(|c| c.is_alphanumeric())
+            .map_or('#', |c| c.to_ascii_uppercase())
+    };
+    let mut titles: Vec<String> = Vec::with_capacity(rows.len());
+    let mut start = 0;
+    while start < rows.len() {
+        let category = rows[start].0;
+        let end = start + rows[start..].iter().take_while(|row| row.0 == category).count();
+        if end - start <= CATALOG_SECTION_ROWS {
+            titles.extend(std::iter::repeat_n(category.to_owned(), end - start));
+            start = end;
+            continue;
+        }
+        let mut parts: Vec<(usize, usize)> = Vec::new();
+        let (mut part, mut i) = (start, start);
+        while i < end {
+            let letter = initial(rows[i].1);
+            let run = i + rows[i..end].iter().take_while(|row| initial(row.1) == letter).count();
+            if i > part && run - part > CATALOG_SECTION_ROWS {
+                parts.push((part, i));
+                part = i;
+            }
+            while run - part > CATALOG_SECTION_ROWS + CATALOG_SECTION_ROWS / 2 {
+                parts.push((part, part + CATALOG_SECTION_ROWS));
+                part += CATALOG_SECTION_ROWS;
+            }
+            i = run;
+        }
+        if part < end {
+            parts.push((part, end));
+        }
+        let mut seen: Vec<String> = Vec::with_capacity(parts.len());
+        for (from, to) in parts {
+            let (first, last) = (initial(rows[from].1), initial(rows[to - 1].1));
+            let mut title = if first == last {
+                format!("{category}  {first}")
+            } else {
+                format!("{category}  {first} - {last}")
+            };
+            // Two parts may carry the same initials (one long initial cut in two, or a list
+            // that starts over, named rows first and unnamed ones after).
+            let repeats = seen.iter().filter(|t| **t == title).count();
+            seen.push(title.clone());
+            if repeats > 0 {
+                title = format!("{title} ({})", repeats + 1);
+            }
+            titles.extend(std::iter::repeat_n(title, to - from));
+        }
+        start = end;
+    }
+    titles
+}
+
+/// The longest label of a section's entry on its folded page.
+const SECTION_ENTRY_CHARS: usize = 30;
+
+/// A break row's text without its `---` dashes: `"---Trigger & Reticle---"` -> `"Trigger & Reticle"`.
+fn section_title(label: &str) -> &str {
+    label.trim_matches(|c: char| c == '-' || c.is_whitespace())
+}
+
+/// Where a page's sections begin: its break rows that carry a title.
+fn section_headers(page: &[MenuItem]) -> Vec<usize> {
+    page.iter()
+        .enumerate()
+        .filter(|(_, it)| it.is_break && !section_title(&it.label).is_empty())
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A page folds when it has sections to fold into and does not fit on one screen as it is.
+fn page_folds(page: &[MenuItem], headers: &[usize]) -> bool {
+    headers.len() >= 2 && page.len() > MENU_MAXOP
+}
+
+/// The folded form of `page` (see `MenyooState::build_items`): with `open == None` what stands
+/// above the first header followed by one entry per section, with `open == Some(k)` the rows of
+/// section `k` alone (an ordinal the page does not have counts as `None`). A page that does
+/// not fold is returned as it is.
+fn fold_sections(page: Vec<MenuItem>, open: Option<u16>) -> Vec<MenuItem> {
+    let headers = section_headers(&page);
+    if !page_folds(&page, &headers) {
+        return page;
+    }
+    let rows_of = |k: usize| {
+        let end = headers.get(k + 1).copied().unwrap_or(page.len());
+        headers[k] + 1..end
+    };
+    if let Some(k) = open.map(usize::from).filter(|&k| k < headers.len()) {
+        let mut rows: Vec<MenuItem> = page[rows_of(k)].to_vec();
+        while rows.last().is_some_and(|it| it.is_break) {
+            rows.pop();
+        }
+        if rows.is_empty() {
+            rows.push(MenuItem::tag("(nothing here yet)", String::new(), "This section has no rows right now", false));
+        }
+        return rows;
+    }
+    let mut out: Vec<MenuItem> = page[..headers[0]].to_vec();
+    while out.last().is_some_and(|it| it.is_break) {
+        out.pop();
+    }
+    for (k, &h) in headers.iter().enumerate() {
+        let rows = &page[rows_of(k)];
+        let names: Vec<&str> = rows.iter().filter(|it| !it.is_break).map(|it| it.label.as_str()).collect();
+        let shown = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+        let desc = match names.len() {
+            0 => "Empty right now".to_owned(),
+            n if n > 3 => format!("{shown} +{} more", n - 3),
+            _ => shown,
+        };
+        // A row is the label and, right after it, the submenu arrow: a long title is cut so
+        // both stay on the panel (the sub-page's header shows the title in full).
+        let mut entry = MenuItem::submenu(
+            &truncate_menu_label(section_title(&page[h].label), SECTION_ENTRY_CHARS),
+            SubmenuId::MainMenu,
+            &desc,
+            rows.iter().any(|it| it.is_live),
+        );
+        entry.action = Action::OpenSection(k as u16);
+        out.push(entry);
+    }
+    out
 }
 
 impl MenuItem {
@@ -1326,8 +1466,14 @@ pub struct MenyooState {
     /// Last open submenu (`Menu::LOOCsub` in MenyooSP!).
     pub looc_sub: SubmenuId,
     pub current_op: usize,
-    pub stack: Vec<(SubmenuId, usize)>,
+    /// The `---Section---` of `current_sub` that is open as a sub-page (its ordinal among the
+    /// page's section headers), or `None` on the page itself. Only used while the page folds.
+    pub section: Option<u16>,
+    pub stack: Vec<(SubmenuId, usize, Option<u16>)>,
     pub using_controller: bool,
+    /// Where the mouse pointer was at the last poll (canvas pixels), so a resting pointer does not
+    /// keep pulling the selection back to the row under it.
+    pub last_mouse: (i32, i32),
 
     /// Rainbow fader phase (0..360 deg).
     pub rainbow_hue: f32,
@@ -1725,6 +1871,8 @@ impl MenyooState {
             current_sub: SubmenuId::MainMenu,
             looc_sub: SubmenuId::MainMenu,
             current_op: 0,
+            section: None,
+            last_mouse: (i32::MIN, i32::MIN),
             stack: Vec::new(),
             using_controller: false,
             rainbow_hue: 180.0,
@@ -3661,6 +3809,15 @@ impl MenyooState {
         if idx >= total || items[idx].is_break {
             return;
         }
+        // Hovering selects a row only when the pointer moves (or clicks): a pointer resting over
+        // the panel (hidden, with a controller in hand) otherwise pulled the selection back to
+        // its row on every poll, so D-pad / arrow presses flickered between two rows.
+        let far = |a: i32, b: i32| (i64::from(a) - i64::from(b)).abs() > 2;
+        let moved = far(cx, self.last_mouse.0) || far(cy, self.last_mouse.1);
+        self.last_mouse = (cx, cy);
+        if !moved && !left_click {
+            return;
+        }
         if self.current_op != idx {
             self.current_op = idx;
             sound::play(MenuSound::NavUpDown);
@@ -3974,9 +4131,10 @@ impl MenyooState {
 
     pub fn nav_back(&mut self, via_controller: bool) {
         self.using_controller = via_controller;
-        if let Some((prev_sub, prev_op)) = self.stack.pop() {
+        if let Some((prev_sub, prev_op, prev_section)) = self.stack.pop() {
             self.current_sub = prev_sub;
             self.current_op = prev_op;
+            self.section = prev_section;
             self.clamp_selection(true);
             sound::play(MenuSound::Back);
             self.dirty = true;
@@ -4022,13 +4180,24 @@ impl MenyooState {
 
     fn enter_sub(&mut self, next: SubmenuId) {
         if self.stack.len() < 100 {
-            self.stack.push((self.current_sub, self.current_op));
+            self.stack.push((self.current_sub, self.current_op, self.section));
         }
         self.current_sub = next;
         self.current_op = 0;
+        self.section = None;
         if next == SubmenuId::CashEditor {
             let _ = hook::enqueue(MainThreadCmd::RefreshCashBalances);
         }
+        self.clamp_selection(true);
+    }
+
+    /// Opens section `k` of the current page as a sub-page; Back returns to the page.
+    fn enter_section(&mut self, k: u16) {
+        if self.stack.len() < 100 {
+            self.stack.push((self.current_sub, self.current_op, self.section));
+        }
+        self.section = Some(k);
+        self.current_op = 0;
         self.clamp_selection(true);
     }
 
@@ -4059,6 +4228,9 @@ impl MenyooState {
     }
 
     pub fn current_title(&self) -> String {
+        if let Some(title) = self.open_section_title() {
+            return title;
+        }
         match self.current_sub {
             SubmenuId::MainMenu => "MENYOO".into(),
             SubmenuId::Players => "Players".into(),
@@ -4122,8 +4294,55 @@ impl MenyooState {
         }
     }
 
-    /// Builds the full item list for the active submenu (1:1 MAFINS MenyooSP structure!).
+    /// The item list shown for the active submenu: the page as `build_page_items` lays it out,
+    /// or, when the page is longer than one screen and has two or more `---Section---` headers,
+    /// its folded form. Folded, the page lists what stands above its first header and then one
+    /// entry per section; an entry opens that section's rows as a sub-page (`self.section`).
+    /// Every reader of the list (navigation, mouse, renderers) goes through here, so indices
+    /// agree. `section_folders = false` in the INI (Settings -> Section Subcategories) gives
+    /// the one long page back.
     pub fn build_items(&self) -> Vec<MenuItem> {
+        let page = self.build_page_items();
+        if !self.folds_now() {
+            return page;
+        }
+        fold_sections(page, self.section)
+    }
+
+    /// Folding is on, and the page is not showing the matches of its own search filter (those
+    /// stay one list, whatever sections they come from).
+    fn folds_now(&self) -> bool {
+        let search = match self.current_sub {
+            SubmenuId::VehicleSpawner => &self.vehicle_search,
+            SubmenuId::WeaponOptions => &self.weapon_search,
+            SubmenuId::ObjectSpooner => &self.prop_search,
+            SubmenuId::PedSpawner => &self.ped_search,
+            SubmenuId::PlayerModelChanger => &self.skin_search,
+            SubmenuId::PlayAsAnimals => &self.animal_search,
+            SubmenuId::WardrobeItemsBrowser => &self.wardrobe_item_search,
+            SubmenuId::AnimationPlayer => &self.anim_search,
+            SubmenuId::WardrobeOutfits => &self.outfit_search,
+            _ => return self.cfg.section_folders,
+        };
+        self.cfg.section_folders && search.trim().is_empty()
+    }
+
+    /// The title of the open section, when the current page is folded and one is open.
+    fn open_section_title(&self) -> Option<String> {
+        let k = usize::from(self.section?);
+        if !self.folds_now() {
+            return None;
+        }
+        let page = self.build_page_items();
+        let headers = section_headers(&page);
+        if !page_folds(&page, &headers) {
+            return None;
+        }
+        headers.get(k).map(|&i| section_title(&page[i].label).to_owned())
+    }
+
+    /// Builds the full item list for the active submenu (1:1 MAFINS MenyooSP structure!).
+    pub fn build_page_items(&self) -> Vec<MenuItem> {
         let mut items = Vec::with_capacity(24);
         let proxy = crate::is_proxy_mode();
         let has_trainer = !proxy || hook::is_installed();
@@ -5381,12 +5600,18 @@ impl MenyooState {
                 let needle = self.vehicle_search.trim().to_ascii_lowercase();
                 let show_all = self.veh_category_idx == 0;
                 if !self.live_vehicles.is_empty() && cat_lbl != "Built-In Cheats" {
-                    let mut last_cat = "";
-                    for &idx in &self.filtered_veh_indices {
+                    let names: Vec<(&str, &str)> = self
+                        .filtered_veh_indices
+                        .iter()
+                        .map(|&idx| (self.live_vehicles[idx].category.as_str(), self.live_vehicles[idx].name.as_str()))
+                        .collect();
+                    let sections = catalog_section_titles(&names);
+                    let mut last_section = "";
+                    for (row, &idx) in self.filtered_veh_indices.iter().enumerate() {
                         let v = &self.live_vehicles[idx];
-                        if v.category != last_cat {
-                            items.push(MenuItem::sep(&format!("---{}---", v.category)));
-                            last_cat = v.category.as_str();
+                        if sections[row] != last_section {
+                            items.push(MenuItem::sep(&format!("---{}---", sections[row])));
+                            last_section = sections[row].as_str();
                         }
                         let cat_slug = vehicle_category_slug(&v.category, &v.name);
                         let desc = if v.model_name.is_empty() {
@@ -6663,6 +6888,7 @@ impl MenyooState {
                 items.push(MenuItem::toggle("Centre Breaks", self.cfg.centre_breaks, Action::ToggleCentreBreaks, "Center-align italic section dividers", true));
                 items.push(MenuItem::toggle("Mouse Support", self.cfg.mouse_support, Action::ToggleMouseSupport, "Hover, Left-Click select/slide, Right-Click back & Wheel scroll", true));
                 items.push(MenuItem::toggle("Shop Header Banners", self.cfg.category_banners, Action::ToggleCategoryBanners, "Classic Armory & Apex Customs shop banners on shop submenus", true));
+                items.push(MenuItem::toggle("Section Subcategories", self.cfg.section_folders, Action::ToggleSectionFolders, "Long pages list their ---sections--- as sub-pages instead of one scrolling list", true));
                 items.push(MenuItem::toggle("Show Item Preview PNGs", self.cfg.show_previews, Action::ToggleShowPreviews, "Floating visual PNG preview cards for Vehicles, Weapons, Peds, Props & Weathers", true));
                 items.push(MenuItem::toggle("Show Description Bar", self.cfg.show_description_bar, Action::ToggleShowDescriptionBar, "Optional tooltip box beneath footer (OFF = pure 1:1 Menyoo)", true));
                 items.push(MenuItem::toggle("Quick Hotkeys (Alt+H/B/V/T)", self.cfg.quick_hotkeys, Action::ToggleQuickHotkeys, "Alt+H Heal, Alt+B Bullet Time, Alt+V Vision Hax, Alt+T Warp Forward", true));
@@ -6920,9 +7146,10 @@ impl MenyooState {
         }
         if open_manager {
             self.stack.clear();
-            self.stack.push((SubmenuId::MainMenu, 3));
-            self.stack.push((SubmenuId::TeleportOptions, 2));
+            self.stack.push((SubmenuId::MainMenu, 3, None));
+            self.stack.push((SubmenuId::TeleportOptions, 2, None));
             self.current_sub = SubmenuId::WaypointManager;
+            self.section = None;
             self.current_op = 1;
             self.is_open = true;
             BRIDGE.overlay_active.store(true, Ordering::Release);
@@ -6975,6 +7202,7 @@ impl MenyooState {
         match action {
             Action::None => {}
             Action::OpenSub(sub) => self.enter_sub(sub),
+            Action::OpenSection(k) => self.enter_section(k),
             Action::OpenTextPrompt(kind) => self.open_text_prompt(kind),
 
             // --- Player & LIVE Controls ---
@@ -10926,6 +11154,7 @@ impl MenyooState {
             Action::ToggleCentreBreaks => self.cfg.centre_breaks = !self.cfg.centre_breaks,
             Action::ToggleMouseSupport => self.cfg.mouse_support = !self.cfg.mouse_support,
             Action::ToggleCategoryBanners => self.cfg.category_banners = !self.cfg.category_banners,
+            Action::ToggleSectionFolders => self.cfg.section_folders = !self.cfg.section_folders,
             Action::ToggleShowPreviews => {
                 self.cfg.show_previews = !self.cfg.show_previews;
                 self.push_toast(
@@ -11432,6 +11661,106 @@ fn filter_ped_indices(peds: &[PedCatalogEntry], filter_idx: usize, search: &str)
 mod tests {
     use super::*;
     use crate::names::PedCatalogCategory;
+
+    fn option_rows(n: usize, prefix: &str) -> Vec<MenuItem> {
+        (0..n)
+            .map(|i| MenuItem::option(&format!("{prefix} {i}"), Action::None, "", true))
+            .collect()
+    }
+
+    #[test]
+    fn long_page_folds_its_sections_into_sub_pages() {
+        let mut page = option_rows(2, "Head");
+        page.push(MenuItem::sep("---First Part---"));
+        page.extend(option_rows(9, "A"));
+        page.push(MenuItem::sep("---Second Part---"));
+        page.extend(option_rows(5, "B"));
+        assert!(page.len() > MENU_MAXOP);
+
+        let folded = fold_sections(page.clone(), None);
+        let labels: Vec<&str> = folded.iter().map(|it| it.label.as_str()).collect();
+        assert_eq!(labels, ["Head 0", "Head 1", "First Part", "Second Part"]);
+        assert!(matches!(folded[2].action, Action::OpenSection(0)));
+        assert!(matches!(folded[3].action, Action::OpenSection(1)));
+        assert!(matches!(folded[3].right, ItemRight::SubmenuArrow));
+        assert_eq!(folded[2].description, "A 0, A 1, A 2 +6 more");
+
+        let mut long = page.clone();
+        long[2] = MenuItem::sep("---Sandbox Engine Cores, Stamina & Special---");
+        let entry = &fold_sections(long, None)[2];
+        assert_eq!(entry.label, "Sandbox Engine Cores, Stami...");
+        assert!(entry.label.chars().count() <= SECTION_ENTRY_CHARS);
+
+        let second = fold_sections(page.clone(), Some(1));
+        assert_eq!(second.len(), 5);
+        assert!(second.iter().all(|it| it.label.starts_with("B ")));
+        // An ordinal the page does not have gives the page's list of sections.
+        assert_eq!(fold_sections(page, Some(7)).len(), 4);
+    }
+
+    #[test]
+    fn page_of_one_screen_or_one_section_stays_flat() {
+        let mut short = option_rows(2, "Head");
+        short.push(MenuItem::sep("---One---"));
+        short.extend(option_rows(3, "A"));
+        short.push(MenuItem::sep("---Two---"));
+        short.extend(option_rows(3, "B"));
+        assert!(short.len() <= MENU_MAXOP);
+        assert_eq!(fold_sections(short.clone(), None).len(), short.len());
+
+        let mut one = option_rows(4, "Head");
+        one.push(MenuItem::sep("---Only---"));
+        one.extend(option_rows(20, "A"));
+        assert_eq!(fold_sections(one.clone(), Some(0)).len(), one.len());
+    }
+
+    #[test]
+    fn opening_a_section_and_going_back_keeps_the_place() {
+        let mut state = MenyooState::new();
+        state.current_sub = SubmenuId::WeaponOptions;
+        let top = state.build_items();
+        let entry = top
+            .iter()
+            .position(|it| matches!(it.action, Action::OpenSection(_)))
+            .expect("Weapon Options is longer than a screen and has sections");
+        assert!(top.len() < state.build_page_items().len());
+
+        state.current_op = entry;
+        state.nav_select(false);
+        assert!(state.section.is_some());
+        assert_eq!(state.current_title(), top[entry].label);
+        let inside = state.build_items();
+        assert!(!inside.is_empty() && inside.iter().all(|it| !matches!(it.action, Action::OpenSection(_))));
+
+        state.nav_back(false);
+        assert_eq!(state.current_sub, SubmenuId::WeaponOptions);
+        assert_eq!((state.current_op, state.section), (entry, None));
+
+        // With the setting off the page is the one long list again.
+        state.cfg.section_folders = false;
+        assert_eq!(state.build_items().len(), state.build_page_items().len());
+    }
+
+    #[test]
+    fn long_catalog_category_is_cut_at_initials() {
+        let names: Vec<String> = (0..60usize)
+            .map(|i| format!("{}car{i:02}", char::from(b'a' + (i / 3) as u8)))
+            .collect();
+        let mut rows: Vec<(&str, &str)> = names.iter().map(|n| ("Cars", n.as_str())).collect();
+        rows.push(("Planes", "Jet"));
+        let titles = catalog_section_titles(&rows);
+        assert_eq!(titles.len(), rows.len());
+        assert_eq!(titles[60], "Planes");
+        let mut parts: Vec<&str> = titles[..60].iter().map(String::as_str).collect();
+        parts.dedup();
+        assert_eq!(parts, ["Cars  A - I", "Cars  J - R", "Cars  S - T"]);
+
+        // One initial with more rows than a section holds is cut by rows, and told apart.
+        let many: Vec<(&str, &str)> = (0..80).map(|_| ("Cars", "Zed")).collect();
+        let mut cut = catalog_section_titles(&many);
+        cut.dedup();
+        assert_eq!(cut, ["Cars  Z", "Cars  Z (2)", "Cars  Z (3)"]);
+    }
 
     #[test]
     fn ped_filter_categories_and_search() {

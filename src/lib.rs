@@ -1340,6 +1340,14 @@ mod tests {
         let list_y = ((0.159 + state.cfg.menu_pos_y) * CANVAS_H as f32).round() as i32;
         state.handle_mouse(menu_x + 120, list_y + 4 * 38 + 15, false, false, 0);
         assert_eq!(state.current_op, 4);
+        // A pointer resting there does not pull the selection back after a D-pad / arrow press.
+        state.nav_down(true);
+        assert_eq!(state.current_op, 5);
+        state.handle_mouse(menu_x + 120, list_y + 4 * 38 + 15, false, false, 0);
+        assert_eq!(state.current_op, 5);
+        // Moving it does.
+        state.handle_mouse(menu_x + 120, list_y + 2 * 38 + 15, false, false, 0);
+        assert_eq!(state.current_op, 2);
 
         // Verify PostFxParams bypass when stock and active when thermal/graded.
         assert!(!PostFxParams::default().is_active());
@@ -1479,7 +1487,7 @@ mod tests {
         // Verify all 10 newly wired features are marked LIVE (`is_live == true`) in the menu tree!
         let check_live = |s: &mut MenyooState, sub: menu::SubmenuId, label: &str| {
             s.current_sub = sub;
-            let items = s.build_items();
+            let items = s.build_page_items();
             let found = items.iter().find(|it| it.label == label);
             assert!(
                 found.is_some_and(|it| it.is_live),
