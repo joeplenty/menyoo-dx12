@@ -33,6 +33,7 @@ pub mod render;
 pub mod scripts;
 pub mod sound;
 pub mod trainer;
+mod waypoint;
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};

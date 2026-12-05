@@ -2418,6 +2418,8 @@ pub fn set_initial_population(ped_density: f32, veh_density: f32) {
 static LOD_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static PENDING_WP_SETTLE: Mutex<Option<([f32; 3], u32)>> = Mutex::new(None);
 static HAS_PENDING_WP_SETTLE: AtomicBool = AtomicBool::new(false);
+static PENDING_WAYPOINT: Mutex<Option<(crate::waypoint::PendingTeleport, bool)>> = Mutex::new(None);
+static HAS_PENDING_WAYPOINT: AtomicBool = AtomicBool::new(false);
 static LAST_AUTO_WP_XY: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 static AUTO_WP_TELEPORTS: AtomicU64 = AtomicU64::new(0);
 
@@ -4031,6 +4033,8 @@ fn install_raw_callsite(
 
 /// Restores the exact original 4-byte `rel32` displacement cleanly.
 pub fn uninstall() -> Result<(), &'static str> {
+    if let Ok(mut pending) = PENDING_WAYPOINT.lock() { *pending = None; }
+    HAS_PENDING_WAYPOINT.store(false, Ordering::Release);
     let mut guard = HOOK_STATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(h) = guard.take() else {
         return Ok(());
@@ -4549,6 +4553,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || DETACHED_CAM_SEEDED.load(Ordering::Relaxed)
         || WORLD_FROZEN_ACTIVE.load(Ordering::Relaxed)
         || HAS_PENDING_WP_SETTLE.load(Ordering::Relaxed)
+        || HAS_PENDING_WAYPOINT.load(Ordering::Relaxed)
         || GRAV_GUN_HELD_PTR.load(Ordering::Relaxed) != 0
         || HAS_CAR_LAUNCH_IMPULSE.load(Ordering::Relaxed)
         || ZOMBIE_MODE_WAS_ACTIVE.load(Ordering::Relaxed)
@@ -5613,6 +5618,9 @@ fn step_extra_powers_and_photo_freeze(
         {
             sync_player_body_skeleton(base, rvas, fat, muscle);
         }
+    }
+    if HAS_PENDING_WAYPOINT.load(Ordering::Relaxed) {
+        step_pending_waypoint(base, rvas);
     }
     if HAS_PENDING_WP_SETTLE.load(Ordering::Relaxed) {
         step_waypoint_settle(base, rvas);
@@ -17190,13 +17198,53 @@ fn apply_teleport_safe(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
     }
 }
 
-/// Teleports safely to the currently active map/GPS waypoint on the main thread.
-fn apply_teleport_to_waypoint_safe(base: u64, rvas: &RvaTable) -> bool {
-    let Some((wp, _)) = trainer::read_active_waypoint(base, rvas) else {
-        return false;
-    };
-    apply_teleport_safe(base, rvas, wp);
+/// Start streaming without moving the player. Unsupported native profiles fail closed.
+fn begin_waypoint_teleport(base: u64, rvas: &RvaTable, wp: [f32; 3], automatic: bool) -> bool {
+    let Some(ped) = read_local_ped(base, rvas) else { return false };
+    let entity = read_current_vehicle(base, rvas).unwrap_or(ped);
+    let Ok(mut pending) = PENDING_WAYPOINT.lock() else { return false };
+    // Release our old focus before acquiring the next destination.
+    *pending = None;
+    HAS_PENDING_WAYPOINT.store(false, Ordering::Release);
+    let Some(job) = crate::waypoint::PendingTeleport::begin(base, wp, ped, entity) else { return false };
+    // A prior immediate coordinate teleport must not rescue us back after this landing.
+    if let Ok(mut settle) = PENDING_WP_SETTLE.lock() { *settle = None; }
+    HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+    *pending = Some((job, automatic));
+    HAS_PENDING_WAYPOINT.store(true, Ordering::Release);
     true
+}
+
+/// Teleports to an active player pin after destination collision becomes queryable.
+fn apply_teleport_to_waypoint_safe(base: u64, rvas: &RvaTable) -> bool {
+    let Some((wp, true)) = trainer::read_active_waypoint(base, rvas) else { return false };
+    begin_waypoint_teleport(base, rvas, wp, false)
+}
+
+fn step_pending_waypoint(base: u64, rvas: &RvaTable) {
+    let Ok(mut pending) = PENDING_WAYPOINT.lock() else { return };
+    let Some((job, automatic)) = pending.as_ref() else { return };
+    let ped = read_local_ped(base, rvas).unwrap_or(0);
+    let entity = read_current_vehicle(base, rvas).unwrap_or(ped);
+    let current_pin = trainer::read_active_waypoint(base, rvas);
+    if !current_pin.is_some_and(|(point, is_map)| is_map && job.matches_pin(point)) {
+        *pending = None;
+        HAS_PENDING_WAYPOINT.store(false, Ordering::Release);
+        return;
+    }
+    match job.poll(ped, entity) {
+        crate::waypoint::Poll::Waiting => return,
+        crate::waypoint::Poll::Ready(target) => {
+            if teleport_entity_native(base, rvas, entity, target, None, true) {
+                set_entity_velocity_native(base, rvas, entity, [0.0; 3]);
+                if *automatic { AUTO_WP_TELEPORTS.fetch_add(1, Ordering::Relaxed); }
+            }
+        }
+        crate::waypoint::Poll::Cancelled => {}
+    }
+    // Drop restores focus on success, timeout, changed player/entity, or lost ownership.
+    *pending = None;
+    HAS_PENDING_WAYPOINT.store(false, Ordering::Release);
 }
 
 /// Anti-fall-through settle helper during the ~0.55s collision-streaming window after a far waypoint warp.
@@ -17243,7 +17291,7 @@ fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
 /// Auto-Teleport To Waypoint loop: whenever a brand-new map waypoint appears (`> 20m` away from player),
 /// automatically warps the player (and their vehicle) safely onto solid ground once per pin.
 fn step_auto_tp_waypoint(base: u64, rvas: &RvaTable) {
-    let Some((wp, _)) = trainer::read_active_waypoint(base, rvas) else {
+    let Some((wp, true)) = trainer::read_active_waypoint(base, rvas) else {
         clear_auto_wp_latch();
         return;
     };
@@ -17266,8 +17314,7 @@ fn step_auto_tp_waypoint(base: u64, rvas: &RvaTable) {
     if near_player {
         return;
     }
-    apply_teleport_safe(base, rvas, wp);
-    AUTO_WP_TELEPORTS.fetch_add(1, Ordering::Relaxed);
+    let _ = begin_waypoint_teleport(base, rvas, wp, true);
 }
 
 /// Helper to directly set the primary firearm's clip count (checks held `cur` first, then slung

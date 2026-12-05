@@ -5205,6 +5205,11 @@ pub fn read_active_waypoint(base: u64, rvas: &RvaTable) -> Option<([f32; 3], boo
     if base == 0 || !rvas.loaded {
         return None;
     }
+    // On the matched 1.0.2.1 profile the native manager is authoritative.
+    // An inactive manager must not fall through to stale map cursors / mission blips.
+    if crate::waypoint::supports_player_waypoint(base) {
+        return crate::waypoint::read_player_waypoint(base).map(|point| (point, true));
+    }
     let valid_xy = |v: [f32; 4]| -> bool {
         v[0].is_finite()
             && v[1].is_finite()

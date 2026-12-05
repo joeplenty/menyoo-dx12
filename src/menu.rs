@@ -11664,47 +11664,19 @@ impl MenyooState {
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 if base == 0 {
                     self.push_toast("Menyoo Teleport", "Preview Mode", "Launch game & drop a map waypoint to warp live.", Duration::from_secs(3), false);
-                } else if let Some((wp, is_map)) = trainer::read_active_waypoint(base, &self.rvas) {
-                    let fallback_z = self
-                        .world
-                        .player_xyz
-                        .map_or(25.0, |p| (p[2] + 2.0).clamp(15.0, 60.0));
-                    let safe_z = trainer::resolve_safe_waypoint_z(base, &self.rvas, wp, fallback_z);
-                    let target = [wp[0], wp[1], safe_z];
-                    self.custom_coords = target;
-                    let res = if hook::enqueue(MainThreadCmd::TeleportSafe(wp)) {
-                        Ok(())
+                } else if !crate::waypoint::supports_streaming_teleport(base) {
+                    self.push_toast("Menyoo Teleport", "Unsupported Profile", "Waypoint collision natives do not match this game build.", Duration::from_secs(4), false);
+                } else if let Some((wp, true)) = trainer::read_active_waypoint(base, &self.rvas) {
+                    self.custom_coords = wp;
+                    if hook::enqueue(MainThreadCmd::TeleportToWaypointSafe) {
+                        sound::play(MenuSound::Select);
+                        self.push_toast("Menyoo Teleport", "Preparing Waypoint", "Waiting for destination collision before moving (up to 15 seconds).", Duration::from_secs(4), false);
                     } else {
-                        trainer::direct_teleport(base, &self.rvas, target)
-                    };
-                    match res {
-                        Ok(()) => {
-                            sound::play(MenuSound::Select);
-                            if self.geofence_alert_mode {
-                                sound::play(MenuSound::Error);
-                                self.push_toast("Metro DOC", "BEEP BEEP", "Geo-fence alert! (Warped to waypoint anyway.)", Duration::from_secs(4), false);
-                            } else {
-                                let src = if is_map { "Map Waypoint" } else { "GPS Objective" };
-                                self.push_toast(
-                                    "Menyoo Teleport",
-                                    src,
-                                    &format!("Warped safely to {:.0}, {:.0}, {:.0}!", target[0], target[1], target[2]),
-                                    Duration::from_secs(4),
-                                    true,
-                                );
-                            }
-                        }
-                        Err(e) => self.push_toast("Menyoo Teleport", "Waypoint", e, Duration::from_secs(3), false),
+                        self.push_toast("Menyoo Teleport", "Hook Off", "Enable Main-Thread Hook in RVA Inspector first.", Duration::from_secs(4), false);
                     }
                 } else {
                     sound::play(MenuSound::Error);
-                    self.push_toast(
-                        "Menyoo Waypoints",
-                        "No Active Waypoint / Pin",
-                        "Place a GPS Waypoint or Map Pin on Pause Map (Esc/Start), OR press Shift+F6!",
-                        Duration::from_secs(5),
-                        false,
-                    );
+                    self.push_toast("Menyoo Waypoints", "No Active Waypoint / Pin", "Place a waypoint on the Pause Map first.", Duration::from_secs(4), false);
                 }
             }
             Action::TeleportNearestVehicle => {
