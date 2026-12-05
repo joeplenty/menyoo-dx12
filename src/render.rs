@@ -27,7 +27,7 @@ use super::menu::{
     TextPromptKind,
 };
 use super::postfx::{PostFxParams, apply_cpu_postfx};
-use super::previews::{PREVIEW_H, PREVIEW_W, PreviewCache, PreviewSpec};
+use super::previews::{INFO_CARD_H, INFO_CARD_W, PREVIEW_H, PREVIEW_W, PreviewCache, PreviewSpec};
 
 pub const CANVAS_W: usize = 1920;
 pub const CANVAS_H: usize = 1080;
@@ -4090,6 +4090,40 @@ impl MenyooRenderer {
         header_y: i32,
         menu_w: i32,
     ) {
+        if let Some(px) = self.previews.resolve_info_card(&state.stuff_dir, spec) {
+            let w = INFO_CARD_W as i32;
+            let h = INFO_CARD_H as i32;
+            let x = if menu_x + menu_w + w + 28 < CANVAS_W as i32 {
+                menu_x + menu_w + 18
+            } else {
+                (menu_x - w - 18).max(12)
+            };
+            let y = header_y.clamp(24, CANVAS_H as i32 - h - 24);
+            self.canvas.draw_soft_shadow(x, y, w, h, 12.0, 0, 10, 16.0, 150);
+            self.canvas.blit_argb_rounded(x, y, INFO_CARD_W, INFO_CARD_H, 12.0, px);
+            return;
+        }
+        if let Some(px) = self.previews.resolve_online_art(&state.stuff_dir, spec) {
+            let w = INFO_CARD_W as i32;
+            let h = INFO_CARD_H as i32;
+            let x = if menu_x + menu_w + w + 28 < CANVAS_W as i32 {
+                menu_x + menu_w + 18
+            } else { (menu_x - w - 18).max(12) };
+            let y = header_y.clamp(24, CANVAS_H as i32 - h - 24);
+            self.canvas.draw_soft_shadow(x, y, w, h, 12.0, 0, 10, 16.0, 150);
+            self.canvas.fill_rounded_rect(x, y, w, h, 12.0, Rgba::new(32, 28, 25, 255));
+            self.canvas.blit_argb_rounded(x, y, PREVIEW_W, PREVIEW_H, 12.0, px);
+            let title = fit_text_ellipsis(&mut self.text, &spec.title, MenuFont::Arial, 19, true, w - 32);
+            let subtitle = fit_text_ellipsis(&mut self.text, &spec.subtitle, MenuFont::Arial, 12, false, w - 32);
+            for (text, dy, size, bold) in [
+                (title.as_str(), 242, 19, true),
+                (subtitle.as_str(), 280, 12, false),
+            ] {
+                self.text.draw(&mut self.canvas, text, x + 16, y + dy, MenuFont::Arial,
+                    size, bold, Rgba::new(255, 240, 212, 255), None);
+            }
+            return;
+        }
         let cfg = &state.cfg;
         let card_w = PREVIEW_W as i32 + 20;
         let card_h = 34 + PREVIEW_H as i32 + 54;
@@ -5915,6 +5949,65 @@ pub fn write_preview_bmp(canvas: &Canvas, path: &std::path::Path) -> std::io::Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_portrait_cards_render_in_classic_and_modern() {
+        use super::*;
+        use crate::previews::PreviewKind;
+        let mut state = MenyooState::new();
+        state.is_open = true;
+        state.stuff_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        for (kind, name, label) in [
+            (PreviewKind::Vehicle, "Schafter V12", "vehicle"),
+            (PreviewKind::Weapon, "Duke Arms 1922", "weapon"),
+            (PreviewKind::Vehicle, "Hauners Cargobob", "mapped_vehicle"),
+            (PreviewKind::Weapon, "Gas Can", "mapped_weapon"),
+        ] {
+            let spec = PreviewSpec {
+                kind, title: name.into(), subtitle: String::new(), badge: String::new(),
+                exact_slug: crate::previews::slugify(name), hash_hex: String::new(),
+                category_slug: String::new(),
+            };
+            for modern in [false, true] {
+                state.cfg.modern_ui = modern;
+                let mut renderer = MenyooRenderer::new();
+                assert!(renderer.previews.resolve_info_card(&state.stuff_dir, &spec).is_some()
+                    || renderer.previews.resolve_online_art(&state.stuff_dir, &spec).is_some());
+                renderer.render(&state);
+                renderer.draw_preview_card(&state, &spec, 100, 150, 420);
+                if let Ok(dir) = std::env::var("MENYOO_DUMP_DIR") {
+                    let dir = std::path::PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let style = if modern { "modern" } else { "classic" };
+                    write_preview_bmp(&renderer.canvas, &dir.join(format!("card_{label}_{style}.bmp"))).unwrap();
+                }
+            }
+        }
+    }
+    #[test]
+    fn portrait_cards_fit_both_sides_and_styles() {
+        use super::*;
+        use crate::previews::{PreviewKind, write_rgba_png};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Cards/vehicles/example.png");
+        write_rgba_png(&path, 1, 1, &[24, 180, 100, 255]).unwrap();
+        let mut state = MenyooState::new();
+        state.stuff_dir = tmp.path().to_path_buf();
+        let spec = PreviewSpec {
+            kind: PreviewKind::Vehicle, title: "Example".into(), subtitle: String::new(),
+            badge: String::new(), exact_slug: "example".into(),
+            hash_hex: String::new(), category_slug: String::new(),
+        };
+        for modern in [false, true] {
+            state.cfg.modern_ui = modern;
+            for menu_x in [40, 1500] {
+                let mut renderer = MenyooRenderer::new();
+                renderer.draw_preview_card(&state, &spec, menu_x, 1000, 320);
+                let x = if menu_x == 40 { 378 } else { 1162 };
+                let y = CANVAS_H - INFO_CARD_H - 24;
+                assert_eq!(renderer.canvas.pixels[(y + 100) * CANVAS_W + x + 100] & 0xFFFFFF, 0x18B464);
+            }
+        }
+    }
     use super::*;
 
     #[test]

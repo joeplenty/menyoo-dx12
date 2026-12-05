@@ -76,6 +76,14 @@ Extend and customize Menyoo DX12 without recompiling `dxgi.dll`:
 | Fun Gun | `LMB` | `RT` / `R2` |
 
 ## Tests
+
+The bundled portrait information pack includes 600 vehicle cards and 207 weapon
+cards. Enable **Show Item Preview PNGs** to display them. See
+[Information cards](docs/INFO_CARDS.md) for installation, name matching, local
+overrides, cache reload and fallback behavior.
+The Pulsebike uses a contributor-supplied gameplay screenshot. Incomplete online
+model renders were withdrawn after visual review.
+
 ```powershell
 cargo build --release
 cargo test

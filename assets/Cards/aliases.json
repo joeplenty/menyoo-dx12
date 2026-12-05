@@ -1,0 +1,23 @@
+{
+  "vehicles": {
+    "Walter Lombike": "Lombike",
+    "Bravado Swamp Blaster": "Swamp Blaster",
+    "Calder Shasa": "Shasa",
+    "Cartright Biff": "Cartwright Biff",
+    "Cartright Hauler": "Cartwright Hauler",
+    "Hulls Flatdeck": "Hull Flatdeck",
+    "Hulls Seacab": "Hulls Sea Cab",
+    "Jack Sheepe '99 Fieldmaster": "Jacksheepe Fieldmaster '99",
+    "Vapid Shifter": "Shifter",
+    "Nagasaki Sea Sparrow": "Sea Sparrow",
+    "Blade": "Blade 500",
+    "Calder Marquis": "Dinka Marquis",
+    "Hauners Cargobob": "Buckingham Cargobob",
+    "Metromule Freight Train": "Metromule",
+    "Metrotrain": "Hitachi Metrorail"
+  },
+  "weapons": {
+    "Claw Hammer": "Hammer",
+    "Gas Can": "Jerry Can"
+  }
+}

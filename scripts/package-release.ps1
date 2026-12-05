@@ -68,6 +68,9 @@ pause
 "@ | Set-Content -LiteralPath "$stage\Uninstall-Menyoo.cmd" -Encoding ASCII
 Copy-Item "$RepoRoot\scripts\install.ps1"              "$stage\scripts\install.ps1" -Force
 Copy-Item "$RepoRoot\target\release\dxgi.dll"          "$stage\dxgi.dll" -Force
+if (Test-Path -LiteralPath "$RepoRoot\assets\Cards") {
+    Copy-Item -LiteralPath "$RepoRoot\assets\Cards" -Destination "$stage\menyooStuff\Cards" -Recurse -Force
+}
 Copy-Item "$RepoRoot\target\release\menyoo-preview.exe" "$stage\menyoo-preview.exe" -Force
 Copy-Item "$RepoRoot\config\menyooConfig.example.ini"  "$stage\config\menyooConfig.example.ini" -Force
 Copy-Item "$RepoRoot\config\menyooConfig.example.ini"  "$stage\menyooStuff\menyooConfig.ini" -Force

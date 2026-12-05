@@ -471,6 +471,16 @@ HOW TO BUILD YOUR OWN PLUGIN (Rust / C-ABI):
         Copy-Item -Path "$srcPreviews\*" -Destination "$TargetStuff\Previews" -Recurse -Force
     }
 
+    $srcCards = @(
+        "$RepoRoot\menyooStuff\Cards",
+        "$RepoRoot\assets\Cards"
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($srcCards) {
+        $dstCards = Join-Path $TargetStuff 'Cards'
+        New-Item -ItemType Directory -Path $dstCards -Force | Out-Null
+        Copy-Item -Path "$srcCards\*" -Destination $dstCards -Recurse -Force
+    }
+
     $srcCfg = @(
         "$RepoRoot\config\menyooConfig.example.ini",
         "$RepoRoot\menyooStuff\menyooConfig.ini"

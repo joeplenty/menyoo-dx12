@@ -1,0 +1,622 @@
+[
+  {
+    "kind": "vehicles",
+    "name": "Advert Trailer",
+    "model": "traileradvert",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_1e747c49_traileradvert_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=traileradvert",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Airmule Freight Train",
+    "model": "airmule",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0050_airmule_mid_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=airmule",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Bale Trailer",
+    "model": "baletrailer",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0220_baletrailer_mid_f4.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=baletrailer",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Blade",
+    "model": "blade500",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0145_blade500_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=blade500",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Boat Trailer (trailerboats1)",
+    "model": "trailerboats1",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0accb226_trailerboats1_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerboats1",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Boat Trailer (trailerboats2)",
+    "model": "trailerboats2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0204_trailerboats2_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerboats2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Boat Trailer (trailerboats3)",
+    "model": "trailerboats3",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0181_trailerboats3_mid_w_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerboats3",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Boat Trailer (trailerboats4)",
+    "model": "trailerboats4",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0158_trailerboats4_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerboats4",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Boat Trailer (trailerboats5)",
+    "model": "trailerboats5",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0149_trailerboats5_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerboats5",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Bottcher (jet)",
+    "model": "jet",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/airsea_0002_jet_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=jet",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Bottcher (jet2)",
+    "model": "jet2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/airsea_0005_jet2_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=jet2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Calder Marquis",
+    "model": "marquis",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/airsea_0027_marquis_mid_f4.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=marquis",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "DZY 200",
+    "model": "dzy200",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_bc408b64_dzy200_mid_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=dzy200",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "DZY 80",
+    "model": "dzy80",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_c0a4ce5c_dzy80_mid_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=dzy80",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Freight Car Freight Train",
+    "model": "freightcar",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0134_freightcar_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=freightcar",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Freight Trailer",
+    "model": "freighttrailer",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0113_freighttrailer_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=freighttrailer",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Grain Trailer",
+    "model": "graintrailer",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0144_graintrailer_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=graintrailer",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "HVY Trailer (trailerbaggage1)",
+    "model": "trailerbaggage1",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_d9b9de78_trailerbaggage1_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerbaggage1",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "HVY Trailer (trailerbaggage2)",
+    "model": "trailerbaggage2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0281_trailerbaggage2_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerbaggage2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Hauners Cargobob",
+    "model": "cargobob",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/airsea_0004_cargobob_mid_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=cargobob",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Inflatable Flamingo",
+    "model": "inflatableflamingo",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_992fb578_inflatableflamingo_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=inflatableflamingo",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Inflatable Tow Ring",
+    "model": "inflatabletowring",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_eb4fe6f6_inflatabletowring_mid_f4.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=inflatabletowring",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Jack Sheepe Sprayer",
+    "model": "sprayer",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0174_sprayer_mid_f4.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=sprayer",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Jack Sheepe Spreader",
+    "model": "spreader",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0271_spreader_mid_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=spreader",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Metromule Freight Train",
+    "model": "metromule",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0026_metromule_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=metromule",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Metrotrain",
+    "model": "metrotrain2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0172_metrotrain2_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=metrotrain2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Obey Wheelchair",
+    "model": "wheelchair",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_73d25479_wheelchair_mid_f5.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=wheelchair",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Quad Trailer",
+    "model": "quadtrailer",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0287_quadtrailer_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=quadtrailer",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailerbox)",
+    "model": "trailerbox",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0239_trailerbox_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerbox",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailercar)",
+    "model": "trailercar",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0166_trailercar_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailercar",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailerfood)",
+    "model": "trailerfood",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0206_trailerfood_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerfood",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailerfuel)",
+    "model": "trailerfuel",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0215_trailerfuel_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerfuel",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailergenerator)",
+    "model": "trailergenerator",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0236_trailergenerator_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailergenerator",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailergooseneck)",
+    "model": "trailergooseneck",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0115_trailergooseneck_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailergooseneck",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailerjetfuel)",
+    "model": "trailerjetfuel",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0218_trailerjetfuel_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerjetfuel",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailerlivestock)",
+    "model": "trailerlivestock",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0106_trailerlivestock_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerlivestock",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailermotorbike)",
+    "model": "trailermotorbike",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_3196f82e_trailermotorbike_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailermotorbike",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailers)",
+    "model": "trailers",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0249_trailers_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailers",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailersmall)",
+    "model": "trailersmall",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_517701fc_trailersmall_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailersmall",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailersmoker)",
+    "model": "trailersmoker",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0224_trailersmoker_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailersmoker",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (trailertip)",
+    "model": "trailertip",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0207_trailertip_mid.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailertip",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (traileruld1)",
+    "model": "traileruld1",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_8df540d1_traileruld1_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=traileruld1",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Trailer (traileruld2)",
+    "model": "traileruld2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0263_traileruld2_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=traileruld2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Voyager",
+    "model": "voyager",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0093_voyager_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=voyager",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Western Pulsebike",
+    "model": "pulsebike",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0184_pulsebike_mid_f4.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=pulsebike",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Whiffler Bus (bus2)",
+    "model": "bus2",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_0225_bus2_mid_w_f6.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=bus2",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Wyman Trailer",
+    "model": "trailerwyman",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/vehicles_2004adee_trailerwyman_mid_w.webp",
+    "source_url": "https://six.mics.dev/vehicles?item=trailerwyman",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Arras Flasher",
+    "model": "w_lr_flaregun_01_mid",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/weapons_f5761ae8_w_lr_flaregun_01_mid_g1.webp",
+    "source_url": "https://six.mics.dev/weapons?item=w_lr_flaregun_01_mid",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Basketball",
+    "model": "w_sports_basketball_01_mid",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/weapons_f144b1fe_w_sports_basketball_01_mid.webp",
+    "source_url": "https://six.mics.dev/weapons?item=w_sports_basketball_01_mid",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Chef's Knife",
+    "model": "prop_am_knife_chef_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_e37947a4_prop_am_knife_chef_01a.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_knife_chef_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Cleaver",
+    "model": "prop_am_knife_cleaver_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_0c5904dc_prop_am_knife_cleaver_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_knife_cleaver_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Easter Egg",
+    "model": "prop_am_ld_easter_egg_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_d020d89d_prop_am_ld_easter_egg_01a.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_ld_easter_egg_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Fillet Knife",
+    "model": "prop_am_knife_fillet_anim_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_3f64df9b_prop_am_knife_fillet_anim_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_knife_fillet_anim_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Football",
+    "model": "prop_am_football_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_e53c36d5_prop_am_football_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_football_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Gas Can",
+    "model": "prop_am_jerrycan_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_15c95510_prop_am_jerrycan_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_jerrycan_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Machete",
+    "model": "w_me_machete_01_mid",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/weapons_169f96d5_w_me_machete_01_mid_g1.webp",
+    "source_url": "https://six.mics.dev/weapons?item=w_me_machete_01_mid",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Mallet",
+    "model": "prop_am_tool_mallet_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_582e1460_prop_am_tool_mallet_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_mallet_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Metal Detector",
+    "model": "w_kit_detector_01_mid",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/weapons_4e908572_w_kit_detector_01_mid.webp",
+    "source_url": "https://six.mics.dev/weapons?item=w_kit_detector_01_mid",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Mini Football",
+    "model": "prop_am_football_mini_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_46be3a9d_prop_am_football_mini_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_football_mini_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Pipe",
+    "model": "prop_am_tool_pipe_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_54a8f751_prop_am_tool_pipe_01a.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_pipe_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Shovel",
+    "model": "prop_am_tool_shovel_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_134f867d_prop_am_tool_shovel_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_shovel_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Sledgehammer",
+    "model": "prop_am_tool_sledgehammer_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_c067c706_prop_am_tool_sledgehammer_01a.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_sledgehammer_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Spade",
+    "model": "prop_am_tool_spade_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_c6d4310c_prop_am_tool_spade_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_spade_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Tennis Racket",
+    "model": "prop_am_tennis_racket_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_cfa9802b_prop_am_tennis_racket_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tennis_racket_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Vegetable Knife",
+    "model": "prop_am_knife_vegetable_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_05a09b9a_prop_am_knife_vegetable_01a.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_knife_vegetable_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Volleyball",
+    "model": "prop_am_volleyball_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_4725757a_prop_am_volleyball_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_volleyball_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Wheee Disc",
+    "model": "prop_am_flying_disc_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_7ac26aee_prop_am_flying_disc_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_flying_disc_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "weapons",
+    "name": "Wrench",
+    "model": "prop_am_tool_wrench_01a",
+    "image_url": "https://six.mics.dev/explorer/assets/thumbs_hq/props_9db05212_prop_am_tool_wrench_01a_f6.webp",
+    "source_url": "https://six.mics.dev/props?item=prop_am_tool_wrench_01a",
+    "note": "Withdrawn after visual review: incomplete or low-quality online model render. Do not distribute as an item picture.",
+    "status": "withdrawn"
+  },
+  {
+    "kind": "vehicles",
+    "name": "Western Pulsebike",
+    "status": "approved",
+    "source": "User-supplied gameplay screenshot, 2026-12-05",
+    "image": "vehicles/screenshot_western_pulsebike.png",
+    "note": "Existing screenshot framed for the portrait card. No model synthesis or invented statistics."
+  }
+]

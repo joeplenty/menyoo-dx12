@@ -199,6 +199,24 @@ pub const WEAPON_CATEGORIES: &[&str] = &[
 /// Classifies any discovered weapon cleanly into a Menyoo arsenal category.
 pub fn classify_weapon_category(name: &str, is_firearm: bool) -> &'static str {
     let lo = name.to_ascii_lowercase();
+    // Some inventory tools report firearm-like ammo metadata. Their explicit
+    // names must not send a hammer/knife to the rifle filter and sniper artwork.
+    let words: Vec<_> = lo.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    if lo.ends_with(" bite") || lo.ends_with(" kick") || lo.ends_with(" maul")
+        || lo.ends_with(" antler") || lo.ends_with(" venom")
+        || matches!(lo.as_str(), "animal attack" | "cougar attack") {
+        return "Melee";
+    }
+    if words.iter().any(|word| matches!(*word,
+        "hammer" | "sledgehammer" | "wrench" | "knife" | "switchblade" |
+        "machete" | "baton" | "cleaver" | "shovel" | "spade" | "mallet" | "bat"
+    )) {
+        return "Melee";
+    }
+    if words.iter().any(|word| matches!(*word, "football" | "basketball" | "volleyball" | "disc" | "missile" | "missiles" | "rockets"))
+        || matches!(lo.as_str(), "gas can" | "manure spray" | "spray chemicals" | "spray" | "easter egg" | "metal detector") {
+        return "Heavy & Throwables";
+    }
     if !is_firearm {
         if lo.contains("grenade")
             || lo.contains("molotov")
@@ -9292,6 +9310,12 @@ mod tests {
 
     #[test]
     fn weapon_categories_and_balanced_loadout() {
+        for name in ["Claw Hammer", "Club Hammer", "Sledgehammer", "Torque Wrench", "Fillet Knife", "Machete", "Shovel", "Wolf Bite"] {
+            assert_eq!(classify_weapon_category(name, true), "Melee", "{name}");
+        }
+        for name in ["Basketball", "Football", "Gas Can", "Metal Detector"] {
+            assert_eq!(classify_weapon_category(name, true), "Heavy & Throwables", "{name}");
+        }
         let mk = |name: &str, h: u32, firearm: bool| WeaponCatalogEntry {
             name: name.to_owned(),
             model_name: String::new(),
