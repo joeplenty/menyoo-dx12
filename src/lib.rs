@@ -25,6 +25,7 @@ pub mod hook;
 pub mod host_bridge;
 pub mod i18n;
 pub mod menu;
+mod menu_favourites;
 pub mod names;
 pub mod plugins;
 pub mod postfx;
@@ -1432,6 +1433,10 @@ fn poll_keyboard_now() {
         | (u32::from(key_down(0x45) || key_down(0x22)) << 1);
     // Sample even during text entry: holding E while submitting a query must not turn a page.
     let old_page_keys = PREV_PAGE_KEYS.swap(page_keys, Ordering::Relaxed);
+    static PREV_FAVOURITE_KEY: AtomicBool = AtomicBool::new(false);
+    let favourite_key = key_down(0x24); // Home: toggle a menu favourite while the menu is open.
+    let favourite_pressed = favourite_key && !PREV_FAVOURITE_KEY.swap(favourite_key, Ordering::Relaxed);
+    if !favourite_key { PREV_FAVOURITE_KEY.store(false, Ordering::Relaxed); }
 
     let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
     let page_was_open = rt.state.is_open;
@@ -1577,6 +1582,7 @@ fn poll_keyboard_now() {
         let pressed = page_keys & !old_page_keys;
         let direction = i32::from(pressed & 2 != 0) - i32::from(pressed & 1 != 0);
         state.nav_page(direction, false);
+        if favourite_pressed { state.toggle_menu_favourite(false); }
     }
 
     // Classic Menyoo Mouse Support (`Menu::bit_mouse`) while menu is open.
@@ -1823,6 +1829,7 @@ fn feed_gamepad_buttons_inner(buttons: u32, pad_connected: bool) -> bool {
             let pressed = effective & !old_page_buttons;
             let direction = i32::from(pressed & 0x800 != 0) - i32::from(pressed & 0x400 != 0);
             rt.state.nav_page(direction, true);
+            if pressed & 0x10 != 0 { rt.state.toggle_menu_favourite(true); } // X / Square
         }
         // Keep `prev_*` latched for any button still held from capture exit so it cannot fire
         // a phantom edge even if held past the safety timeout.
@@ -1916,7 +1923,7 @@ pub fn blocks_game_vk(vk: u32) -> bool {
     if !BRIDGE.menu_open.load(Ordering::Relaxed) {
         return false;
     }
-    matches!(vk, 0x21 | 0x22 | 0x25..=0x28 | 0x51 | 0x45)
+    matches!(vk, 0x21 | 0x22 | 0x24..=0x28 | 0x51 | 0x45)
 }
 
 /// Returns whether a Win32 virtual key belongs to Menyoo and should be blocked from the game.

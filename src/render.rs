@@ -2192,6 +2192,7 @@ fn detect_menu_icon(item: &MenuItem, current_sub: SubmenuId) -> Option<MenuIcon>
             | SubmenuId::SettingsSound
             | SubmenuId::SettingsFreeCamBinds => MenuIcon::Settings,
             SubmenuId::GlobalSearch => MenuIcon::Search,
+            SubmenuId::MenuFavourites => MenuIcon::Bookmark,
             SubmenuId::MainMenu => MenuIcon::Misc,
         }),
         Action::OpenTextPrompt(
@@ -4525,10 +4526,13 @@ impl MenyooRenderer {
             .get(state.current_op)
             .is_some_and(|i| matches!(i.right, ItemRight::Slider { adjustable: true, .. }));
         let use_ps = state_use_playstation_glyphs(state);
+        let can_favourite = state.can_favourite_selected();
+        let favourite_label = if state.is_selected_favourite() { "Unfavourite" } else { "Favourite" };
 
         let pairs: Vec<(&str, PromptBadge<'_>)> = if state.using_controller {
             if use_ps {
                 let mut v = vec![(back_lbl, PromptBadge::Ps(PsGlyph::Circle))];
+                if can_favourite { v.push((favourite_label, PromptBadge::Ps(PsGlyph::Square))); }
                 if on_slider {
                     v.push(("Adjust", PromptBadge::Pill("◄ ►")));
                 } else {
@@ -4546,6 +4550,7 @@ impl MenyooRenderer {
                     back_lbl,
                     PromptBadge::Xbox("B", Rgba::new(224, 50, 50, 255)),
                 )];
+                if can_favourite { v.push((favourite_label, PromptBadge::Xbox("X", Rgba::new(80, 160, 235, 255)))); }
                 if on_slider {
                     v.push(("Adjust", PromptBadge::Pill("◄ ►")));
                 } else {
@@ -4564,6 +4569,7 @@ impl MenyooRenderer {
             }
         } else {
             let mut v = vec![(back_lbl, PromptBadge::Pill("BKSP"))];
+            if can_favourite { v.push((favourite_label, PromptBadge::Pill("HOME"))); }
             if on_slider {
                 v.push(("Adjust", PromptBadge::Pill("◄ ►")));
             } else {

@@ -20,3 +20,23 @@ Selecting a match opens its original menu and highlights the option. It does
 not execute the matched action. Back returns to the search results. Run the
 search again if the game catalog changes. Existing category-specific searches
 remain available.
+
+## Favourites
+
+The main menu begins with **Favourites**, **Search All Options**, then the usual
+categories. Highlight an option or search result and press **X** (PlayStation
+**Square**) or **Home** to add/remove it. The on-screen hint changes to
+Unfavourite for an entry already saved. The same shortcut removes an entry
+from the Favourites list, including an unavailable one.
+
+Selecting a favourite opens and highlights its original option without
+executing it. Use its normal controls to toggle or adjust it there.
+
+The list persists in `MenuFavourites.tsv` inside the configured Menyoo data
+directory. It is separate from teleport/location `Favourites.ini` bookmarks.
+Entries store symbolic menu/action identities and labels, not executable
+commands or saved row numbers. Changed or unavailable options show a message
+instead of dispatching a different action. Saves replace the list atomically;
+failed saves leave the in-memory list unchanged, and an unreadable existing
+file is preserved. Up to 256 favourites are supported. Ctrl+OpenKey reloads
+the list with the existing configuration reload.

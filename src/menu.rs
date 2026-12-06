@@ -430,6 +430,7 @@ fn catalog_worker_loop() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmenuId {
     MainMenu,
+    MenuFavourites,
     GlobalSearch,
     Players,
     PlayerOptions,
@@ -624,6 +625,7 @@ pub enum Action {
     OpenSub(SubmenuId),
     ClearGlobalSearch,
     JumpToSearchResult(usize),
+    JumpToMenuFavourite(usize),
     OpenTextPrompt(TextPromptKind),
     // Player & Input
     ReplenishPlayer,
@@ -1816,6 +1818,8 @@ pub struct MenyooState {
     pub is_open: bool,
     pub first_open_done: bool,
     pub current_sub: SubmenuId,
+    menu_favourites: Vec<crate::menu_favourites::MenuFavourite>,
+    menu_favourites_error: Option<String>,
     global_search_query: String,
     global_search_results: Vec<GlobalSearchResult>,
     global_search_total: usize,
@@ -2348,12 +2352,18 @@ impl MenyooState {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0x5A17_2500_0000_0001u64, |d| (d.as_nanos() as u64) | 1);
 
+        let (menu_favourites, menu_favourites_error) = match crate::menu_favourites::load(&stuff_dir) {
+            Ok(entries) => (entries, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         let mut state = Self {
             stuff_dir,
             cfg,
             is_open: false,
             first_open_done: false,
             current_sub: SubmenuId::MainMenu,
+            menu_favourites,
+            menu_favourites_error,
             global_search_query: String::new(),
             global_search_results: Vec::new(),
             global_search_total: 0,
@@ -2921,6 +2931,10 @@ impl MenyooState {
     /// Hot-reloads `menyooConfig.ini`, `rvas.json`, `Favourites.ini`, and `Sounds/*.wav`
     /// without restarting the game (`Ctrl+F7`).
     pub fn hot_reload_all(&mut self) {
+        match crate::menu_favourites::load(&self.stuff_dir) {
+            Ok(entries) => { self.menu_favourites = entries; self.menu_favourites_error = None; }
+            Err(error) => { self.menu_favourites_error = Some(error.to_string()); }
+        }
         self.cfg = MenyooConfig::load(&self.stuff_dir);
         self.rvas = RvaTable::load(&self.stuff_dir);
         self.disable_all_npcs = self.cfg.disable_all_npcs;
@@ -5484,6 +5498,88 @@ impl MenyooState {
         self.dirty = true;
     }
 
+    fn selected_menu_favourite(&self) -> Option<crate::menu_favourites::MenuFavourite> {
+        use crate::menu_favourites::MenuFavourite;
+        let items = self.build_page_items();
+        let item = items.get(self.current_op)?;
+        if item.is_break { return None; }
+        match item.action {
+            Action::JumpToMenuFavourite(index) => self.menu_favourites.get(index).cloned(),
+            Action::JumpToSearchResult(index) => self.global_search_results.get(index).map(|result| MenuFavourite {
+                page: format!("{:?}", result.page), label: result.label.clone(), action: result.action_key.clone(),
+            }),
+            Action::None | Action::OpenSub(SubmenuId::MenuFavourites | SubmenuId::GlobalSearch)
+                | Action::ClearGlobalSearch | Action::OpenTextPrompt(TextPromptKind::GlobalSearch) => None,
+            _ => Some(MenuFavourite { page: format!("{:?}", self.current_sub), label: item.label.clone(), action: format!("{:?}", item.action) }),
+        }
+    }
+
+    pub fn can_favourite_selected(&self) -> bool { self.selected_menu_favourite().is_some() }
+
+    pub fn is_selected_favourite(&self) -> bool {
+        self.selected_menu_favourite().is_some_and(|entry| self.menu_favourites.contains(&entry))
+    }
+
+    pub fn toggle_menu_favourite(&mut self, via_controller: bool) {
+        if !self.is_open || self.text_prompt.is_some() || self.pending_rebind.is_some() { return; }
+        if self.menu_favourites_error.is_some() {
+            self.push_toast("Favourites", "Could not load list", "Existing file preserved; fix MenuFavourites.tsv before saving", Duration::from_secs(4), false);
+            return;
+        }
+        let Some(entry) = self.selected_menu_favourite() else { return; };
+        let mut updated = self.menu_favourites.clone();
+        let removed = if let Some(index) = updated.iter().position(|saved| saved == &entry) {
+            updated.remove(index);
+            true
+        } else {
+            if updated.len() >= crate::menu_favourites::LIMIT {
+                self.push_toast("Favourites", "List full", "Remove a favourite before adding another", Duration::from_secs(3), false);
+                return;
+            }
+            updated.push(entry.clone());
+            false
+        };
+        if let Err(error) = crate::menu_favourites::save(&self.stuff_dir, &updated) {
+            self.push_toast("Favourites", "Could not save", &error.to_string(), Duration::from_secs(4), false);
+            return;
+        }
+        self.menu_favourites = updated;
+        self.using_controller = via_controller;
+        self.clamp_selection(true);
+        self.dirty = true;
+        self.push_toast("Favourites", if removed { "Removed" } else { "Added" }, &entry.label, Duration::from_secs(2), true);
+    }
+
+    /// Resolve saved symbolic identities against the current tree. Never execute saved code or stale row indexes.
+    fn jump_to_menu_favourite(&mut self, index: usize) {
+        let Some(entry) = self.menu_favourites.get(index).cloned() else { return; };
+        let saved = (self.current_sub, self.current_op);
+        let mut pending = VecDeque::from([SubmenuId::MainMenu]);
+        let mut visited = Vec::new();
+        let mut found = None;
+        while let Some(page) = pending.pop_front() {
+            if matches!(page, SubmenuId::MenuFavourites | SubmenuId::GlobalSearch) || visited.contains(&page) { continue; }
+            visited.push(page);
+            self.current_sub = page;
+            let items = self.build_page_items();
+            if format!("{page:?}") == entry.page {
+                found = items.iter().position(|item| !item.is_break && item.label == entry.label && format!("{:?}", item.action) == entry.action).map(|row| (page, row));
+                break;
+            }
+            for item in items {
+                if let Action::OpenSub(next) = item.action { pending.push_back(next); }
+            }
+        }
+        (self.current_sub, self.current_op) = saved;
+        if let Some((page, row)) = found {
+            self.enter_sub(page);
+            self.current_op = row;
+            self.clamp_selection(true);
+        } else {
+            self.push_toast("Favourites", "Option unavailable", "Its menu or catalog may have changed. X / Home removes this shortcut", Duration::from_secs(4), false);
+        }
+    }
+
     /// Search only on submission: rendering cached results does not walk catalogs.
     fn rebuild_global_search(&mut self) {
         self.global_search_results.clear();
@@ -5495,7 +5591,7 @@ impl MenyooState {
         let mut pending = std::collections::VecDeque::from([(SubmenuId::MainMenu, String::new())]);
         let mut visited = Vec::new();
         while let Some((page, path)) = pending.pop_front() {
-            if page == SubmenuId::GlobalSearch || visited.contains(&page) { continue; }
+            if matches!(page, SubmenuId::GlobalSearch | SubmenuId::MenuFavourites) || visited.contains(&page) { continue; }
             visited.push(page);
             self.current_sub = page;
             for item in self.build_page_items() {
@@ -5503,7 +5599,7 @@ impl MenyooState {
                     let next_path = if path.is_empty() { item.label.clone() } else { format!("{path} > {}", item.label) };
                     pending.push_back((next, next_path));
                 }
-                if item.is_break || matches!(item.action, Action::None | Action::OpenTextPrompt(TextPromptKind::GlobalSearch)) { continue; }
+                if item.is_break || matches!(item.action, Action::None | Action::OpenSub(SubmenuId::MenuFavourites) | Action::OpenTextPrompt(TextPromptKind::GlobalSearch)) { continue; }
                 let label = search_text(&item.label);
                 let haystack = search_text(&format!("{} {} {}", item.label, item.description, path));
                 if !terms.iter().all(|term| haystack.contains(term)) { continue; }
@@ -5641,6 +5737,7 @@ impl MenyooState {
         match self.current_sub {
             SubmenuId::MainMenu => "MENYOO".into(),
             SubmenuId::GlobalSearch => "Search All Options".into(),
+            SubmenuId::MenuFavourites => "Favourites".into(),
             SubmenuId::Players => "Players".into(),
             SubmenuId::PlayerOptions => "Player Options".into(),
             SubmenuId::InventoryItems => "Inventory & Consumables".into(),
@@ -5734,9 +5831,10 @@ impl MenyooState {
             // Exact 1:1 original `MainMenu.cpp` order when game trainer hooks are active;
             // clean zero-dead-button Universal DX12 menu on any other DX12 game!
             SubmenuId::MainMenu => {
+                items.push(MenuItem::submenu("Favourites", SubmenuId::MenuFavourites, "Your saved menu shortcuts. Highlight an option and press X / Home to add or remove it", true));
+                items.push(MenuItem::option("Search All Options...", Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Find menu options across every category; choosing a result opens its original page", true));
                 if has_trainer {
                     items.push(MenuItem::submenu("Players", SubmenuId::Players, "Active session & hardware status", true));
-                    items.push(MenuItem::option("Search All Options...", Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Find menu options across every category; choosing a result opens its original page", true));
                     items.push(MenuItem::submenu("Player Options", SubmenuId::PlayerOptions, "God Mode, Invisibility, Seatbelt, Ignored, Wanted, No-Clip & Super Run", true));
                     items.push(MenuItem::submenu("Vehicle Options", SubmenuId::VehicleOptions, "All-Vehicles Spawner, Rainbow/RGB Customs, Seatbelt, Horn Boost & Fly", true));
                     items.push(MenuItem::submenu("Teleport & Waypoints", SubmenuId::TeleportOptions, "Waypoint Teleport [F6], Auto-TP, Waypoint Manager [Shift+F6], Landmarks & XYZ", true));
@@ -5782,10 +5880,22 @@ impl MenyooState {
                     items.push(MenuItem::submenu(&p_lbl, SubmenuId::Plugins, "Load, reload & run native Rust DLL plugins from menyooStuff/plugins/*.dll", true));
                     items.push(MenuItem::submenu("Settings & Themes", SubmenuId::Settings, "16 Themes, custom colours, fonts, position, sounds & INI config", true));
                     items.push(MenuItem::submenu("Session & Game Info", SubmenuId::Players, "Universal Mode — drop menyooStuff/rvas.json next to your runner .exe to unlock Teleport, Waypoints & Trainer tabs", true));
-                    items.push(MenuItem::option("Search All Options...", Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Search available overlay options and settings", true));
                 }
             }
 
+            SubmenuId::MenuFavourites => {
+                if self.menu_favourites_error.is_some() {
+                    items.push(MenuItem::tag("Favourites could not be loaded", "".into(), "The existing MenuFavourites.tsv file has been preserved. Check its format or access permissions", true));
+                } else if self.menu_favourites.is_empty() {
+                    items.push(MenuItem::tag("No favourites yet", "".into(), "Highlight any menu option or search result, then press X on your controller or Home on your keyboard", true));
+                } else {
+                    for (index, entry) in self.menu_favourites.iter().enumerate() {
+                        let mut item = MenuItem::option(&entry.label, Action::JumpToMenuFavourite(index), "Open the original option without activating it. X / Home removes this favourite", true);
+                        item.right = ItemRight::SubmenuArrow;
+                        items.push(item);
+                    }
+                }
+            }
             SubmenuId::GlobalSearch => {
                 let query = if self.global_search_query.is_empty() { "Enter keywords...".to_owned() } else { self.global_search_query.clone() };
                 items.push(MenuItem::option(&format!("Search: {query}"), Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Change the search keywords", true));
@@ -10953,7 +11063,7 @@ impl MenyooState {
         }
         if open_manager {
             self.stack.clear();
-            self.stack.push((SubmenuId::MainMenu, 4));
+            self.stack.push((SubmenuId::MainMenu, 5));
             self.stack.push((SubmenuId::TeleportOptions, 2));
             self.current_sub = SubmenuId::WaypointManager;
             self.current_op = 1;
@@ -11015,6 +11125,7 @@ impl MenyooState {
                 self.current_op = 0;
             }
             Action::JumpToSearchResult(index) => self.jump_to_search_result(index),
+            Action::JumpToMenuFavourite(index) => self.jump_to_menu_favourite(index),
             Action::OpenTextPrompt(kind) => self.open_text_prompt(kind),
 
             // --- Player & LIVE Controls ---
@@ -18452,6 +18563,109 @@ mod tests {
     }
 
 
+
+
+    #[test]
+    fn menu_favourites_is_first_and_survives_restart_without_executing_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = MenyooState::new_in_dir(dir.path().to_path_buf());
+        assert!(matches!(s.build_items()[0].action, Action::OpenSub(SubmenuId::MenuFavourites)));
+        assert!(matches!(s.build_items()[1].action, Action::OpenTextPrompt(TextPromptKind::GlobalSearch)));
+        s.is_open = true;
+        s.current_sub = SubmenuId::WeaponOptions;
+        s.current_op = s.build_items().iter().position(|item| item.label == "Infinite Ammo").unwrap();
+        let original = s.wep_inf_ammo;
+        s.toggle_menu_favourite(false);
+        assert_eq!(s.menu_favourites.len(), 1);
+        assert!(s.is_selected_favourite());
+        assert_eq!(s.wep_inf_ammo, original);
+        let mut reloaded = MenyooState::new_in_dir(dir.path().to_path_buf());
+        assert_eq!(reloaded.menu_favourites, s.menu_favourites);
+        reloaded.is_open = true;
+        reloaded.current_sub = SubmenuId::MenuFavourites;
+        reloaded.nav_select(false);
+        assert_eq!(reloaded.current_sub, SubmenuId::WeaponOptions);
+        assert_eq!(reloaded.build_items()[reloaded.current_op].label, "Infinite Ammo");
+        assert_eq!(reloaded.wep_inf_ammo, original);
+        reloaded.nav_back(false);
+        assert_eq!(reloaded.current_sub, SubmenuId::MenuFavourites);
+        reloaded.toggle_menu_favourite(true);
+        assert!(reloaded.menu_favourites.is_empty());
+        assert!(crate::menu_favourites::load(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn favourite_from_search_matches_source_and_removal_clamps_last_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = MenyooState::new_in_dir(dir.path().to_path_buf());
+        s.is_open = true;
+        s.global_search_query = "infinite ammo".into();
+        s.rebuild_global_search();
+        s.current_sub = SubmenuId::GlobalSearch;
+        s.current_op = s.build_items().iter().position(|item| item.label == "Infinite Ammo").unwrap();
+        s.toggle_menu_favourite(false);
+        assert_eq!(s.menu_favourites.len(), 1);
+        s.nav_select(false);
+        assert!(s.is_selected_favourite());
+        s.toggle_menu_favourite(false);
+        assert!(s.menu_favourites.is_empty());
+        s.toggle_menu_favourite(false);
+        s.current_sub = SubmenuId::Settings;
+        s.current_op = s.build_items().iter().position(|item| !matches!(item.action, Action::None) && !item.is_break).unwrap();
+        s.toggle_menu_favourite(false);
+        s.current_sub = SubmenuId::MenuFavourites;
+        s.current_op = 1;
+        s.toggle_menu_favourite(true);
+        assert_eq!(s.menu_favourites.len(), 1);
+        assert_eq!(s.current_op, 0);
+    }
+
+    #[test]
+    fn stale_favourite_does_not_run_or_navigate_to_a_different_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = MenyooState::new_in_dir(dir.path().to_path_buf());
+        s.is_open = true;
+        s.menu_favourites.push(crate::menu_favourites::MenuFavourite {
+            page: "WeaponOptions".into(), label: "Infinite Ammo".into(), action: "DifferentAction".into(),
+        });
+        s.current_sub = SubmenuId::MenuFavourites;
+        let original = s.wep_inf_ammo;
+        s.nav_select(false);
+        assert_eq!(s.current_sub, SubmenuId::MenuFavourites);
+        assert!(s.stack.is_empty());
+        assert_eq!(s.wep_inf_ammo, original);
+        assert_eq!(s.menu_favourites.len(), 1);
+    }
+
+    #[test]
+    fn favourites_ignore_modal_closed_and_non_action_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = MenyooState::new_in_dir(dir.path().to_path_buf());
+        s.toggle_menu_favourite(false);
+        assert!(s.menu_favourites.is_empty());
+        s.is_open = true;
+        assert!(!s.can_favourite_selected()); // Cannot bookmark the Favourites list itself.
+        s.current_op = s.build_items().iter().position(|item| matches!(item.action, Action::OpenSub(SubmenuId::Players))).unwrap(); // Players submenu.
+        s.pending_rebind = Some(0);
+        s.toggle_menu_favourite(false);
+        assert!(s.menu_favourites.is_empty());
+        s.pending_rebind = None;
+        s.open_text_prompt(TextPromptKind::GlobalSearch);
+        s.toggle_menu_favourite(false);
+        assert!(s.menu_favourites.is_empty());
+    }
+
+    #[test]
+    fn favourites_save_failure_keeps_memory_and_original_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = MenyooState::new_in_dir(dir.path().to_path_buf());
+        s.is_open = true;
+        s.current_op = s.build_items().iter().position(|item| matches!(item.action, Action::OpenSub(SubmenuId::Players))).unwrap();
+        std::fs::create_dir(dir.path().join("MenuFavourites.tsv.tmp")).unwrap();
+        s.toggle_menu_favourite(false);
+        assert!(s.menu_favourites.is_empty());
+        assert!(!dir.path().join("MenuFavourites.tsv").exists());
+    }
 
     #[test]
     fn numbered_pages_have_fixed_nonoverlapping_bounds() {
