@@ -1427,8 +1427,14 @@ fn poll_keyboard_now() {
     let right = key_down(0x27) || key_down(0x66); // Right Arrow / Numpad 6
     let select = key_down(0x0D) || key_down(0x65); // Enter / Numpad 5
     let back = key_down(0x08) || key_down(0x60); // Backspace / Numpad 0
+    static PREV_PAGE_KEYS: AtomicU32 = AtomicU32::new(0);
+    let page_keys = u32::from(key_down(0x51) || key_down(0x21))
+        | (u32::from(key_down(0x45) || key_down(0x22)) << 1);
+    // Sample even during text entry: holding E while submitting a query must not turn a page.
+    let old_page_keys = PREV_PAGE_KEYS.swap(page_keys, Ordering::Relaxed);
 
     let mut rt = runtime().lock().unwrap_or_else(|e| e.into_inner());
+    let page_was_open = rt.state.is_open;
     if trigger_reload {
         rt.state.hot_reload_all();
         rt.renderer.clear_preview_cache();
@@ -1567,6 +1573,11 @@ fn poll_keyboard_now() {
 
     let Runtime { state, timer, .. } = &mut *rt;
     timer.step(open, up, down, left, right, select, back, false, state);
+    if page_was_open && state.is_open {
+        let pressed = page_keys & !old_page_keys;
+        let direction = i32::from(pressed & 2 != 0) - i32::from(pressed & 1 != 0);
+        state.nav_page(direction, false);
+    }
 
     // Classic Menyoo Mouse Support (`Menu::bit_mouse`) while menu is open.
     if state.is_open && state.cfg.mouse_support {
@@ -1716,6 +1727,8 @@ fn pad_capture_nav_suppress_mask(buttons: u32, pad_connected: bool) -> u32 {
 }
 
 fn feed_gamepad_buttons_inner(buttons: u32, pad_connected: bool) -> bool {
+    static PREV_PAGE_BUTTONS: AtomicU32 = AtomicU32::new(0);
+    let old_page_buttons = PREV_PAGE_BUTTONS.swap(buttons, Ordering::Relaxed);
     BRIDGE.pad_connected.store(pad_connected, Ordering::Relaxed);
     if !enabled() {
         BRIDGE.pad_buttons.store(buttons, Ordering::Relaxed);
@@ -1804,7 +1817,13 @@ fn feed_gamepad_buttons_inner(buttons: u32, pad_connected: bool) -> bool {
             sync_timer_to_raw(&mut pt, buttons);
             return true;
         }
+        let page_was_open = rt.state.is_open;
         pt.step(open, up, down, left, right, select, back, true, &mut rt.state);
+        if page_was_open && rt.state.is_open && !open {
+            let pressed = effective & !old_page_buttons;
+            let direction = i32::from(pressed & 0x800 != 0) - i32::from(pressed & 0x400 != 0);
+            rt.state.nav_page(direction, true);
+        }
         // Keep `prev_*` latched for any button still held from capture exit so it cannot fire
         // a phantom edge even if held past the safety timeout.
         if nav_suppress != 0 {
@@ -1897,7 +1916,7 @@ pub fn blocks_game_vk(vk: u32) -> bool {
     if !BRIDGE.menu_open.load(Ordering::Relaxed) {
         return false;
     }
-    matches!(vk, 0x25..=0x28)
+    matches!(vk, 0x21 | 0x22 | 0x25..=0x28 | 0x51 | 0x45)
 }
 
 /// Returns whether a Win32 virtual key belongs to Menyoo and should be blocked from the game.

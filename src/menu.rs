@@ -30,6 +30,18 @@ use super::trainer::{
 
 /// Original MenyooSP viewport scroll constants (`Menu.h` lines 45-47).
 pub const MENU_SCROLLOP: usize = 8;
+
+/// Fixed page bounds shared by renderers and mouse hit testing.
+pub fn page_start(current: usize, total: usize) -> usize {
+    if total == 0 { 0 } else { current.min(total - 1) / MENU_MAXOP * MENU_MAXOP }
+}
+pub fn page_count_label(current: usize, total: usize) -> String {
+    let pages = total.div_ceil(MENU_MAXOP).max(1);
+    let page = if total == 0 { 1 } else { current.min(total - 1) / MENU_MAXOP + 1 };
+    format!("Page {page}/{pages}")
+}
+
+
 pub const MENU_BETOP: usize = 6;
 pub const MENU_MAXOP: usize = 14;
 
@@ -4944,14 +4956,7 @@ impl MenyooState {
         let list_y = ((0.159 + self.cfg.menu_pos_y) * 1080.0).round() as i32;
         let row_h = 38i32;
 
-        let cur_1 = self.current_op + 1;
-        let start_idx = if total <= MENU_MAXOP || cur_1 < MENU_SCROLLOP {
-            0
-        } else if cur_1 > total.saturating_sub(MENU_BETOP) {
-            total.saturating_sub(MENU_MAXOP)
-        } else {
-            cur_1 - MENU_SCROLLOP
-        };
+        let start_idx = page_start(self.current_op, total);
         let end_idx = (start_idx + MENU_MAXOP).min(total);
         let vis_count = (end_idx - start_idx) as i32;
 
@@ -5328,6 +5333,29 @@ impl MenyooState {
         sound::play(MenuSound::NavUpDown);
         self.dirty = true;
         self.sync_ghost_vehicle_preview();
+    }
+
+    /// Move to a numbered page, keeping the row position when possible.
+    pub fn nav_page(&mut self, direction: i32, via_controller: bool) {
+        if self.text_prompt.is_some() || self.pending_rebind.is_some() || direction == 0 { return; }
+        let items = self.build_items();
+        let pages = items.len().div_ceil(MENU_MAXOP);
+        if pages <= 1 { return; }
+        let mut target = self.current_op / MENU_MAXOP;
+        for _ in 0..pages {
+            target = if direction > 0 { (target + 1) % pages } else { (target + pages - 1) % pages };
+            let start = target * MENU_MAXOP;
+            let end = (start + MENU_MAXOP).min(items.len());
+            let preferred = (start + self.current_op % MENU_MAXOP).min(end - 1);
+            if let Some(row) = (preferred..end).chain(start..preferred).find(|&row| !items[row].is_break) {
+                self.current_op = row;
+                self.using_controller = via_controller;
+                self.dirty = true;
+                sound::play(MenuSound::NavUpDown);
+                self.sync_ghost_vehicle_preview();
+                return;
+            }
+        }
     }
 
     pub fn nav_down(&mut self, via_controller: bool) {
@@ -18243,6 +18271,38 @@ pub fn filter_tattoo_indices(
 mod tests {
     use super::*;
     use crate::names::PedCatalogCategory;
+
+    #[test]
+    fn numbered_pages_have_fixed_nonoverlapping_bounds() {
+        assert_eq!(page_start(0, 40), 0);
+        assert_eq!(page_start(13, 40), 0);
+        assert_eq!(page_start(14, 40), 14);
+        assert_eq!(page_start(39, 40), 28);
+        assert_eq!(page_count_label(0, 40), "Page 1/3");
+        assert_eq!(page_count_label(39, 40), "Page 3/3");
+        assert_eq!(page_count_label(0, 0), "Page 1/1");
+    }
+
+    #[test]
+    fn numbered_page_navigation_wraps_and_respects_text_input() {
+        let mut s = MenyooState::new();
+        s.current_sub = SubmenuId::PlayerOptions;
+        let total = s.build_items().len();
+        assert!(total > MENU_MAXOP);
+        s.current_op = 0;
+        s.nav_page(1, true);
+        assert_eq!(s.current_op / MENU_MAXOP, 1);
+        s.nav_page(-1, false);
+        assert_eq!(s.current_op / MENU_MAXOP, 0);
+        s.nav_page(-1, true);
+        assert_eq!(s.current_op / MENU_MAXOP, total.div_ceil(MENU_MAXOP) - 1);
+        let before = s.current_op;
+        s.pending_rebind = Some(0);
+        s.nav_page(1, false);
+        assert_eq!(s.current_op, before);
+    }
+
+
 
     #[test]
     fn wave6_body_morph_and_tattoo_filters() {

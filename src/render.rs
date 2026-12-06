@@ -23,7 +23,7 @@ use windows::core::PCWSTR;
 
 use super::config::{MenuFont, Rgba};
 use super::menu::{
-    Action, ItemRight, MENU_BETOP, MENU_MAXOP, MENU_SCROLLOP, MenuItem, MenyooState, SubmenuId,
+    Action, ItemRight, MENU_MAXOP, MenuItem, MenyooState, SubmenuId,
     TextPromptKind,
 };
 use super::postfx::{PostFxParams, apply_cpu_postfx};
@@ -2897,7 +2897,7 @@ impl MenyooRenderer {
         let cfg = &state.cfg;
         let items = state.build_items();
         let total = items.len();
-        let visible_rows = total.min(MENU_MAXOP);
+        let visible_rows = total.saturating_sub(crate::menu::page_start(state.current_op, total)).min(MENU_MAXOP);
 
         // Exact 1:1 MAFINS `Menu.cpp` normalized geometry mapped to 1920x1080:
         // width = 0.20 (384px), center_x = 0.16 (left_x = 0.06 = 115px),
@@ -3024,14 +3024,7 @@ impl MenyooRenderer {
             .fill_gradient_bg(menu_x, list_y, menu_w, list_h, cfg.bg, cfg.gradients);
 
         // Exact Menyoo scroll window (`Menu.cpp` lines 1181-1201):
-        let cur_1 = state.current_op + 1;
-        let start_idx = if total <= MENU_MAXOP || cur_1 < MENU_SCROLLOP {
-            0
-        } else if cur_1 > total.saturating_sub(MENU_BETOP) {
-            total.saturating_sub(MENU_MAXOP)
-        } else {
-            cur_1 - MENU_SCROLLOP
-        };
+        let start_idx = crate::menu::page_start(state.current_op, total);
         let end_idx = (start_idx + MENU_MAXOP).min(total);
 
         let mut selected_item: Option<&MenuItem> = None;
@@ -3290,7 +3283,7 @@ impl MenyooRenderer {
         }
 
         // Right-aligned option count (`1 / 10`) in `GTAfont::Arial` scale 0.26.
-        let count_str = format!("{} / {}", state.current_op + 1, total);
+        let count_str = crate::menu::page_count_label(state.current_op, total);
         let (cw, ch) = self.text.measure(&count_str, MenuFont::Arial, 16, false);
         self.text.draw(
             &mut self.canvas,
@@ -3367,7 +3360,7 @@ impl MenyooRenderer {
         let pal = derive_modern_palette(cfg);
         let items = state.build_items();
         let total = items.len();
-        let visible_rows = total.min(MENU_MAXOP);
+        let visible_rows = total.saturating_sub(crate::menu::page_start(state.current_op, total)).min(MENU_MAXOP);
 
         // Exact mouse hit-testing geometry (`menu.rs:3335`):
         let menu_w = 384i32;
@@ -3635,14 +3628,7 @@ impl MenyooRenderer {
         }
 
         // 4. Scroll window & option rows.
-        let cur_1 = state.current_op + 1;
-        let start_idx = if total <= MENU_MAXOP || cur_1 < MENU_SCROLLOP {
-            0
-        } else if cur_1 > total.saturating_sub(MENU_BETOP) {
-            total.saturating_sub(MENU_MAXOP)
-        } else {
-            cur_1 - MENU_SCROLLOP
-        };
+        let start_idx = crate::menu::page_start(state.current_op, total);
         let end_idx = (start_idx + MENU_MAXOP).min(total);
 
         let mut selected_item: Option<&MenuItem> = None;
@@ -4581,6 +4567,7 @@ impl MenyooRenderer {
             } else {
                 v.push(("Select", PromptBadge::Pill("ENTER")));
             }
+            if total > MENU_MAXOP { v.push(("Page", PromptBadge::Pill("Q / E"))); }
             v
         };
 
@@ -5662,7 +5649,7 @@ fn compute_modern_footer_layout(
     current_op: usize,
     total: usize,
 ) -> ModernFooterLayout {
-    let count_text = format!("{} / {}", current_op + 1, total);
+    let count_text = crate::menu::page_count_label(current_op, total);
     let (count_w, count_h) = text_rast.measure(&count_text, MenuFont::Arial, 14, true);
     let count_x = menu_x + menu_w - count_w - 16;
 
