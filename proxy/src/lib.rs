@@ -95,6 +95,20 @@ pub extern "system" fn MenyooDX12ProxyMarker() -> u32 {
     0x4D4E_5930
 }
 
+/// Versioned host-input capture query for hosts that poll SDL or another
+/// input backend outside the proxy's IAT hooks.
+/// Bit 0 requests controller/menu capture; bit 1 requests full keyboard
+/// capture during a modal prompt or its existing post-modal release latch.
+/// Hosts filter their own title readings; Menyoo retains its raw input.
+#[unsafe(no_mangle)]
+pub extern "system" fn MenyooDX12CaptureInputV1() -> u32 {
+    if !menyoo_dx12::enabled() {
+        return 0;
+    }
+    u32::from(menyoo_dx12::is_open() || menyoo_dx12::blocks_game_dpad())
+        | (u32::from(menyoo_dx12::blocks_game_pad_capture()) << 1)
+}
+
 extern "system" fn init_real_dxgi_exports() {
     INIT_EXPORTS_ONCE.call_once(|| {
         // Resolve the folder containing this proxy DLL (safe outside DllMain).
@@ -3304,4 +3318,29 @@ mod tests {
         ORIG_HIDP_GET_USAGES.store(0, Ordering::Release);
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn capture_input_v1_tracks_closed_open_and_modal_states() {
+        let _guard = TEST_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join("menyoo_capture_input_v1_test");
+        assert!(menyoo_dx12::enable_proxy_mode(Some(tmp)));
+        let bridge = &menyoo_dx12::menu::BRIDGE;
+        bridge.menu_open.store(false, Ordering::Release);
+        bridge.text_prompt_active.store(false, Ordering::Release);
+        bridge.awaiting_rebind.store(false, Ordering::Release);
+        // Call through the exact native function-pointer ABI used by hosts.
+        let capture: extern "system" fn() -> u32 = MenyooDX12CaptureInputV1;
+        assert_eq!(capture(), 0);
+        bridge.menu_open.store(true, Ordering::Release);
+        assert_eq!(capture(), 1);
+        bridge.text_prompt_active.store(true, Ordering::Release);
+        assert_eq!(capture(), 3);
+        bridge.text_prompt_active.store(false, Ordering::Release);
+        bridge.awaiting_rebind.store(true, Ordering::Release);
+        assert_eq!(capture(), 3);
+        bridge.awaiting_rebind.store(false, Ordering::Release);
+        bridge.menu_open.store(false, Ordering::Release);
+        assert_eq!(capture(), 0);
+    }
+
 }
