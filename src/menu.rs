@@ -430,6 +430,7 @@ fn catalog_worker_loop() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SubmenuId {
     MainMenu,
+    GlobalSearch,
     Players,
     PlayerOptions,
     InventoryItems,
@@ -575,6 +576,7 @@ pub enum ItemRight {
 /// Kind of in-menu keyboard text input modal (`TextPrompt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextPromptKind {
+    GlobalSearch,
     VehicleSearch,
     WeaponSearch,
     PropSearch,
@@ -620,6 +622,8 @@ pub struct TextPrompt {
 pub enum Action {
     None,
     OpenSub(SubmenuId),
+    ClearGlobalSearch,
+    JumpToSearchResult(usize),
     OpenTextPrompt(TextPromptKind),
     // Player & Input
     ReplenishPlayer,
@@ -1790,6 +1794,21 @@ pub struct SavedCoord {
     pub coords: [f32; 3],
 }
 
+#[derive(Clone, Debug)]
+struct GlobalSearchResult {
+    page: SubmenuId,
+    label: String,
+    action_key: String,
+    path: String,
+    score: u8,
+}
+const GLOBAL_SEARCH_LIMIT: usize = 100;
+
+fn search_text(text: &str) -> String {
+    // The cash editor should also be discoverable as "money".
+    text.to_lowercase().replace("money", "cash")
+}
+
 /// Complete Menyoo menu runtime state.
 pub struct MenyooState {
     pub stuff_dir: PathBuf,
@@ -1797,6 +1816,9 @@ pub struct MenyooState {
     pub is_open: bool,
     pub first_open_done: bool,
     pub current_sub: SubmenuId,
+    global_search_query: String,
+    global_search_results: Vec<GlobalSearchResult>,
+    global_search_total: usize,
     /// Last open submenu (`Menu::LOOCsub` in MenyooSP!).
     pub looc_sub: SubmenuId,
     pub current_op: usize,
@@ -2332,6 +2354,9 @@ impl MenyooState {
             is_open: false,
             first_open_done: false,
             current_sub: SubmenuId::MainMenu,
+            global_search_query: String::new(),
+            global_search_results: Vec::new(),
+            global_search_total: 0,
             looc_sub: SubmenuId::MainMenu,
             current_op: 0,
             stack: Vec::new(),
@@ -3861,6 +3886,11 @@ impl MenyooState {
 
     pub fn open_text_prompt(&mut self, kind: TextPromptKind) {
         let (title, hint, initial) = match kind {
+            TextPromptKind::GlobalSearch => (
+                "Search All Options",
+                "Type option names or keywords, e.g. money, infinite ammo, teleport",
+                self.global_search_query.clone(),
+            ),
             TextPromptKind::VehicleSearch => (
                 "Search Vehicle Spawner",
                 "Type partial vehicle name (leave blank to show all)",
@@ -4071,6 +4101,15 @@ impl MenyooState {
     fn commit_text_prompt(&mut self, prompt: TextPrompt) {
         let val = prompt.buffer.trim();
         match prompt.kind {
+            TextPromptKind::GlobalSearch => {
+                self.global_search_query = val.to_owned();
+                self.rebuild_global_search();
+                if self.current_sub != SubmenuId::GlobalSearch {
+                    self.enter_sub(SubmenuId::GlobalSearch);
+                }
+                self.current_op = 0;
+                self.clamp_selection(true);
+            }
             TextPromptKind::VehicleSearch => {
                 self.vehicle_search = val.to_owned();
                 self.rebuild_veh_filter();
@@ -5445,6 +5484,58 @@ impl MenyooState {
         self.dirty = true;
     }
 
+    /// Search only on submission: rendering cached results does not walk catalogs.
+    fn rebuild_global_search(&mut self) {
+        self.global_search_results.clear();
+        self.global_search_total = 0;
+        let query = search_text(self.global_search_query.trim());
+        if query.is_empty() { return; }
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let saved = (self.current_sub, self.current_op);
+        let mut pending = std::collections::VecDeque::from([(SubmenuId::MainMenu, String::new())]);
+        let mut visited = Vec::new();
+        while let Some((page, path)) = pending.pop_front() {
+            if page == SubmenuId::GlobalSearch || visited.contains(&page) { continue; }
+            visited.push(page);
+            self.current_sub = page;
+            for item in self.build_page_items() {
+                if let Action::OpenSub(next) = item.action {
+                    let next_path = if path.is_empty() { item.label.clone() } else { format!("{path} > {}", item.label) };
+                    pending.push_back((next, next_path));
+                }
+                if item.is_break || matches!(item.action, Action::None | Action::OpenTextPrompt(TextPromptKind::GlobalSearch)) { continue; }
+                let label = search_text(&item.label);
+                let haystack = search_text(&format!("{} {} {}", item.label, item.description, path));
+                if !terms.iter().all(|term| haystack.contains(term)) { continue; }
+                let score = if label.starts_with(&query) { 0 } else if label.contains(&query) { 1 }
+                    else if terms.iter().all(|term| label.contains(term)) { 2 } else { 3 };
+                self.global_search_results.push(GlobalSearchResult { page, label: item.label,
+                    action_key: format!("{:?}", item.action), path: path.clone(), score });
+            }
+        }
+        (self.current_sub, self.current_op) = saved;
+        self.global_search_results.sort_by(|a, b| a.score.cmp(&b.score)
+            .then_with(|| a.path.cmp(&b.path)).then_with(|| a.label.cmp(&b.label)));
+        self.global_search_total = self.global_search_results.len();
+        self.global_search_results.truncate(GLOBAL_SEARCH_LIMIT);
+    }
+
+    /// Navigate and highlight; never dispatch the matched option's action.
+    fn jump_to_search_result(&mut self, index: usize) {
+        let Some(result) = self.global_search_results.get(index).cloned() else { return; };
+        let saved = self.current_sub;
+        self.current_sub = result.page;
+        let page = self.build_page_items();
+        self.current_sub = saved;
+        let Some(row) = page.iter().position(|item| item.label == result.label && format!("{:?}", item.action) == result.action_key) else {
+            self.push_toast("Search", "Option changed", "Run the search again to refresh results", Duration::from_secs(3), false);
+            return;
+        };
+        self.enter_sub(result.page);
+        self.current_op = row;
+        self.clamp_selection(true);
+    }
+
     fn enter_sub(&mut self, next: SubmenuId) {
         if self.stack.len() < 100 {
             self.stack.push((self.current_sub, self.current_op));
@@ -5549,6 +5640,7 @@ impl MenyooState {
     pub fn current_title(&self) -> String {
         match self.current_sub {
             SubmenuId::MainMenu => "MENYOO".into(),
+            SubmenuId::GlobalSearch => "Search All Options".into(),
             SubmenuId::Players => "Players".into(),
             SubmenuId::PlayerOptions => "Player Options".into(),
             SubmenuId::InventoryItems => "Inventory & Consumables".into(),
@@ -5632,7 +5724,9 @@ impl MenyooState {
     }
 
     /// Builds the full item list for the active submenu (1:1 MAFINS MenyooSP structure!).
-    pub fn build_items(&self) -> Vec<MenuItem> {
+    pub fn build_items(&self) -> Vec<MenuItem> { self.build_page_items() }
+
+    pub fn build_page_items(&self) -> Vec<MenuItem> {
         let mut items = Vec::with_capacity(24);
         let proxy = crate::is_proxy_mode();
         let has_trainer = !proxy || hook::is_installed();
@@ -5642,6 +5736,7 @@ impl MenyooState {
             SubmenuId::MainMenu => {
                 if has_trainer {
                     items.push(MenuItem::submenu("Players", SubmenuId::Players, "Active session & hardware status", true));
+                    items.push(MenuItem::option("Search All Options...", Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Find menu options across every category; choosing a result opens its original page", true));
                     items.push(MenuItem::submenu("Player Options", SubmenuId::PlayerOptions, "God Mode, Invisibility, Seatbelt, Ignored, Wanted, No-Clip & Super Run", true));
                     items.push(MenuItem::submenu("Vehicle Options", SubmenuId::VehicleOptions, "All-Vehicles Spawner, Rainbow/RGB Customs, Seatbelt, Horn Boost & Fly", true));
                     items.push(MenuItem::submenu("Teleport & Waypoints", SubmenuId::TeleportOptions, "Waypoint Teleport [F6], Auto-TP, Waypoint Manager [Shift+F6], Landmarks & XYZ", true));
@@ -5687,9 +5782,30 @@ impl MenyooState {
                     items.push(MenuItem::submenu(&p_lbl, SubmenuId::Plugins, "Load, reload & run native Rust DLL plugins from menyooStuff/plugins/*.dll", true));
                     items.push(MenuItem::submenu("Settings & Themes", SubmenuId::Settings, "16 Themes, custom colours, fonts, position, sounds & INI config", true));
                     items.push(MenuItem::submenu("Session & Game Info", SubmenuId::Players, "Universal Mode — drop menyooStuff/rvas.json next to your runner .exe to unlock Teleport, Waypoints & Trainer tabs", true));
+                    items.push(MenuItem::option("Search All Options...", Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Search available overlay options and settings", true));
                 }
             }
 
+            SubmenuId::GlobalSearch => {
+                let query = if self.global_search_query.is_empty() { "Enter keywords...".to_owned() } else { self.global_search_query.clone() };
+                items.push(MenuItem::option(&format!("Search: {query}"), Action::OpenTextPrompt(TextPromptKind::GlobalSearch), "Change the search keywords", true));
+                if !self.global_search_query.is_empty() {
+                    items.push(MenuItem::option("Clear Search", Action::ClearGlobalSearch, "Clear the current query and results", true));
+                }
+                if self.global_search_query.is_empty() {
+                    items.push(MenuItem::tag("Search menu options", "".into(), "Try money, infinite ammo, teleport or god mode", true));
+                } else if self.global_search_results.is_empty() {
+                    items.push(MenuItem::tag("No matching options", "0".into(), "Try fewer words or another keyword", true));
+                } else {
+                    items.push(MenuItem::tag("Matching options", format!("{} / {}", self.global_search_results.len(), self.global_search_total), "Select a result to open its original page; this never activates a cheat", true));
+                    for (index, result) in self.global_search_results.iter().enumerate() {
+                        let location = result.path.split(" > ").next().unwrap_or(&result.path);
+                        let mut item = MenuItem::tag(&result.label, truncate_menu_label(location, 14), &format!("{} > {}. Open the original option; no action is executed.", result.path, result.label), true);
+                        item.action = Action::JumpToSearchResult(index);
+                        items.push(item);
+                    }
+                }
+            }
             SubmenuId::Players => {
                 let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                 let pad = BRIDGE.pad_connected.load(Ordering::Relaxed);
@@ -10837,7 +10953,7 @@ impl MenyooState {
         }
         if open_manager {
             self.stack.clear();
-            self.stack.push((SubmenuId::MainMenu, 3));
+            self.stack.push((SubmenuId::MainMenu, 4));
             self.stack.push((SubmenuId::TeleportOptions, 2));
             self.current_sub = SubmenuId::WaypointManager;
             self.current_op = 1;
@@ -10892,6 +11008,13 @@ impl MenyooState {
         match action {
             Action::None => {}
             Action::OpenSub(sub) => self.enter_sub(sub),
+            Action::ClearGlobalSearch => {
+                self.global_search_query.clear();
+                self.global_search_results.clear();
+                self.global_search_total = 0;
+                self.current_op = 0;
+            }
+            Action::JumpToSearchResult(index) => self.jump_to_search_result(index),
             Action::OpenTextPrompt(kind) => self.open_text_prompt(kind),
 
             // --- Player & LIVE Controls ---
@@ -18271,6 +18394,64 @@ pub fn filter_tattoo_indices(
 mod tests {
     use super::*;
     use crate::names::PedCatalogCategory;
+
+    #[test]
+    fn global_search_matches_words_case_insensitively_and_money_alias() {
+        let mut s = MenyooState::new();
+        s.global_search_query = "WEAPON infinite".into();
+        s.rebuild_global_search();
+        assert!(s.global_search_results.iter().any(|r| r.label.contains("Infinite Ammo")));
+        s.global_search_query = "money".into();
+        s.rebuild_global_search();
+        assert!(!s.global_search_results.is_empty());
+        assert!(s.global_search_results.iter().any(|r| search_text(&r.label).contains("cash")));
+    }
+
+    #[test]
+    fn global_search_jump_opens_source_page_without_activating_cheat() {
+        let mut s = MenyooState::new();
+        s.global_search_query = "infinite ammo".into();
+        s.rebuild_global_search();
+        let index = s.global_search_results.iter().position(|r| r.label == "Infinite Ammo").unwrap();
+        s.current_sub = SubmenuId::GlobalSearch;
+        s.current_op = 3;
+        let before = s.wep_inf_ammo;
+        s.jump_to_search_result(index);
+        assert_eq!(s.wep_inf_ammo, before);
+        assert_eq!(s.current_sub, SubmenuId::WeaponOptions);
+        assert_eq!(s.build_items()[s.current_op].label, "Infinite Ammo");
+        s.nav_back(false);
+        assert_eq!((s.current_sub, s.current_op), (SubmenuId::GlobalSearch, 3));
+    }
+
+    #[test]
+    fn global_search_empty_missing_and_clear_results() {
+        let mut s = MenyooState::new();
+        s.rebuild_global_search();
+        assert!(s.global_search_results.is_empty());
+        s.global_search_query = "no-such-option-xyz-84296".into();
+        s.rebuild_global_search();
+        assert!(s.global_search_results.is_empty());
+        s.current_sub = SubmenuId::GlobalSearch;
+        assert!(s.build_items().iter().any(|r| r.label == "No matching options"));
+        s.execute(Action::ClearGlobalSearch, 0);
+        assert!(s.global_search_query.is_empty());
+        assert_eq!(s.global_search_total, 0);
+    }
+
+    #[test]
+    fn global_search_preserves_navigation_and_caps_cached_results() {
+        let mut s = MenyooState::new();
+        s.current_sub = SubmenuId::PlayerOptions;
+        s.current_op = 2;
+        s.global_search_query = "a".into();
+        s.rebuild_global_search();
+        assert_eq!((s.current_sub, s.current_op), (SubmenuId::PlayerOptions, 2));
+        assert!(s.global_search_total > GLOBAL_SEARCH_LIMIT);
+        assert_eq!(s.global_search_results.len(), GLOBAL_SEARCH_LIMIT);
+    }
+
+
 
     #[test]
     fn numbered_pages_have_fixed_nonoverlapping_bounds() {

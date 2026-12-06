@@ -2191,10 +2191,12 @@ fn detect_menu_icon(item: &MenuItem, current_sub: SubmenuId) -> Option<MenuIcon>
             | SubmenuId::SettingsMenuPos
             | SubmenuId::SettingsSound
             | SubmenuId::SettingsFreeCamBinds => MenuIcon::Settings,
+            SubmenuId::GlobalSearch => MenuIcon::Search,
             SubmenuId::MainMenu => MenuIcon::Misc,
         }),
         Action::OpenTextPrompt(
-            TextPromptKind::VehicleSearch
+            TextPromptKind::GlobalSearch
+            | TextPromptKind::VehicleSearch
             | TextPromptKind::WeaponSearch
             | TextPromptKind::PropSearch
             | TextPromptKind::PedSearch
@@ -5277,7 +5279,8 @@ impl MenyooRenderer {
 
             let is_search = matches!(
                 prompt.kind,
-                TextPromptKind::VehicleSearch
+                TextPromptKind::GlobalSearch
+            | TextPromptKind::VehicleSearch
                     | TextPromptKind::WeaponSearch
                     | TextPromptKind::PropSearch
                     | TextPromptKind::PedSearch
