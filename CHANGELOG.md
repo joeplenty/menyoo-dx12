@@ -2,6 +2,15 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.1 — Multiplayer v4 Stress-Test Stability Hotfix (Vehicle Spawn Crash Fix & HUD/Leave Polish)
+- **[CRITICAL FIX] Remote Friend Vehicle Spawn Crash (`src/hook.rs`):** Fixed a `0xC0000005` crash triggered whenever a connected friend spawned a live vehicle (`fn_ped_set_mission_owner` queried a Ped-only ECS component that is NULL on vehicles!). Remote proxy vehicles now safely set `pop_type = 6` in-place via `[veh + entity_pop_type_flags_off]` without calling any Ped-only helper; verified live in 4K with **3 simultaneous custom-painted multi-seat vehicles + 6 peers + in-seat passenger riding under 20% packet loss & 95 ms jitter + 12-peer churn & 200 live fuzz packets (`0` crashes, `0` errors across `2,767` ticks)**.
+- **Vehicle Lights Alignment Guard (`src/hook.rs`):** Upgraded remote vehicle headlights/high-beams buffer to `#[repr(C, align(16))]` (`48 B`) matching the proven native vehicle lights ABI.
+- **Clean `Leave / Stop Lobby` Chaos Teardown (`src/hook.rs`):** Leaving a Co-Op session while **`Chaos Together`** is running now automatically stops and reverts any active Timed Randomizer effect cleanly.
+- **Cutscene Skip-Vote Toast Deduplication & Car Tag Disconnect Handoff (`src/coop.rs`):** Eliminated stacked duplicate skip-vote toasts when vote counts haven't changed, and cleanly reassigns or ends **`Car Sumo / Infected Tag ([IT])`** if the tagged peer disconnects or times out.
+- **Left-Edge Compass Toast/Chat Clearance (`src/render.rs`):** Clamped left-edge off-screen compass pointers strictly above bottom-left live chat and toast notification cards so edge pills never peek behind notifications.
+
+---
+
 ## v3.3.0 — Multiplayer v4: 6-Char Room Codes & Relay, Story Mode Co-Op, Smooth Velocity-Blended Sync, Real PvP, Off-Screen Friend Compass, Live Chat `[T]` & Fun Party Modes
 
 ### Schema v44 (`1,256` Built-In Definitions, `3,307 × 6` Language Packs, Zero Static `d3d12.dll` Import, `239/239` Workspace Tests PASS)
