@@ -1,15 +1,40 @@
 # Install Guide
 
-## 1. Easy Way (All-In-One Release ZIP — No Rust Needed)
-1. Download **`Menyoo-DX12-v3.3.4-Windows-x64.zip`** from **[Releases](https://github.com/joeplenty/menyoo-dx12/releases)** and unzip it.
+## 1. Quick Install (Recommended)
+
+1. Download **`Menyoo-DX12-v3.3.5-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`**.
-3. Pick the folder containing your DirectX 12 game `.exe` (or runner `.exe`).
-   - Copies the prebuilt `dxgi.dll`, sets up `menyooStuff/` (`rvas.json`, `menyooConfig.ini`, 32 preview PNGs), and drops `Uninstall-Menyoo.cmd` there.
-4. Launch your game normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller — customizable or toggleable OFF in Settings).
+3. Pick the folder containing your DirectX 12 game or runner `.exe` (if your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically).
+4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
-*(Building from a git source clone instead? Install [Rust](https://rustup.rs/) first and `Install-Menyoo.cmd` will build automatically.)*
+To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll` and `menyooStuff\` and restores any chained DLLs or launcher backups without touching game files or saves.
 
-### PowerShell One-Liner (Optional)
+## 2. Multi-Launcher Compatibility
+
+Menyoo DX12 supports two install methods so it works across any DirectX 12 game or third-party launcher:
+
+- **Drop-In `dxgi.dll` (via `Install-Menyoo.cmd`):**
+  - Detects `\bin\` subfolders and companion DX12 runner folders automatically.
+  - Preserves any existing `dxgi.dll` (camera, ultrawide, ReShade, upscalers) as **`dxgi_chain.dll`** and chains it on startup.
+  - Guards launcher `.ps1` scripts in the target and parent folders that try to delete `dxgi.dll` on boot (saving `.menyoo.bak` backups restored on uninstall), and warns if a `.bat`/`.cmd` script deletes `dxgi.dll`.
+- **`mods\` Folder Mode (No `dxgi.dll` Needed):**
+  - Copy and rename `dxgi.dll` to **`MenyooDX12.dll`** inside your runner's `mods\` folder.
+  - Place `menyooStuff\` either inside `mods\` or in the parent runner folder.
+  - When loaded under a name other than `dxgi.dll`, Menyoo hooks DXGI automatically without touching `dxgi.dll`.
+
+### Changing the Open Hotkey
+
+If your launcher or another overlay already uses `F7` or `F8`, rebind it in-game under **Settings -> Open / Close Hotkey**, or edit `menyooStuff\menyooConfig.ini` before launching:
+
+```ini
+[settings]
+open_key = F4
+```
+
+Valid names include `F4`, `F5`, `F6`, `F7`, `F8`, `F9`, `F10`, `Insert`, or Windows VK codes.
+
+## 3. Command-Line Install (Optional)
+
 ```powershell
 # Install into a game or runner folder
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "C:\Path\To\YourGame"
@@ -21,25 +46,33 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -GameD
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
 ```
 
-## 2. Folder Layout (`menyooStuff/`)
+## 4. Folder Layout
+
 ```text
-<game-folder>/
-├── dxgi.dll               # Universal DX12 proxy (delete or run Uninstall-Menyoo.cmd to remove)
-└── menyooStuff/
-    ├── menyooConfig.ini   # Theme, HUD, sound & hotkeys
-    ├── rvas.json          # (Optional) Your local offset schema (see rvas.example.json)
-    ├── Previews/          # 320x180 PNG cards (auto-installed)
-    ├── Cards/             # (Optional) 320x512 Portrait Info Cards pack (vehicles/ & weapons/)
-    ├── Fonts/             # (Optional) Drop .ttf/.otf fonts (Pricedown, Chalet, etc.)
-    ├── Sounds/            # (Optional) Custom .wav overrides
-    └── Captures/ Outfits/ Vehicles/ Spooner/
+<game-or-runner-exe-folder>/
+├── dxgi.dll               # Drop-in proxy (or mods\MenyooDX12.dll in mods-folder mode)
+├── dxgi_chain.dll         # Auto-created if another dxgi.dll mod was already present
+└── menyooStuff/           # Also found in parent folder when loaded from mods\
+    ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
+    ├── names.json         # Catalog names
+    ├── rvas.json          # Optional local override (not needed for normal play)
+    ├── languages/         # 6 language packs (en-US, es-ES, fr-FR, pt-BR, tr-TR, zh-CN)
+    ├── scripts/           # .ms macro scripts
+    ├── plugins/           # Native 64-bit .dll plugins
+    ├── Previews/          # Bundled preview PNGs
+    ├── Cards/             # Optional 320x512 portrait cards pack
+    ├── Fonts/             # Optional .ttf/.otf fonts
+    ├── Sounds/            # Optional .wav overrides
+    └── Captures/ Outfits/ Vehicles/ Spooner/ Maps/
 ```
 
-## 3. Embed Directly in a Rust DX12 Host (Advanced)
+## 5. Rust Host Embedding (Advanced)
+
 ```toml
 [dependencies]
 menyoo-dx12 = { git = "https://github.com/joeplenty/menyoo-dx12.git" }
 ```
+
 ```rust
 menyoo_dx12::note_present_frame();
 menyoo_dx12::record_present_postfx(&device, &cmd_list, &backbuffer, format);
@@ -47,6 +80,7 @@ if menyoo_dx12::has_overlay_to_draw() {
     menyoo_dx12::record_present_overlay(&device, &cmd_list, &backbuffer, format, (w, h));
 }
 ```
-Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). In `dxgi.dll` proxy mode, both are automatic (`MENYOO_DX12=0` disables temporarily).
 
-Problems? See **[KNOWN_ISSUES.md](KNOWN_ISSUES.md)**.
+Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). Both are enabled automatically in proxy and `mods\` mode; set `MENYOO_DX12=0` to disable temporarily.
+
+Having trouble? Check `menyooStuff\menyoo_proxy.log` and see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).

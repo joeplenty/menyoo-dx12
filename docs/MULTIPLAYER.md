@@ -1,0 +1,50 @@
+# Multiplayer Guide (Co-Op, Room Codes & Relay)
+
+Open **`Main Menu -> Online (P2P Co-Op)`** in-game. When you are offline, networking stays completely off (no open sockets and zero CPU/GPU overhead).
+
+The networking protocol (`crates/menyoo-mp-proto`) and relay server (`crates/menyoo-relay`, also bundled as `relay\menyoo-relay.exe`) are MIT open-source.
+
+## Ways to Connect
+
+### 1. Room Codes via Relay (Easiest — No Port Forwarding)
+- **Hosted Relay (PC or VPS):** Run `relay\menyoo-relay.exe --bind 0.0.0.0:27019`. In Menyoo, set **`Relay Server (...)`** to `<server-ip>:27019`, click **`Create Room (6-Char Code)`**, and share the code (for example `K7M-9P2`). Friends enter it under **`Join by Room Code...`**.
+- **Built-In Local Relay:** Click **`Start Local Relay + Create Room`** to host a relay directly inside Menyoo (works on LAN, ZeroTier/Hamachi/Tailscale, or over the internet if UDP `27019` is forwarded).
+
+### 2. LAN (Same Wi-Fi / Ethernet)
+- Host clicks **`Host Lobby (LAN + IPv6)`**.
+- Friends join from **`Nearby LAN Hosts`** (auto-discovered on UDP `27016`) or by entering the host's local IP.
+
+### 3. ZeroTier, Hamachi, or Tailscale
+- Connect everyone to the same virtual LAN.
+- Host starts a lobby (`Host Lobby` or `Start Local Relay + Create Room`) and friends connect using the host's virtual IP (`<ip>:7788` for direct join, or `<ip>:27019` as the relay address).
+
+### 4. Direct Internet / Port Forwarding
+- Forward **UDP `7788`** (gameplay), **UDP `27016`** (optional discovery), and **UDP `27019`** (relay; or TCP/UDP if using a tunnel), or connect directly over IPv6 `[addr]:7788`.
+- **Windows Firewall:** Run **`Install-Menyoo.cmd`** and press **`[4]`** to allow UDP `7788`, `27016`, and `27019` (removed automatically on uninstall).
+
+## Relay Server CLI
+
+```powershell
+# Listen on IPv4 (default port 27019)
+.\relay\menyoo-relay.exe --bind 0.0.0.0:27019
+
+# Dual-stack IPv6 + IPv4
+.\relay\menyoo-relay.exe --bind [::]:27019
+```
+
+## Co-Op, PvP & Party Modes
+
+- **Story Mode Co-Op (`Online -> Story Mode Co-Op`):** Syncs host mission objectives, wanted level, and shared mission-enemy damage, pauses forced warps/PvP during cutscenes so story scripts stay stable, and adds **`Vote Skip Cutscene`**.
+- **PvP & Quick Actions:** Toggle **`Friendly Fire`** for live weapon damage and ragdolls between players; use **`Auto-Teleport to Host on Join`**, **`Summon All Friends Here`**, **`Teleport to Friend`**, and **`Board Friend's Car`**.
+- **Party Modes (`Online -> Party Modes`):** **`Chaos Together (Synced)`**, **`Waypoint Street Race`**, **`Car Sumo / Infected Tag`**, and **`Sync Spooner Stunt Map to Friends`**.
+- **Chat & Compass:** Press **`T`** anytime while connected for live text chat. Screen-edge arrows point toward friends, mission objectives, and race finishes.
+- **Solo Test:** Toggle **`Loopback Test Peer ([::1] IPv6)`** to test locally on one PC.
+
+## What Syncs Today vs. Not Synced Yet
+
+| Synced Live | Not Synced Yet |
+| :--- | :--- |
+| Player position, stance (stand/crouch/prone), aiming, ragdoll, skins & outfits | Ambient street traffic and random pedestrians (local unless Proximity Sync is enabled) |
+| Live vehicles (steering, lights, sirens, doors, paint, mods, multi-seat passengers) | Breakable props, interior doors & local weather particles |
+| PvP weapon fire & damage (`Friendly Fire`), wanted level, mission objectives & shared mission-enemy damage | Automatic cutscene triggers on clients |
+| `T` chat, friend compass, street races, Chaos Together, Infected Tag & shared Spooner maps | Built-in voice chat (use Discord alongside `T` chat) |

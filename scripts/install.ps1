@@ -233,7 +233,7 @@ function Ensure-Built {
         Write-Host ""
         Write-Host "   Starting with v3.1.9+, the public GitHub repo contains ONLY the open-source" -ForegroundColor Gray
         Write-Host "   Plugin SDK, scripts, languages & installer — 'dxgi.dll' is prebuilt inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.4-Windows-x64.zip  (no Rust/Cargo required!)" -ForegroundColor Cyan
+        Write-Host "     -> Menyoo-DX12-v3.3.5-Windows-x64.zip  (no Rust/Cargo required!)" -ForegroundColor Cyan
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
         if (-not $NonInteractive) {
@@ -242,7 +242,7 @@ function Ensure-Built {
                 try { Start-Process $releasesUrl } catch {}
             }
         }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Download 'Menyoo-DX12-v3.3.4-Windows-x64.zip' from $releasesUrl and extract it before running Install-Menyoo.cmd."
+        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Download 'Menyoo-DX12-v3.3.5-Windows-x64.zip' from $releasesUrl and extract it before running Install-Menyoo.cmd."
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -266,7 +266,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Did Windows Defender quarantine dxgi.dll, or did you download the GitHub Source Code zip instead of the prebuilt Release .zip (Menyoo-DX12-v3.2.4-Windows-x64.zip)? Download the prebuilt Release zip from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Did Windows Defender quarantine dxgi.dll, or did you download the GitHub Source Code zip instead of the prebuilt Release .zip (Menyoo-DX12-v3.3.5-Windows-x64.zip)? Download the prebuilt Release zip from https://github.com/joeplenty/menyoo-dx12/releases/latest."
     }
     Write-Host "[Build] Building dxgi.dll + menyoo-preview.exe (cargo build --release)..." -ForegroundColor Green
     Push-Location $RepoRoot
@@ -618,6 +618,40 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
                             }
                         }
                     } catch {}
+                }
+            }
+        }
+    }
+
+    # 4. If nothing was found directly inside the picked directory or via launcher stems,
+    #    generically scan standard AppData companion runner roots using PE d3d12.dll / dxgi.dll import inspection.
+    if ($found.Count -eq 0) {
+        if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
+            foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch '^(\.|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|MenyooDX12|ElevatedDiagnostics|ConnectedDevicesPlatform|Comms|Publishers|SquirrelTemp|OneDrive)' } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 80)) {
+                & $scanRootForEngine $appDir.FullName
+            }
+        }
+        if ($env:APPDATA -and (Test-Path -LiteralPath $env:APPDATA -PathType Container)) {
+            foreach ($appDir in @(Get-ChildItem -LiteralPath $env:APPDATA -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch '^(\.|Microsoft|Google|Mozilla|NVIDIA|AMD|Intel|npm|Yarn|Code|Discord|Spotify)' } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 60)) {
+                foreach ($cfgName in @("config.json", "settings.json")) {
+                    $cfgFile = Join-Path $appDir.FullName $cfgName
+                    if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
+                        try {
+                            $cj = Get-Content -LiteralPath $cfgFile -Raw -ErrorAction Stop | ConvertFrom-Json
+                            foreach ($prop in @("installDir", "install_dir", "workspace", "engineDir", "engine_dir")) {
+                                $pv = $cj.$prop
+                                if ($pv -is [string] -and $pv.Trim() -and (Test-Path -LiteralPath $pv.Trim() -PathType Container)) {
+                                    & $scanRootForEngine $pv.Trim()
+                                }
+                            }
+                        } catch {}
+                    }
                 }
             }
         }
@@ -977,12 +1011,12 @@ function Get-LauncherMenuPs1Candidates([string]$TargetDir) {
         }
     }
     foreach ($d in $dirs) {
-        foreach ($scriptName in @("menu.ps1", "launch.ps1", "start.ps1")) {
-            $cand = Join-Path $d $scriptName
-            if (Test-Path -LiteralPath $cand -PathType Leaf) {
-                try { $norm = (Resolve-Path -LiteralPath $cand).Path } catch { $norm = $cand }
-                if ($seen.Add($norm)) { $out.Add($norm) }
-            }
+        foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter "*.ps1" -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            if ($f.Length -le 0 -or $f.Length -gt 1MB) { continue }
+            if ($f.Name -match '^(?i)(Install-Menyoo|Uninstall-Menyoo|install|package-release)\.ps1$') { continue }
+            if ($f.Name -like '*Cache*.ps1') { continue }
+            try { $norm = (Resolve-Path -LiteralPath $f.FullName).Path } catch { $norm = $f.FullName }
+            if ($seen.Add($norm)) { $out.Add($norm) }
         }
     }
     return @($out)
@@ -1019,8 +1053,12 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
             foreach ($assign in @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))) {
                 $rhsText = $assign.Right.Extent.Text
                 if ($rhsText -match '(?i)dxgi\.dll(?![.\w])') {
-                    if ($assign.Left -is [System.Management.Automation.Language.VariableExpressionAst]) {
-                        [void]$dxgiVars.Add($assign.Left.VariablePath.UserPath)
+                    $lhs = $assign.Left
+                    while ($lhs -is [System.Management.Automation.Language.ConvertExpressionAst]) {
+                        $lhs = $lhs.Child
+                    }
+                    if ($lhs -is [System.Management.Automation.Language.VariableExpressionAst]) {
+                        [void]$dxgiVars.Add($lhs.VariablePath.UserPath)
                     }
                 }
             }
@@ -1029,7 +1067,7 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
                 param([string]$text)
                 if ($text -match '(?i)dxgi\.dll(?![.\w])') { return $true }
                 foreach ($vn in $dxgiVars) {
-                    if ($text -match ('(?i)\$' + [regex]::Escape($vn) + '\b')) { return $true }
+                    if ($text -match ('(?i)\$(?:\{' + [regex]::Escape($vn) + '\}|' + [regex]::Escape($vn) + '\b)')) { return $true }
                 }
                 return $false
             }
@@ -1131,8 +1169,67 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
 
     if ($recorded.Count -gt 0) {
         try {
-            Set-Content -LiteralPath $markerPath -Value $recorded -Encoding UTF8
+            [System.IO.File]::WriteAllLines($markerPath, $recorded.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
         } catch {}
+    }
+}
+
+function Warn-LauncherBatchDxgiDelete([string]$TargetDir) {
+    if (-not $TargetDir -or (-not (Test-Path -LiteralPath $TargetDir -PathType Container))) { return }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $dirs.Add($TargetDir)
+    $parent = Split-Path -Parent $TargetDir
+    if ($parent -and $parent.Length -gt 3 -and (Test-Path -LiteralPath $parent -PathType Container)) {
+        try { $parentNorm = (Resolve-Path -LiteralPath $parent).Path } catch { $parentNorm = $parent }
+        if (-not $parentNorm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $dirs.Add($parentNorm)
+        }
+    }
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($d in $dirs) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $d -File -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Extension -ieq ".cmd" -or $_.Extension -ieq ".bat") -and
+            ($_.Name -notmatch '^(?i)(Install|Uninstall)-Menyoo\.(cmd|bat)$')
+        } | Sort-Object Name)) {
+            if ($f.Length -le 0 -or $f.Length -gt 1MB) { continue }
+            try { $norm = (Resolve-Path -LiteralPath $f.FullName).Path } catch { $norm = $f.FullName }
+            if (-not $seen.Add($norm)) { continue }
+            try {
+                $raw = [System.IO.File]::ReadAllText($norm, [System.Text.Encoding]::UTF8)
+                if (-not $raw) { continue }
+                $batVars = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                $foundDelete = $false
+                foreach ($line in @($raw -split "`r?`n")) {
+                    $trim = $line.Trim()
+                    if (-not $trim) { continue }
+                    if ($trim -match '^(?i)(@?rem\b|::)') { continue }
+                    if ($trim -match '^(?i)@?set\s+"?([A-Za-z0-9_]+)=[^\r\n]*dxgi\.dll(?![.\w])') {
+                        [void]$batVars.Add($Matches[1])
+                    }
+                    if ($trim -match '(?i)(?:^|[\s&|(@])(?:del|erase)\b[^\r\n]*dxgi\.dll(?![.\w])') {
+                        $foundDelete = $true
+                        break
+                    }
+                    if ($batVars.Count -gt 0 -and ($trim -match '(?i)(?:^|[\s&|(@])(?:del|erase)\b')) {
+                        foreach ($bv in $batVars) {
+                            $esc = [regex]::Escape($bv)
+                            if ($trim -match "(?i)[%!]$esc[%!]") {
+                                $foundDelete = $true
+                                break
+                            }
+                        }
+                        if ($foundDelete) { break }
+                    }
+                }
+                if ($foundDelete) {
+                    Write-Host ""
+                    Write-Host "  [Launcher] WARNING: Batch script '$norm' appears to delete dxgi.dll on launch!" -ForegroundColor Yellow
+                    Write-Host "             If Menyoo does not open in-game, remove/comment out that dxgi.dll delete line," -ForegroundColor Yellow
+                    Write-Host "             or copy dxgi.dll as MenyooDX12.dll into your runner's mods\ folder instead." -ForegroundColor Yellow
+                }
+            } catch {}
+        }
     }
 }
 
@@ -1149,6 +1246,12 @@ function Restore-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
     }
     foreach ($cand in @(Get-LauncherMenuPs1Candidates $TargetDir)) {
         if ($seen.Add($cand)) { $toCheck.Add($cand) }
+    }
+    if ($TargetDir -and (Test-Path -LiteralPath $TargetDir -PathType Container)) {
+        foreach ($bakFile in @(Get-ChildItem -LiteralPath $TargetDir -Filter "*.ps1.menyoo.bak" -File -ErrorAction SilentlyContinue)) {
+            $origPath = $bakFile.FullName.Substring(0, $bakFile.FullName.Length - ".menyoo.bak".Length)
+            if ($origPath -and $seen.Add($origPath)) { $toCheck.Add($origPath) }
+        }
     }
 
     foreach ($menuPath in $toCheck) {
@@ -1355,6 +1458,7 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     Register-InstalledMenyooDir $Dir
     Resolve-ConflictingUltrawideDxgi $Dir $stuff $AllowRedirect
     Protect-LauncherMenuPs1Dxgi $Dir $stuff
+    Warn-LauncherBatchDxgiDelete $Dir
     try {
         if (Test-Path -LiteralPath $chainDll -PathType Leaf) {
             Unblock-File -LiteralPath $chainDll -ErrorAction SilentlyContinue
@@ -1393,14 +1497,20 @@ if exist "%~dp0ultrawide\dxgi.dll.disabled" if not exist "%~dp0ultrawide\dxgi.dl
     ren "%~dp0ultrawide\dxgi.dll.disabled" "dxgi.dll"
     echo Restored ultrawide\dxgi.dll from disabled state.
 )
-for %%S in (menu.ps1 launch.ps1 start.ps1) do (
-    if exist "%~dp0%%S.menyoo.bak" (
-        move /y "%~dp0%%S.menyoo.bak" "%~dp0%%S" >nul
-        echo Restored original %%S from backup.
+if exist "%~dp0menyooStuff\.menyoo_patched_menu_ps1" (
+    for /f "usebackq delims=" %%P in ("%~dp0menyooStuff\.menyoo_patched_menu_ps1") do (
+        if exist "%%~fP.menyoo.bak" (
+            move /y "%%~fP.menyoo.bak" "%%~fP" >nul
+            echo Restored original %%~nxP from backup.
+        )
     )
-    if exist "%~dp0..\%%S.menyoo.bak" if exist "%~dp0menyooStuff\.menyoo_patched_menu_ps1" (
-        move /y "%~dp0..\%%S.menyoo.bak" "%~dp0..\%%S" >nul
-        echo Restored original parent %%S from backup.
+)
+for %%B in ("%~dp0*.ps1.menyoo.bak") do (
+    if exist "%%~fB" (
+        for %%M in ("%%~dpnB") do (
+            move /y "%%~fB" "%%~dpnM" >nul
+            echo Restored original %%~nM from backup.
+        )
     )
 )
 if exist "%~dp0menyooStuff" rmdir /s /q "%~dp0menyooStuff"
@@ -1762,9 +1872,10 @@ function Find-AutoDetectedDx12Targets {
     # 4. Companion engine folders configured under %LOCALAPPDATA% / %APPDATA%.
     if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
         foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^(Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|MenyooDX12)' } |
-            Select-Object -First 40)) {
-            foreach ($sub in @("", "bin", "engine", "app")) {
+            Where-Object { $_.Name -notmatch '^(\.|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|MenyooDX12|ElevatedDiagnostics|ConnectedDevicesPlatform|Comms|Publishers|SquirrelTemp|OneDrive)' } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 80)) {
+            foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "target\release")) {
                 $d = if ($sub) { Join-Path $appDir.FullName $sub } else { $appDir.FullName }
                 & $tryCandidate $d $false
             }
