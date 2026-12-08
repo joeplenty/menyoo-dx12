@@ -3466,6 +3466,24 @@
     "Native (Auto)": "Nativo (Auto)",
     "1080p": "1080p",
     "1440p (1.33x)": "1440p (1.33x)",
-    "4K (2.0x)": "4K (2.0x)"
+    "4K (2.0x)": "4K (2.0x)",
+    "Checking / Wallet": "Cuenta Corriente / Billetera",
+    "Checking": "Corriente",
+    "Phone Savings": "Ahorros del Teléfono",
+    "Phone Savings Cap": "Límite de Ahorros",
+    "Set Custom Savings Cap...": "Fijar Límite de Ahorros...",
+    "Set Custom Phone Savings Cap ($)": "Fijar Límite de Ahorros ($)",
+    "Follow Cash Cap": "Seguir Límite General",
+    "Phone Savings Cap Applied": "Límite de Ahorros Aplicado",
+    "Live Pocket cash / engine cap (shop-spendable, top-right green icon)": "Efectivo de bolsillo / límite actual (gastable en tiendas, icono verde)",
+    "Live Checking & Wallet balance / cap (purple icon & Phone Checking)": "Saldo / límite de Cuenta Corriente y Billetera (icono morado y teléfono)",
+    "Live Phone Banking Savings balance / cap (matches Phone Savings 1:1!)": "Saldo / límite real de Ahorros del Teléfono (coincide 1:1 con el teléfono)",
+    "Live Safehouse Safe / Stash Bag balance / cap (top-right green bag icon)": "Saldo / límite de la Caja Fuerte / Bolsa (icono de bolsa verde)",
+    "Combined Pocket + Checking + Phone Savings + Safe / Stash Bag balance": "Total combinado de Bolsillo + Corriente + Ahorros + Caja Fuerte",
+    "Raises Pocket, Checking, Phone Savings & Safe caps (persists across reloads!)": "Aumenta los límites de Bolsillo, Corriente, Ahorros y Caja (se guarda al recargar)",
+    "Global cap preset (..; never shrinks higher vanilla chapter tiers!)": "Límite global (..; nunca reduce los niveles de capítulos avanzados)",
+    "Dedicated Phone Savings limit (Follow Cash Cap or ..; fixes  lock!)": "Límite dedicado de Ahorros del Teléfono (o ..; corrige el tope de )",
+    "Type an exact Phone Savings limit (0 = Follow Cash Cap, or  - )!": "Escribe un límite exacto de Ahorros (0 = Seguir General, o  - )",
+    "Select account: Pocket Cash, Checking / Wallet, Phone Savings, or Safe / Bag!": "Elige cuenta: Bolsillo, Corriente / Billetera, Ahorros del Teléfono o Caja Fuerte"
   }
 }

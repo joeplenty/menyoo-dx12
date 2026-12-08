@@ -3467,6 +3467,24 @@
     "Native (Auto)": "Native (Auto)",
     "1080p": "1080p",
     "1440p (1.33x)": "1440p (1.33x)",
-    "4K (2.0x)": "4K (2.0x)"
+    "4K (2.0x)": "4K (2.0x)",
+    "Checking / Wallet": "Checking / Wallet",
+    "Checking": "Checking",
+    "Phone Savings": "Phone Savings",
+    "Phone Savings Cap": "Phone Savings Cap",
+    "Set Custom Savings Cap...": "Set Custom Savings Cap...",
+    "Set Custom Phone Savings Cap ($)": "Set Custom Phone Savings Cap ($)",
+    "Follow Cash Cap": "Follow Cash Cap",
+    "Phone Savings Cap Applied": "Phone Savings Cap Applied",
+    "Live Pocket cash / engine cap (shop-spendable, top-right green icon)": "Live Pocket cash / engine cap (shop-spendable, top-right green icon)",
+    "Live Checking & Wallet balance / cap (purple icon & Phone Checking)": "Live Checking & Wallet balance / cap (purple icon & Phone Checking)",
+    "Live Phone Banking Savings balance / cap (matches Phone Savings 1:1!)": "Live Phone Banking Savings balance / cap (matches Phone Savings 1:1!)",
+    "Live Safehouse Safe / Stash Bag balance / cap (top-right green bag icon)": "Live Safehouse Safe / Stash Bag balance / cap (top-right green bag icon)",
+    "Combined Pocket + Checking + Phone Savings + Safe / Stash Bag balance": "Combined Pocket + Checking + Phone Savings + Safe / Stash Bag balance",
+    "Raises Pocket, Checking, Phone Savings & Safe caps (persists across reloads!)": "Raises Pocket, Checking, Phone Savings & Safe caps (persists across reloads!)",
+    "Global cap preset (..; never shrinks higher vanilla chapter tiers!)": "Global cap preset (..; never shrinks higher vanilla chapter tiers!)",
+    "Dedicated Phone Savings limit (Follow Cash Cap or ..; fixes  lock!)": "Dedicated Phone Savings limit (Follow Cash Cap or ..; fixes  lock!)",
+    "Type an exact Phone Savings limit (0 = Follow Cash Cap, or  - )!": "Type an exact Phone Savings limit (0 = Follow Cash Cap, or  - )!",
+    "Select account: Pocket Cash, Checking / Wallet, Phone Savings, or Safe / Bag!": "Select account: Pocket Cash, Checking / Wallet, Phone Savings, or Safe / Bag!"
   }
 }

@@ -2,6 +2,26 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.4 — True 4-Account Cash & Phone Savings Sync + Dedicated Non-Shrinking Phone Savings Cap & Persisted Custom Caps
+
+### Schema v45 (`1,259` Built-In Definitions, `3,482 × 6` Language Packs, Zero Static `d3d12.dll` Import, `250/250` Workspace Tests PASS)
+- **True 4-Account Story Mode Cash Architecture — Phone Savings 1:1 Sync (Issue `#39` — `src/trainer.rs`, `src/hook.rs`, `src/menu.rs`):**
+  - Separated all **four** distinct Story Mode cash accounts cleanly in **`Player Options → Cash & Bank`**:
+    1. **`Pocket Cash`** (green pocket HUD)
+    2. **`Checking / Wallet`** (purple wallet HUD & Phone Banking Checking)
+    3. **`Phone Savings`** (matches the in-game Phone Banking Savings balance **1:1** instead of reading/writing the Safehouse Safe!)
+    4. **`Safe / Stash Bag`** (green stash bag HUD / physical safehouse safe)
+  - Added live native **`CInventory::GetMaxCapacity`** querying so every account displays its real live engine balance and cap side-by-side (e.g., `$20,000 / $20K`, `$20,000 / $100K`), plus multi-tier container distribution for Adding and Removing cash across all unlocked chapter tiers and instant Phone Banking UI updates via **`PublishPhoneBankBalances`** (no save/reload required!).
+  - Added safe full-container removal fallback so even an account at 100% of a custom lower cap can still be reduced or zeroed out cleanly.
+- **Dedicated `Phone Savings Cap`, Non-Shrinking Chapter 2–5 Tiers & Boot Persistence (Issue `#39` — `src/config.rs`, `src/hook.rs`, `src/menu.rs`):**
+  - Fixed the Chapter 1 `$5,000` Phone Savings lock completely: added **`Phone Savings Cap`** preset slider (`Follow Cash Cap` / `$5K` / `$20K` / `$100K` / `$500K` / `$1M` / `$2M` / `$10M` / `$250M`) and **`Set Custom Savings Cap...`** exact prompt (`custom_savings_cap`), plus automatic boot persistence (`keep_custom_cash_caps` in `menyooConfig.ini`) so custom Cash and Phone Savings limits stay active automatically across reloads and restarts.
+  - Upgraded Cap #2 (`CItemInfo` catalog + per-inventory SwissTable overrides across BOTH protagonists via `CInventoryManager`) and Cap #3 (direct container SwissTable walk covering full `$5K/$5K` containers) to **non-shrinking `target.max(orig)`** semantics — raising Chapter 1 `$5K`/`$15K`/`$20K` limits NEVER shrinks higher vanilla Chapter 2–5 tiers (`$95K`, `$400K`, `$500K`, `$1M`, `$1.5M`), and disabling `Unlock Cash Caps` restores original chapter limits safely across all 4 accounts.
+  - Upgraded boot over-cap detection to check each of the 4 accounts individually against its own live `GetMaxCapacity` limit.
+- **6-Language Localization Sync (`config/languages/*.json`):**
+  - Synced all 6 language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **`3,482 / 3,482` keys (100% parity, `0` missing, `0` extra)** covering all new 4-account and Phone Savings Cap strings.
+
+---
+
 ## v3.3.3 — True Native-DPI 1440p & 4K UI Rasterization + Offline `320×512` Vehicle & Weapon Portrait Info Cards
 
 ### Schema v44 (`1,256` Built-In Definitions, `3,464 × 6` Language Packs, Zero Static `d3d12.dll` Import, `246/246` Workspace Tests PASS)

@@ -1,7 +1,7 @@
 # Install Guide
 
 ## 1. Easy Way (All-In-One Release ZIP — No Rust Needed)
-1. Download **`Menyoo-DX12-v3.3.3-Windows-x64.zip`** from **[Releases](https://github.com/joeplenty/menyoo-dx12/releases)** and unzip it.
+1. Download **`Menyoo-DX12-v3.3.4-Windows-x64.zip`** from **[Releases](https://github.com/joeplenty/menyoo-dx12/releases)** and unzip it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`**.
 3. Pick the folder containing your DirectX 12 game `.exe` (or runner `.exe`).
    - Copies the prebuilt `dxgi.dll`, sets up `menyooStuff/` (`rvas.json`, `menyooConfig.ini`, 32 preview PNGs), and drops `Uninstall-Menyoo.cmd` there.
