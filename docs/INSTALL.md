@@ -1,7 +1,7 @@
 # Install Guide
 
 ## 1. Easy Way (All-In-One Release ZIP — No Rust Needed)
-1. Download **`Menyoo-DX12-v3.3.2-Windows-x64.zip`** from **[Releases](https://github.com/joeplenty/menyoo-dx12/releases)** and unzip it.
+1. Download **`Menyoo-DX12-v3.3.3-Windows-x64.zip`** from **[Releases](https://github.com/joeplenty/menyoo-dx12/releases)** and unzip it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`**.
 3. Pick the folder containing your DirectX 12 game `.exe` (or runner `.exe`).
    - Copies the prebuilt `dxgi.dll`, sets up `menyooStuff/` (`rvas.json`, `menyooConfig.ini`, 32 preview PNGs), and drops `Uninstall-Menyoo.cmd` there.
@@ -29,6 +29,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
     ├── menyooConfig.ini   # Theme, HUD, sound & hotkeys
     ├── rvas.json          # (Optional) Your local offset schema (see rvas.example.json)
     ├── Previews/          # 320x180 PNG cards (auto-installed)
+    ├── Cards/             # (Optional) 320x512 Portrait Info Cards pack (vehicles/ & weapons/)
     ├── Fonts/             # (Optional) Drop .ttf/.otf fonts (Pricedown, Chalet, etc.)
     ├── Sounds/            # (Optional) Custom .wav overrides
     └── Captures/ Outfits/ Vehicles/ Spooner/

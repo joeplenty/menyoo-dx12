@@ -2,6 +2,24 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.3 — True Native-DPI 1440p & 4K UI Rasterization + Offline `320×512` Vehicle & Weapon Portrait Info Cards
+
+### Schema v44 (`1,256` Built-In Definitions, `3,464 × 6` Language Packs, Zero Static `d3d12.dll` Import, `246/246` Workspace Tests PASS)
+- **True Native-DPI `2560×1440` (`1.33×`) & `3840×2160` (`2.0×`) UI Rasterization (Issue `#40` — `src/render.rs`, `src/gpu.rs`, `src/d3d12_quad.rs`, `src/config.rs`, `src/menu.rs`, `src/lib.rs`):**
+  - Replaced stretched `1920×1080` upscaling with true native-DPI pixel-exact rasterization across fonts (`TextRasterizer` native physical GDI font height with exact logical advance), borders, rounded cards, magnifying-glass search header, and SDF submenu icons (`18×18` / `24×24` / `36×36`).
+  - Added endpoint-mapped physical rectangle scaling (`scale_rect`) eliminating sub-pixel adjacent-row seam gaps at fractional `1440p (1.33×)` scale, dynamic D3D12 `GpuSurface` resizing with live resolution switching (`0` crashes), and automatic RCAS bypass at native 1:1 DPI (`tex_h >= back_h`) so text stays razor sharp without over-sharpening halos.
+  - Added **`Active UI Canvas`** readout and **`UI Render Resolution`** (`Native (Auto)` [default] / `1080p` / `1440p (1.33x)` / `4K (2.0x)`) under **`Settings → Display & 4K Support`**, persisted under `[display]` (`ui_render_res_mode`) in `menyooConfig.ini`.
+- **Offline `320×512` Vehicle & Weapon Portrait Info Cards + Optional Add-On Pack (PR `#10` by `@NovoLokoLabs` — `src/previews.rs`, `src/postfx.rs`, `src/render.rs`, `scripts/install.ps1`):**
+  - Added native-aspect PNG decoding (`load_png_native`, up to `2048×2048`) and offline lookup for `menyooStuff\Cards\{vehicles,weapons}\` via exact slug, exact hash (`16`-hex vehicle / `8`-hex weapon), and canonical sorted-token alias matching (`index.txt` + optional `aliases.json`) with path-traversal hardening, ambiguous-alias rejection, bounded 32-card LRU cache, and `Ctrl + F7` hot-reload.
+  - Upgraded floating preview rendering (`draw_preview_card`) to display full `320×512` portrait info cards beside the menu in both **Modern Revamp** and **Classic** UI (auto-flipping left/right, zero aspect distortion, seamless fallback to `320×180` `Previews\`).
+  - Distributed all **807** offline portrait PNGs (`600` vehicles + `207` weapons, `60.1 MB`) as a separate optional Release asset (**`Menyoo-DX12-InfoCards-Pack-v1.0.zip`**) so the core Release ZIP stays lean (`~8.3 MB`), with automatic `Cards\` staging in `Install-Menyoo.cmd` if extracted alongside the installer.
+- **UTF-8 BOM Config & Card Index Fix (`src/config.rs`, `src/previews.rs`):**
+  - Fixed `MenyooConfig::parse_ini`, `load_card_index_txt`, and `load_card_aliases_json` to strip leading UTF-8 BOM (`\u{FEFF}`) written by Windows Notepad and PowerShell 5.1 so `[settings]` on line 1 is never silently ignored when users edit `menyooConfig.ini` manually.
+- **6-Language Localization Sync (`config/languages/*.json`):**
+  - Synced all 6 language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **`3,464 / 3,464` keys (100% parity, `0` missing, `0` extra)**.
+
+---
+
 ## v3.3.2 — Community Issue Sweep: Customizable Controller Open Combo (`RB/R1 + D-Pad Down`), Chapter-Safe Custom Cash Caps, Gender-Accurate NPC Strip Details, Full 6-Language Dynamic Localization & Skin-Swap Interaction Restore
 
 ### Schema v44 (`1,256` Built-In Definitions, `3,449 × 6` Language Packs, Zero Static `d3d12.dll` Import, `243/243` Workspace Tests PASS)

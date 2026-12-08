@@ -233,7 +233,7 @@ function Ensure-Built {
         Write-Host ""
         Write-Host "   Starting with v3.1.9+, the public GitHub repo contains ONLY the open-source" -ForegroundColor Gray
         Write-Host "   Plugin SDK, scripts, languages & installer — 'dxgi.dll' is prebuilt inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.2-Windows-x64.zip  (no Rust/Cargo required!)" -ForegroundColor Cyan
+        Write-Host "     -> Menyoo-DX12-v3.3.3-Windows-x64.zip  (no Rust/Cargo required!)" -ForegroundColor Cyan
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
         if (-not $NonInteractive) {
@@ -242,7 +242,7 @@ function Ensure-Built {
                 try { Start-Process $releasesUrl } catch {}
             }
         }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Download 'Menyoo-DX12-v3.3.2-Windows-x64.zip' from $releasesUrl and extract it before running Install-Menyoo.cmd."
+        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Download 'Menyoo-DX12-v3.3.3-Windows-x64.zip' from $releasesUrl and extract it before running Install-Menyoo.cmd."
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -753,6 +753,16 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcPreviews) {
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
+    }
+
+    # Optional Portrait Info Cards add-on pack (PR #10: menyooStuff\Cards or assets\Cards)
+    $srcCards = @(
+        "$RepoRoot\menyooStuff\Cards",
+        "$RepoRoot\assets\Cards"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
+    if ($srcCards) {
+        Copy-TreeLiteral $srcCards "$TargetStuff\Cards"
+        Write-Host "[Cards] Installed optional Portrait Info Cards pack: $TargetStuff\Cards (enable Settings -> Show Item Preview PNGs in-game)" -ForegroundColor Green
     }
 
     $srcCfg = @(

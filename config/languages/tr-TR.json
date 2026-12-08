@@ -3451,6 +3451,21 @@
     "Press Enter/A, then hold 2 pad buttons together (Esc=Cancel, Bksp=Default)!": "Enter/A tuşuna basın, ardından atamak için 2 kontrolcü tuşuna birlikte basılı tutun (Esc=İptal).",
     "Pin": "Sabitle",
     "Unpin": "Sabitlemeyi Kaldır",
-    "Auto": "Otomatik"
+    "Auto": "Otomatik",
+    "Active UI Canvas": "Aktif Arayüz Tuvali",
+    "UI Render Resolution": "Arayüz İşleme Çözünürlüğü",
+    "Native DPI (Auto)": "Yerel DPI (Oto)",
+    "1080p Classic": "1080p Klasik",
+    "1440p Crisp (1.33x)": "1440p Keskin (1.33x)",
+    "4K Ultra (2.0x)": "4K Ultra (2.0x)",
+    "Live native-DPI pixel canvas rasterizing fonts, borders, icons & cards!": "Yazı, kenar, simge ve kartlar için canlı yerel DPI piksel tuvali!",
+    "Native DPI renders 1:1 crisp pixels at 1440p & 4K (zero stretch blur)!": "Yerel DPI, 1440p ve 4K’da bulanıklık olmadan 1:1 keskin piksel çizer!",
+    "3840x2160 (2.00x Native)": "3840x2160 (2.00x Yerel)",
+    "2560x1440 (1.33x Native)": "2560x1440 (1.33x Yerel)",
+    "1920x1080 (1.00x Classic)": "1920x1080 (1.00x Klasik)",
+    "Native (Auto)": "Yerel (Oto)",
+    "1080p": "1080p",
+    "1440p (1.33x)": "1440p (1.33x)",
+    "4K (2.0x)": "4K (2.0x)"
   }
 }
