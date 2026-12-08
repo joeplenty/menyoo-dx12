@@ -5,14 +5,14 @@
 - **Native 1080p / 1440p / 4K UI:** Crisp native-resolution rendering (no blurry upscale) with Modern and Classic themes plus SDR/HDR10/scRGB brightness support.
 - **Zero Idle Cost:** Closing the menu drops GPU overhead to zero and frees overlay VRAM after ~10 seconds of idle time; audio opens lazily so there are no startup clicks.
 - **Optional Portrait Info Cards:** Supports `320x512` offline vehicle and weapon portrait cards. Download [`Menyoo-DX12-InfoCards-Pack-v1.0.zip`](https://github.com/joeplenty/menyoo-dx12/releases/download/v3.3.3/Menyoo-DX12-InfoCards-Pack-v1.0.zip) (600 vehicles + 207 weapons), extract `menyooStuff\Cards\` next to `dxgi.dll`, and enable **Settings -> Show Item Preview PNGs**.
-- **Mod & Launcher Compatibility:** Chains existing `dxgi.dll` mods via `dxgi_chain.dll`, guards launcher `.ps1` scripts that delete `dxgi.dll`, and also runs as `mods\MenyooDX12.dll` without touching `dxgi.dll`.
+- **Mod & Launcher Compatibility:** Chains existing `dxgi.dll` mods via `dxgi_chain.dll`, guards launcher `.ps1` scripts that delete `dxgi.dll`, and runs as `mods\MenyooDX12.dll` (including mid-game injection via late-attach DX12 discovery) without touching `dxgi.dll`.
 
 ## Vehicles, Cash & Gameplay
 
-- **Vehicle Mod Shop (`Menyoo Customs`):** Install mod-shop parts outside garages (including hidden categories), real Nitrous Boost (`L3 + RT`), 1-Click Max Out with lowered suspension, custom RGB paint, neon underglow, license plates, window tint, tire grip, and Saved Vehicles.
+- **Vehicle Mod Shop (`Menyoo Customs`):** Install mod-shop parts outside garages (with wrecked/burnt mod filtering), real Nitrous Boost (`L3 + RT`), 1-Click Max Out with lowered suspension, Infinite Fuel, Enter Nearest RV Interior, custom RGB paint, neon underglow, license plates, window tint, tire grip, and Saved Vehicles.
 - **4-Account Cash & Phone Banking (`Player Options -> Cash & Bank`):** Edit **Pocket Cash**, **Checking / Wallet**, **Phone Savings** (updates the Phone Banking UI immediately), and **Safe / Stash Bag** independently, with live cap readouts and persisted custom caps.
 - **Cameras:** Built-in First-Person mode with real legs and viewmodels, per-scenario Walk/Armed/Aim/Drive camera offsets and FOV, detached Photo/Drone camera with roll and mouse-look, No-Clip flight, and toggleable vehicle camera auto-center.
-- **Superpowers, Weapons & Spooner:** Control-style telekinesis, Super Punch, Skyfall, 22 Fun Guns, Explosive/Fire Ammo, Aimbot/Triggerbot, Unlimited Dismemberment, Zombie Apocalypse, and a 6-DOF Object Spooner with shareable stunt maps.
+- **Superpowers, Weapons & Spooner:** Control-style telekinesis, Super Punch, native Super Jump & Explosive/Fire Ammo/Melee, No Recoil & Perfect Accuracy, Skyfall, 22 Fun Guns, Aimbot/Triggerbot, Unlimited Dismemberment with weapon-group filters, Carry Dismembered Corpses, Zombie Apocalypse, and a 6-DOF Object Spooner with shareable stunt maps.
 - **Wardrobe, NPCs & Randomizer:** Wear NPC appearances while keeping protagonist animations, searchable NPCs, walk styles + Combat Walk/Jog/Sprint, gender-filtered wardrobe + Saved Outfits, Rainbomizer, and Timed Randomizer Chaos Events.
 - **Quality of Life:** Unlocking cars protects your personal vehicle's ownership and trunk, and `Tap R3 for Random Voice` is opt-in (OFF by default).
 
@@ -47,7 +47,7 @@ Press **`Ctrl + F7`** in-game to hot-reload, then run it from **Main Menu -> Scr
 
 ### Native `.dll` Plugins (`menyooStuff\plugins\`)
 
-- **Rust:** Use the MIT SDK in [`crates/menyoo-plugin-sdk`](../crates/menyoo-plugin-sdk) (see `examples/hello-plugin`), build with `cargo build --release -p hello-plugin`, and drop `hello_plugin.dll` into `menyooStuff\plugins\`.
+- **Rust:** Use the MIT SDK v3 in [`crates/menyoo-plugin-sdk`](../crates/menyoo-plugin-sdk) (see `examples/hello-plugin`), build with `cargo build --release -p hello-plugin`, and drop `hello_plugin.dll` into `menyooStuff\plugins\`.
 - **C / C++:** Export `menyoo_plugin_init` (see the copy-paste example in `menyooStuff\plugins\README.txt`), compile as a 64-bit DLL, and drop it into `menyooStuff\plugins\`.
 - Hot-reload or unload plugins live from **Main Menu -> Plugins**.
 

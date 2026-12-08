@@ -1,5 +1,5 @@
 {
-  "schema_version": 45,
+  "schema_version": 46,
   "notes": "Cleanroom external RVA schema template (Schema v38.0). All entries are intentionally 0x0 \u2014 populate with your own target executable offsets in <MENYOO_DIR>/rvas.json and press Ctrl+F7 to hot-reload live without restarting.",
   "globals": {
     "local_player_ped": "0x0",
@@ -300,7 +300,9 @@
     "g_mission_replay_mgr": "0x0",
     "g_cutscene_mgr_handle": "0x0",
     "g_primary_blip_route_slot": "0x0",
-    "inv_manager": "0x0"
+    "inv_manager": "0x0",
+    "g_waypoint_mgr": "0x0",
+    "g_interior_proxy_pool": "0x0"
   },
   "offsets": {
     "entity_draw_handler": "0x0",
@@ -1266,7 +1268,24 @@
     "ragdoll_ctrl_clear": "0x0",
     "get_ped_flags_comp": "0x0",
     "inv_get_max_capacity": "0x0",
-    "publish_phone_bank_balances": "0x0"
+    "publish_phone_bank_balances": "0x0",
+    "is_waypoint_active": "0x0",
+    "get_waypoint_coords": "0x0",
+    "set_explosive_ammo_cheat_inner": "0x0",
+    "set_fire_ammo_cheat_inner": "0x0",
+    "set_player_shot_inacc_inner": "0x0",
+    "set_ped_accuracy_direct": "0x0",
+    "is_ped_male_direct": "0x0",
+    "veh_set_min_petrol_level_frac": "0x0",
+    "set_portable_carry_enabled_inner": "0x0",
+    "set_all_carrying_flags_inner": "0x0",
+    "get_entity_carry_comp": "0x0",
+    "get_interior_from_entity_inner": "0x0",
+    "pin_interior_in_memory_inner": "0x0",
+    "retain_entity_in_interior_inner": "0x0",
+    "req_script_hash_async_inner": "0x0",
+    "has_script_hash_loaded_inner": "0x0",
+    "start_new_script_hash_inner": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {

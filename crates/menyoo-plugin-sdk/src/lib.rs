@@ -32,11 +32,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-/// Stable C-ABI version expected by `menyoo-dx12` v3.0.0+ (100% backwards-compatible with v1 DLLs).
-pub const MENYOO_PLUGIN_API_VERSION: u32 = 2;
+/// Stable C-ABI version expected by `menyoo-dx12` v3.3.6+ (100% backwards-compatible with v1 & v2 DLLs).
+pub const MENYOO_PLUGIN_API_VERSION: u32 = 3;
 
 /// Byte size of the v1 `MenyooPluginApi` prefix (header + 14 v1 callbacks).
 pub const MENYOO_PLUGIN_API_V1_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 14;
+
+/// Byte size of the v2 `MenyooPluginApi` prefix (header + 14 v1 + 10 v2 callbacks = 24 callbacks).
+pub const MENYOO_PLUGIN_API_V2_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 24;
+
+/// Byte size of the v3 `MenyooPluginApi` table (header + 14 v1 + 10 v2 + 4 v3 callbacks = 28 callbacks).
+pub const MENYOO_PLUGIN_API_V3_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 28;
 
 /// Log severity levels accepted by [`MenyooPluginApi::log`].
 pub const LOG_LEVEL_INFO: u32 = 0;
@@ -134,6 +140,11 @@ pub struct MenyooPluginApi {
     pub set_time_scale: extern "C" fn(scale: f32) -> bool,
     pub draw_overlay_rect: extern "C" fn(x: i32, y: i32, w: i32, h: i32, rgba: u32),
     pub draw_overlay_text: extern "C" fn(x: i32, y: i32, text: *const c_char, rgba: u32),
+    // --- SDK v3 extensions (appended strictly after all v1+v2 fields for 100% v1/v2 ABI compatibility) ---
+    pub launch_script_by_hash: extern "C" fn(script_hash32: u32) -> bool,
+    pub set_rainbomizer_traffic: extern "C" fn(enabled: bool) -> bool,
+    pub set_rainbomizer_peds: extern "C" fn(enabled: bool) -> bool,
+    pub randomize_player_outfit: extern "C" fn() -> bool,
 }
 
 /// Safe ergonomic wrapper around the host [`MenyooPluginApi`] table.
@@ -175,11 +186,20 @@ impl PluginContext {
         Some(Self { api })
     }
 
+    /// Returns `true` if the host exposes SDK v2 callbacks (`api_version >= 2` and `struct_size >= V2`).
     #[inline]
-    fn has_v2(&self) -> bool {
+    pub fn has_v2(&self) -> bool {
         // SAFETY: Validated non-null header in `from_raw`.
         let hdr = unsafe { &*(self.api as *const [u32; 2]) };
-        hdr[0] >= 2 && (hdr[1] as usize) >= size_of::<MenyooPluginApi>()
+        hdr[0] >= 2 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V2_SIZE
+    }
+
+    /// Returns `true` if the host exposes SDK v3 callbacks (`api_version >= 3` and `struct_size >= V3`).
+    #[inline]
+    pub fn has_v3(&self) -> bool {
+        // SAFETY: Validated non-null header in `from_raw`.
+        let hdr = unsafe { &*(self.api as *const [u32; 2]) };
+        hdr[0] >= 3 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V3_SIZE
     }
 
     #[inline]
@@ -190,7 +210,8 @@ impl PluginContext {
 
     /// Returns the negotiated plugin API version.
     pub fn api_version(&self) -> u32 {
-        self.api().api_version
+        // SAFETY: Validated non-null header in `from_raw`.
+        unsafe { *(self.api as *const u32) }
     }
 
     /// Writes a message to `menyooStuff/plugins.log` at the given severity (`0=info, 1=warn, 2=error`).
@@ -354,6 +375,26 @@ impl PluginContext {
             let c = to_cstring_lossy(text);
             (self.api().draw_overlay_text)(x, y, c.as_ptr(), rgba);
         }
+    }
+
+    /// SDK v3: Requests and starts an engine script asynchronously by 32-bit name hash.
+    pub fn launch_script_by_hash(&self, script_hash32: u32) -> bool {
+        self.has_v3() && script_hash32 != 0 && (self.api().launch_script_by_hash)(script_hash32)
+    }
+
+    /// SDK v3: Enables or disables ambient traffic vehicle Rainbomizer randomization.
+    pub fn set_rainbomizer_traffic(&self, enabled: bool) -> bool {
+        self.has_v3() && (self.api().set_rainbomizer_traffic)(enabled)
+    }
+
+    /// SDK v3: Enables or disables ambient pedestrian & driver Rainbomizer randomization.
+    pub fn set_rainbomizer_peds(&self, enabled: bool) -> bool {
+        self.has_v3() && (self.api().set_rainbomizer_peds)(enabled)
+    }
+
+    /// SDK v3: Randomizes the local player ped's outfit variation cleanly on the main thread.
+    pub fn randomize_player_outfit(&self) -> bool {
+        self.has_v3() && (self.api().randomize_player_outfit)()
     }
 }
 
@@ -915,21 +956,35 @@ mod tests {
     extern "C" fn mock_draw_rect(_x: i32, _y: i32, _w: i32, _h: i32, _rgba: u32) {}
     extern "C" fn mock_draw_text(_x: i32, _y: i32, _t: *const c_char, _rgba: u32) {}
 
-    #[test]
-    fn sdk_abi_layout_and_context_roundtrip() {
-        assert_eq!(MENYOO_PLUGIN_API_VERSION, 2);
-        assert_eq!(
-            size_of::<MenyooPluginInfo>(),
-            size_of::<u64>() * 5 // u32 + 4B pad + 4 pointers on x64
-        );
-        assert_eq!(
-            size_of::<MenyooPluginApi>(),
-            size_of::<u32>() * 2 + size_of::<usize>() * 24
-        );
+    static LAST_SCRIPT_HASH: AtomicU32 = AtomicU32::new(0);
+    static RAINBO_TRAFFIC: AtomicBool = AtomicBool::new(false);
+    static RAINBO_PEDS: AtomicBool = AtomicBool::new(false);
+    static OUTFIT_RANDOMIZES: AtomicU32 = AtomicU32::new(0);
 
-        let api = MenyooPluginApi {
-            api_version: MENYOO_PLUGIN_API_VERSION,
-            struct_size: size_of::<MenyooPluginApi>() as u32,
+    extern "C" fn mock_launch_script_by_hash(hash32: u32) -> bool {
+        if hash32 == 0 {
+            return false;
+        }
+        LAST_SCRIPT_HASH.store(hash32, Ordering::Relaxed);
+        true
+    }
+    extern "C" fn mock_set_rainbo_traffic(enabled: bool) -> bool {
+        RAINBO_TRAFFIC.store(enabled, Ordering::Relaxed);
+        true
+    }
+    extern "C" fn mock_set_rainbo_peds(enabled: bool) -> bool {
+        RAINBO_PEDS.store(enabled, Ordering::Relaxed);
+        true
+    }
+    extern "C" fn mock_randomize_player_outfit() -> bool {
+        OUTFIT_RANDOMIZES.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    fn make_mock_api(version: u32, struct_size: u32) -> MenyooPluginApi {
+        MenyooPluginApi {
+            api_version: version,
+            struct_size,
             log: mock_log,
             notify: mock_notify,
             game_base: mock_game_base,
@@ -954,7 +1009,35 @@ mod tests {
             set_time_scale: mock_set_time_scale,
             draw_overlay_rect: mock_draw_rect,
             draw_overlay_text: mock_draw_text,
-        };
+            launch_script_by_hash: mock_launch_script_by_hash,
+            set_rainbomizer_traffic: mock_set_rainbo_traffic,
+            set_rainbomizer_peds: mock_set_rainbo_peds,
+            randomize_player_outfit: mock_randomize_player_outfit,
+        }
+    }
+
+    #[test]
+    fn sdk_abi_layout_and_context_roundtrip() {
+        assert_eq!(MENYOO_PLUGIN_API_VERSION, 3);
+        assert_eq!(
+            size_of::<MenyooPluginInfo>(),
+            size_of::<u64>() * 5 // u32 + 4B pad + 4 pointers on x64
+        );
+        assert_eq!(
+            MENYOO_PLUGIN_API_V1_SIZE,
+            size_of::<u32>() * 2 + size_of::<usize>() * 14
+        );
+        assert_eq!(
+            MENYOO_PLUGIN_API_V2_SIZE,
+            size_of::<u32>() * 2 + size_of::<usize>() * 24
+        );
+        assert_eq!(
+            MENYOO_PLUGIN_API_V3_SIZE,
+            size_of::<u32>() * 2 + size_of::<usize>() * 28
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V3_SIZE);
+
+        let api = make_mock_api(MENYOO_PLUGIN_API_VERSION, size_of::<MenyooPluginApi>() as u32);
 
         // Version mismatch & null must be rejected cleanly
         assert!(unsafe { PluginContext::from_raw(std::ptr::null()) }.is_none());
@@ -963,7 +1046,9 @@ mod tests {
         assert!(unsafe { PluginContext::from_raw(&bad_api) }.is_none());
 
         let ctx = unsafe { PluginContext::from_raw(&api) }.expect("valid ctx");
-        assert_eq!(ctx.api_version(), 2);
+        assert_eq!(ctx.api_version(), 3);
+        assert!(ctx.has_v2());
+        assert!(ctx.has_v3());
         assert!(ctx.set_time_scale(0.5));
         assert!(ctx.set_time(12, 0, 0));
         assert!(ctx.set_weather(0, false));
@@ -972,7 +1057,17 @@ mod tests {
         assert!(ctx.give_item(0x3333, 5));
         assert!(ctx.equip_wardrobe_item(0x4444, 0));
         ctx.draw_overlay_rect(10, 10, 100, 24, 0x101010D0);
-        ctx.draw_overlay_text(14, 14, "SDK v2", 0xFFFFFFFF);
+        ctx.draw_overlay_text(14, 14, "SDK v3", 0xFFFFFFFF);
+        assert!(ctx.launch_script_by_hash(0xCAFE_BABE));
+        assert!(!ctx.launch_script_by_hash(0));
+        assert_eq!(LAST_SCRIPT_HASH.load(Ordering::Relaxed), 0xCAFE_BABE);
+        assert!(ctx.set_rainbomizer_traffic(true));
+        assert!(RAINBO_TRAFFIC.load(Ordering::Relaxed));
+        assert!(ctx.set_rainbomizer_peds(true));
+        assert!(RAINBO_PEDS.load(Ordering::Relaxed));
+        let prev_outfits = OUTFIT_RANDOMIZES.load(Ordering::Relaxed);
+        assert!(ctx.randomize_player_outfit());
+        assert_eq!(OUTFIT_RANDOMIZES.load(Ordering::Relaxed), prev_outfits + 1);
         assert_eq!(ctx.game_base(), 0x14000_0000);
         assert_eq!(ctx.lookup_rva("local_player_ped"), Some(0x1234));
         assert_eq!(ctx.lookup_rva("missing_key"), None);
@@ -1021,5 +1116,50 @@ mod tests {
         assert_eq!(LOGS.load(Ordering::Relaxed), 1);
         assert_eq!(NOTIFIES.load(Ordering::Relaxed), 1);
         __private::shutdown_entry(None);
+    }
+
+    #[test]
+    fn v336_sdk_v1_v2_v3_abi_size_and_gating_compat() {
+        // Strict append-only layout offsets guarantee 100% ABI compatibility for v1 & v2 DLLs!
+        assert_eq!(
+            std::mem::offset_of!(MenyooPluginApi, register_child_submenu),
+            MENYOO_PLUGIN_API_V1_SIZE
+        );
+        assert_eq!(
+            std::mem::offset_of!(MenyooPluginApi, launch_script_by_hash),
+            MENYOO_PLUGIN_API_V2_SIZE
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V3_SIZE);
+
+        // Simulated v1 host: v1 methods work, v2 & v3 methods cleanly gate to `false`!
+        let v1_api = make_mock_api(1, MENYOO_PLUGIN_API_V1_SIZE as u32);
+        let ctx1 = unsafe { PluginContext::from_raw(&v1_api) }.expect("v1 host accepted");
+        assert_eq!(ctx1.api_version(), 1);
+        assert!(!ctx1.has_v2());
+        assert!(!ctx1.has_v3());
+        assert!(!ctx1.set_time_scale(0.5));
+        assert!(!ctx1.launch_script_by_hash(0x1234_5678));
+        assert!(!ctx1.set_rainbomizer_traffic(true));
+        assert!(!ctx1.set_rainbomizer_peds(true));
+        assert!(!ctx1.randomize_player_outfit());
+
+        // Simulated v2 host: v1 & v2 methods work, v3 methods cleanly gate to `false`!
+        let v2_api = make_mock_api(2, MENYOO_PLUGIN_API_V2_SIZE as u32);
+        let ctx2 = unsafe { PluginContext::from_raw(&v2_api) }.expect("v2 host accepted");
+        assert_eq!(ctx2.api_version(), 2);
+        assert!(ctx2.has_v2());
+        assert!(!ctx2.has_v3());
+        assert!(ctx2.set_time_scale(0.5));
+        assert!(!ctx2.launch_script_by_hash(0x1234_5678));
+        assert!(!ctx2.set_rainbomizer_traffic(true));
+        assert!(!ctx2.set_rainbomizer_peds(true));
+        assert!(!ctx2.randomize_player_outfit());
+
+        // Undersized v3 struct header must NOT claim `has_v3()`.
+        let bad_v3_size = make_mock_api(3, MENYOO_PLUGIN_API_V2_SIZE as u32);
+        let ctx_bad = unsafe { PluginContext::from_raw(&bad_v3_size) }.expect("prefix valid");
+        assert!(ctx_bad.has_v2());
+        assert!(!ctx_bad.has_v3());
+        assert!(!ctx_bad.randomize_player_outfit());
     }
 }

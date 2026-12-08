@@ -2,6 +2,39 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.6 — Reliable Waypoint Teleport & Map Fix (`#23`), Native Cheats, No Recoil, Dismemberment Filters, Clean Vehicle Mods, NPC Body Fix (`#38`), Late-Attach DX12 Discovery & Plugin SDK v3
+
+### Schema v46 (`301` Globals, `228` Offsets, `121` Hooks, `628` Functions, `211` Mod Categories, `3,521 × 6` Language Packs, Plugin SDK v3, Zero Static `d3d12.dll` Import)
+- **Reliable Waypoint Teleport & Pause Map Icons / Exit Root-Cause Fix (Issue `#23` — `src/hook.rs`, `src/trainer.rs`, `proxy/src/lib.rs`):**
+  - Replaced misidentified waypoint and blip table pointers with verified waypoint manager, blip pool, and native waypoint lookup/clear routines (`g_waypointMgr`, `g_blipPool`, `IS_WAYPOINT_ACTIVE`, `GET_WAYPOINT_COORDS`, `SET_WAYPOINT_OFF`). This fixes flaky Waypoint Teleport warps and removes the root cause of missing pause-map icons and greyed-out map exits.
+  - Audited all 7 proxy input hooks (`WndProc`, keyboard state APIs, `PeekMessage`, `RawInput`, `XInput`, Direct HID, `SDL`) with unit tests verifying zero map-exit keys (`Escape`, `M`, `P`, `B`, `Circle`, `Start`) are swallowed or altered while the menu is closed.
+- **Native Explosive Ammo, Fire Ammo, Explosive Melee & Super Jump (`src/hook.rs`, `src/trainer.rs`):**
+  - Wired `LOOP_EXPLOSIVE_AMMO`, `LOOP_FIRE_AMMO`, `LOOP_EXPLOSIVE_MELEE`, and `LOOP_SUPER_JUMP` directly to the engine's native player cheat flags (preserving mandatory upper guard bits with clean ON/OFF restore), replacing the legacy projectile workaround.
+- **No Recoil & Perfect Accuracy + Multi-Dismemberment Weapon-Group Filter (`src/hook.rs`, `src/config.rs`, `src/menu.rs`):**
+  - Added persisted **No Recoil & Perfect Accuracy** toggle under **Weapon Options** using native accuracy modifiers and reversible weapon spread control.
+  - Added persisted **Multi-Dismemberment Mode** selector (`All Weapons` / `Heavy & Shotguns Only` / `Limbs Only (No Head Pop)`) under **Weapon Options**, **Ped Spawner**, and **Misc Options** so pistols and SMGs no longer pop heads unintentionally.
+- **Vehicle Upgrades: Wrecked/Burnt Mod Filter, Infinite Fuel & Full Tracker Cleanup (`src/hook.rs`, `src/config.rs`, `src/menu.rs`):**
+  - Added 44-bit mod-shop type bitmask and wrecked/burnt item filtering to vehicle mod scanning and **1-Click Max Out** so customization never applies destroyed or burning vehicle parts.
+  - Added persisted **Infinite Fuel** toggle under **Vehicle Options** and expanded the vehicle tracker stripper to cover all 5 tracker tiers.
+- **NPC Stripped Base-Body Fix (Issue `#38` — `src/hook.rs`):**
+  - Removed the premature early return in `strip_ped_clothes_dynamic` and added native ped gender detection (`IsPedMale` plus state/model fallbacks) so world and swapped female NPCs are no longer misclassified as male and retain valid base-body detail overlays.
+- **Corpse Carry, RV Interior Walk-Around & Reliable Mission Launching (`src/hook.rs`, `src/config.rs`, `src/menu.rs`):**
+  - Added persisted **Carry Dismembered Corpses** toggle + **Unlock Nearby Corpse Carry** action (**Player Options**, **Animations**, **Ped Spawner**) and **Enter Nearest RV Interior** action (**Vehicle Options**, **Misc Options**).
+  - Added TLS-safe `LaunchScriptByHash` native script loading plus a Replay UI timeout fallback so launching missions from restricted states (such as prison) starts reliably.
+- **Late-Attach DX12 Vtable Discovery Fallback (`proxy/src/lib.rs`):**
+  - In `mods\` / DLL injector (`NonPrimaryDxgi`) mode, a 1-shot loader-lock-safe watcher detects mid-game injection when no swapchain was registered via `IDXGIFactory`, probes DXGI swapchain and `DIRECT` command queue vtables dynamically (zero static `d3d12.dll`/`dxgi.dll` import), attaches on the next `Present`, and immediately unhooks `ExecuteCommandLists` (`0.00 ms` steady-state overhead; `0.00 ms` boot impact in primary `dxgi.dll` mode).
+- **Main Menu Version Badge, 1-Click Join Discord, Plugin SDK v3 & 6-Language Sync (`src/menu.rs`, `src/plugins.rs`, `crates/menyoo-plugin-sdk`, `config/languages/*.json`):**
+  - Main Menu header now displays the live build version (`MENYOO v3.3.6`) with a **Menyoo Version** badge and 1-click **Join Discord** button (`ShellExecuteW`, zero console flash, zero `Present` hitch).
+  - Upgraded Plugin SDK to **API v3** (strictly append-only, 100% backwards-compatible with v1/v2 plugins), adding `launch_script_by_hash`, `set_rainbomizer_traffic`, `set_rainbomizer_peds`, and `randomize_player_outfit`.
+  - Synced all 6 language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) with 39 new strings to **3,521 / 3,521** keys (100% parity).
+- **Foolproof Installer Raw Game-Data Guard & Auto-Runner Discovery (`scripts/install.ps1`, `README.md`, `docs/INSTALL.md`):**
+  - Blocks accidental installs into raw game-data folders (`MicrosoftGame.Config` / `*.rpf` without a Windows DX12 `.exe`), shows an unmissable warning, and automatically discovers real Windows DX12 launcher/runner folders (`Desktop`, `Downloads`, `Documents`, `C:\Games`, `D:\Games`, `C:\LAUNCHERS`, `D:\LAUNCHERS`, `%LOCALAPPDATA%`, and active DX12 processes) for 1-key selection.
+  - Clarified missing-`dxgi.dll` messaging and docs so users download the prebuilt Release ZIP instead of GitHub's "Code -> Download ZIP" (no Rust or `Cargo.toml` needed).
+- **Community Attribution:**
+  - Thanks to community MIT reverse-engineering research (including `letilav0/VISE`) for verified waypoint, cheat-flag, mod-shop bitmask, and late-attach DX12 discovery insights.
+
+---
+
 ## v3.3.5 — Universal Multi-Launcher Support (`mods\` IAT Auto-Hook & Universal `.ps1` Guard), Personal Vehicle Trunk Protection, Real MetaVehicle Nitrous Boost & Lowered Max-Out Suspension, Opt-In R3 Voice & Clean Docs
 
 ### Schema v45 (`1,259` Built-In Definitions, `3,482 × 6` Language Packs, Zero Static `d3d12.dll` Import)

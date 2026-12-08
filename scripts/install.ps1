@@ -196,6 +196,17 @@ function Resolve-Binaries {
 
 function Ensure-Built {
     param([switch]$RequirePreview)
+    $isTempZip = ($RepoRoot -match '\\Temp\\Temp\d+_' -or $RepoRoot -match '\\Temp\\Rar\$' -or $RepoRoot -match '\\Temp\\7z[A-Za-z0-9]+\\')
+    if ($isTempZip) {
+        Write-Host ""
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   [!] EXTRACT THE .ZIP FIRST!" -ForegroundColor Red
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Yellow
+        Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Yellow
+        Write-Host ""
+        throw "Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip ('$RepoRoot') -- and you NEVER need to run 'cargo'!"
+    }
     $bins = Resolve-Binaries
     if (-not $RequirePreview) {
         if ($bins.Dll -and ($bins.Dll -eq "$RepoRoot\dxgi.dll")) {
@@ -212,7 +223,7 @@ function Ensure-Built {
         Write-Host "[Build] Skipped (-SkipBuild)." -ForegroundColor Yellow
         return $bins
     }
-    $hasCoreSource = Test-Path -LiteralPath (Join-Path $RepoRoot "proxy\Cargo.toml") -PathType Leaf
+    $hasCoreSource = (Test-Path -LiteralPath (Join-Path $RepoRoot "Cargo.toml") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $RepoRoot "proxy\Cargo.toml") -PathType Leaf)
     if (-not $hasCoreSource) {
         if ($RequirePreview -and $bins.Exe) {
             Write-Host "[Ready] Using existing menyoo-preview.exe (no Rust required)." -ForegroundColor Green
@@ -227,13 +238,15 @@ function Ensure-Built {
         Write-Host "  ==========================================================================" -ForegroundColor Yellow
         Write-Host "   [!] Prebuilt 'dxgi.dll' was NOT found in this folder!" -ForegroundColor Yellow
         Write-Host "  ==========================================================================" -ForegroundColor Yellow
-        Write-Host "   It looks like you downloaded the GitHub Source / Plugin SDK zip (Code ->" -ForegroundColor White
-        Write-Host "   Download ZIP) instead of the prebuilt Release zip — or Windows Defender" -ForegroundColor White
-        Write-Host "   quarantined 'dxgi.dll'." -ForegroundColor White
+        Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Red
+        Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Red
+        Write-Host "   Also do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or" -ForegroundColor White
+        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from" -ForegroundColor White
+        Write-Host "   Releases instead (or check if Windows Defender quarantined 'dxgi.dll')." -ForegroundColor White
         Write-Host ""
-        Write-Host "   Starting with v3.1.9+, the public GitHub repo contains ONLY the open-source" -ForegroundColor Gray
-        Write-Host "   Plugin SDK, scripts, languages & installer — 'dxgi.dll' is prebuilt inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.5-Windows-x64.zip  (no Rust/Cargo required!)" -ForegroundColor Cyan
+        Write-Host "   The public GitHub source archive contains only the open-source Plugin SDK," -ForegroundColor Gray
+        Write-Host "   scripts, languages & installer -- prebuilt 'dxgi.dll' is inside:" -ForegroundColor Gray
+        Write-Host "     -> Menyoo-DX12-v3.3.6-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
         if (-not $NonInteractive) {
@@ -242,7 +255,7 @@ function Ensure-Built {
                 try { Start-Process $releasesUrl } catch {}
             }
         }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Download 'Menyoo-DX12-v3.3.5-Windows-x64.zip' from $releasesUrl and extract it before running Install-Menyoo.cmd."
+        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from $releasesUrl and extract it first."
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -266,7 +279,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Did Windows Defender quarantine dxgi.dll, or did you download the GitHub Source Code zip instead of the prebuilt Release .zip (Menyoo-DX12-v3.3.5-Windows-x64.zip)? Download the prebuilt Release zip from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
     }
     Write-Host "[Build] Building dxgi.dll + menyoo-preview.exe (cargo build --release)..." -ForegroundColor Green
     Push-Location $RepoRoot
@@ -1271,6 +1284,22 @@ function Restore-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
     }
 }
 
+function Test-HasRpfFiles([string]$TargetDir) {
+    if (-not $TargetDir -or (-not (Test-Path -LiteralPath $TargetDir -PathType Container))) { return $false }
+    if (@(Get-ChildItem -LiteralPath $TargetDir -Filter "*.rpf" -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) {
+        return $true
+    }
+    foreach ($sub in @("x64", "update", "data")) {
+        $subDir = Join-Path $TargetDir $sub
+        if (Test-Path -LiteralPath $subDir -PathType Container) {
+            if (@(Get-ChildItem -LiteralPath $subDir -Filter "*.rpf" -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
 function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     $Dir = $Dir.Trim().Trim('"')
     if ($Dir.Length -gt 3) { $Dir = $Dir.TrimEnd('\', '/') }
@@ -1282,11 +1311,85 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     # Clear Windows Mark-of-the-Web (Zone.Identifier) on downloaded Release binaries so SmartScreen/LoadLibrary never blocks dxgi.dll.
     Unblock-MenyooFiles $RepoRoot
 
-    # Detect whether the picked folder actually contains a DirectX 12 executable vs a GUI launcher/data folder!
-    $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
-    $hasD3D12Core = (Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))
-    $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-    $dx12Exes = @($exes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+    # Hard guard: NEVER silently install dxgi.dll into a raw game-data folder (MicrosoftGame.Config / *.rpf with no Windows DX12 .exe).
+    while ($true) {
+        $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
+        $hasRpfFiles  = Test-HasRpfFiles $Dir
+        $hasD3D12Core = (Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))
+        $exes         = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+        $dx12Exes     = @($exes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+        $isRawGameData = ($hasMsGameCfg -or $hasRpfFiles) -and ($dx12Exes.Count -eq 0) -and (-not $hasD3D12Core)
+        if (-not $isRawGameData) { break }
+
+        Write-Host ""
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   [!] WRONG FOLDER -- THAT IS THE RAW GAME FILES FOLDER, NOT YOUR LAUNCHER / RUNNER FOLDER!" -ForegroundColor Red
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   Picked folder: $Dir" -ForegroundColor Yellow
+        Write-Host "   Menyoo's dxgi.dll must go into your Windows DX12 runner folder (the folder" -ForegroundColor Yellow
+        Write-Host "   with your runner .exe or its \bin\ subfolder), NOT the folder containing" -ForegroundColor Yellow
+        Write-Host "   MicrosoftGame.Config / .rpf files." -ForegroundColor Yellow
+        Write-Host ""
+
+        $seenCand = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $runnerCandidates = New-Object System.Collections.ArrayList
+        foreach ($cand in @(@(Find-AutoDetectedDx12Targets) + @(Find-CompanionDx12EngineDirs $Dir))) {
+            if (-not $cand -or (-not $cand.Dir)) { continue }
+            if ($seenCand.Contains($cand.Dir)) { continue }
+            [void]$seenCand.Add($cand.Dir)
+            [void]$runnerCandidates.Add($cand)
+        }
+
+        if ($runnerCandidates.Count -gt 0) {
+            Write-Host "   Detected Windows DX12 runner folder(s) on this PC:" -ForegroundColor Green
+            for ($i = 0; $i -lt $runnerCandidates.Count; $i++) {
+                $rc = $runnerCandidates[$i]
+                $badge = if ($rc.PSObject.Properties["Installed"] -and $rc.Installed) { " [Existing Install - Upgrade]" } else { "" }
+                Write-Host ("     [{0}] {1}  ({2}){3}" -f ($i + 1), $rc.Dir, ($rc.Exes -join ", "), $badge) -ForegroundColor Cyan
+            }
+            Write-Host ""
+        }
+
+        if (-not $AllowRedirect) {
+            if ($runnerCandidates.Count -gt 0) {
+                Write-Host "   Tip: Re-run with -GameDir `"$($runnerCandidates[0].Dir)`" to install into your DX12 runner folder." -ForegroundColor Cyan
+            }
+            throw "WRONG FOLDER -- '$Dir' is the raw game files folder (MicrosoftGame.Config / .rpf detected with no Windows DX12 .exe), NOT your launcher / runner folder! Pass your Windows DX12 runner folder (the folder with your runner .exe or its \bin\ subfolder) to -GameDir instead."
+        }
+
+        Write-Host "     [B] Browse again for your LAUNCHER / RUNNER folder" -ForegroundColor White
+        Write-Host "     [Q] Cancel install" -ForegroundColor DarkGray
+        Write-Host ""
+        $prompt = if ($runnerCandidates.Count -gt 0) {
+            "  Press Enter for [1], enter a number [1-$($runnerCandidates.Count)], [B]rowse again, or [Q]uit"
+        } else {
+            "  Press [B] to browse for your LAUNCHER / RUNNER folder, or [Q] to cancel"
+        }
+        $ans = (Read-Host $prompt).Trim()
+        if ($ans -ieq "Q") {
+            throw "Install cancelled. Re-run Install-Menyoo.cmd and select your Windows DX12 launcher / runner folder (NOT your raw game files folder)."
+        } elseif ((-not $ans) -and ($runnerCandidates.Count -gt 0)) {
+            $Dir = $runnerCandidates[0].Dir
+            Write-Host "  [Redirect] Installing into: $Dir" -ForegroundColor Green
+        } elseif (($ans -match '^\d+$') -and ([int]$ans -ge 1) -and ([int]$ans -le $runnerCandidates.Count)) {
+            $Dir = $runnerCandidates[[int]$ans - 1].Dir
+            Write-Host "  [Redirect] Installing into: $Dir" -ForegroundColor Green
+        } else {
+            $rePicked = Pick-FolderDialog "Select your LAUNCHER / RUNNER folder (NOT your raw game files folder!)"
+            if (-not $rePicked) {
+                $rePicked = (Read-Host "  Paste your LAUNCHER / RUNNER folder path (or leave blank to cancel)").Trim()
+            }
+            if (-not $rePicked) {
+                throw "Install cancelled. Re-run Install-Menyoo.cmd and select your Windows DX12 launcher / runner folder (NOT your raw game files folder)."
+            }
+            $rePicked = $rePicked.Trim().Trim('"')
+            if ($rePicked.Length -gt 3) { $rePicked = $rePicked.TrimEnd('\', '/') }
+            if (-not (Test-Path -LiteralPath $rePicked -PathType Container)) {
+                throw "Folder not found: '$rePicked'"
+            }
+            $Dir = (Resolve-Path -LiteralPath $rePicked).Path
+        }
+    }
 
     if ($dx12Exes.Count -eq 0 -and (-not $hasD3D12Core)) {
         $companions = @(Find-CompanionDx12EngineDirs $Dir)
@@ -1329,18 +1432,15 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
             }
             # Refresh checks for the resolved target folder
             $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
+            $hasRpfFiles  = Test-HasRpfFiles $Dir
             $hasD3D12Core = (Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))
             $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
             $dx12Exes = @($exes | Where-Object { Test-ExeImportsDx12 $_.FullName })
         }
     }
 
-    if ($hasMsGameCfg) {
-        Write-Host ""
-        Write-Host "  [!] WARNING: MicrosoftGame.Config detected in '$Dir'!" -ForegroundColor Yellow
-        Write-Host "      If you launch this game through a PC runner/emulator," -ForegroundColor Yellow
-        Write-Host "      you MUST install dxgi.dll into the RUNNER .exe folder (NOT the game data folder)!" -ForegroundColor Yellow
-        Write-Host ""
+    if (($hasMsGameCfg -or $hasRpfFiles) -and ($dx12Exes.Count -eq 0) -and (-not $hasD3D12Core)) {
+        throw "WRONG FOLDER -- '$Dir' is the raw game files folder (MicrosoftGame.Config / .rpf detected with no Windows DX12 .exe), NOT your launcher / runner folder! Install Menyoo into your Windows DX12 runner folder (the folder with your runner .exe or its \bin\ subfolder) instead."
     } elseif ($exes.Count -eq 0) {
         Write-Host ""
         Write-Host "  [!] WARNING: No .exe found in '$Dir'!" -ForegroundColor Yellow
@@ -1803,6 +1903,8 @@ function Invoke-InteractiveUninstall {
 function Find-AutoDetectedDx12Targets {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $results = New-Object System.Collections.ArrayList
+    $skipExeRx = '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper|chrome|msedge|firefox|brave|opera|discord|code|antigravity|obs64|steamwebhelper|explorer|dwm|taskmgr|powershell|pwsh|cmd|wt|conhost|nvidia|nvcontainer|radeon|amdsoftware|radeonsoftware|electron|spotify|teams|slack|zoom|notion|onedrive|searchhost|shellexperiencehost|startmenuexperiencehost|widgets|webview|msedgewebview2|gamebar|runtimebroker|svchost|lsass|csrss|services|blender|gimp|vlc)'
+    $skipDirRx = '^(\.|Menyoo-DX12|menyoo-dx12|menyooStuff|Windows|ProgramData|\$Recycle\.Bin|System Volume Information|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|node_modules|probes|scratch|target|dist|Discord|Antigravity|OneDrive|ElevatedDiagnostics|ConnectedDevicesPlatform|Comms|Publishers|SquirrelTemp|MenyooDX12)'
 
     $tryCandidate = {
         param([string]$CandDir, [bool]$IsUpgradeHint = $false)
@@ -1810,9 +1912,10 @@ function Find-AutoDetectedDx12Targets {
         try { $norm = (Resolve-Path -LiteralPath $CandDir).Path } catch { return }
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($norm.StartsWith("$RepoRoot\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
+        if ((-not $IsUpgradeHint) -and ($norm -match '^[A-Za-z]:\\(Windows|ProgramData|\$Recycle\.Bin|System Volume Information)(\\|$)')) { return }
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)' } |
+            Where-Object { $_.Name -notmatch $skipExeRx } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 6 |
             Where-Object { Test-ExeImportsDx12 $_.FullName })
@@ -1830,20 +1933,32 @@ function Find-AutoDetectedDx12Targets {
     }
 
     $scanShallowRoot = {
-        param([string]$Root)
+        param([string]$Root, [int]$MaxDepth = 1)
         if (-not $Root -or (-not (Test-Path -LiteralPath $Root -PathType Container))) { return }
         & $tryCandidate $Root $false
         foreach ($sub in @("bin", "bin\x64", "engine", "Binaries\Win64")) {
             & $tryCandidate (Join-Path $Root $sub) $false
         }
         $kids = @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^(\.|Menyoo-DX12|menyoo-dx12|menyooStuff|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|node_modules|probes|scratch|target|dist)' } |
+            Where-Object { $_.Name -notmatch $skipDirRx } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 25)
         foreach ($k in $kids) {
             & $tryCandidate $k.FullName $false
             foreach ($sub in @("bin", "bin\x64", "engine", "Binaries\Win64")) {
                 & $tryCandidate (Join-Path $k.FullName $sub) $false
+            }
+            if ($MaxDepth -ge 2) {
+                $grandKids = @(Get-ChildItem -LiteralPath $k.FullName -Directory -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -notmatch $skipDirRx -and $_.Name -notmatch '^(bin|engine|Binaries|x64|update|data|dlcpacks|common|assets|textures|shaders|logs|cache|saves)$' } |
+                    Sort-Object LastWriteTime -Descending |
+                    Select-Object -First 10)
+                foreach ($gk in $grandKids) {
+                    & $tryCandidate $gk.FullName $false
+                    foreach ($sub in @("bin", "bin\x64", "engine")) {
+                        & $tryCandidate (Join-Path $gk.FullName $sub) $false
+                    }
+                }
             }
         }
     }
@@ -1853,26 +1968,52 @@ function Find-AutoDetectedDx12Targets {
         & $tryCandidate $prev $true
     }
 
-    # 2. Sibling folders next to the unzipped Release package (many users unzip inside Downloads\ or Games\).
+    # 2. Currently running non-system DX12 processes (instant match if runner is already open!).
+    try {
+        $winDir = if ($env:WINDIR) { $env:WINDIR } else { "C:\Windows" }
+        $procs = @(Get-CimInstance Win32_Process -Property ExecutablePath -ErrorAction SilentlyContinue)
+        foreach ($p in $procs) {
+            $ep = $p.ExecutablePath
+            if (-not $ep) { continue }
+            if ($ep.StartsWith("$winDir\", [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($ep -match '^[A-Za-z]:\\(Program Files|Program Files \(x86\)|ProgramData)\\') { continue }
+            if ($ep -match '\\AppData\\(Local|Roaming)\\(Programs|Microsoft|Google|Mozilla|Discord|NVIDIA|AMD|Intel|Antigravity|Spotify|Slack|Teams|OneDrive|Packages)\\') { continue }
+            $exeLeaf = [System.IO.Path]::GetFileName($ep)
+            if ($exeLeaf -match $skipExeRx) { continue }
+            $procDir = Split-Path -Parent $ep
+            if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-ExeImportsDx12 $ep)) {
+                & $tryCandidate $procDir $false
+            }
+        }
+    } catch {}
+
+    # 3. Sibling folders next to the unzipped Release package (many users unzip inside Downloads\ or Games\).
     $repoParent = Split-Path -Parent $RepoRoot
     if ($repoParent -and (Test-Path -LiteralPath $repoParent -PathType Container)) {
-        & $scanShallowRoot $repoParent
+        & $scanShallowRoot $repoParent 1
     }
 
-    # 3. Standard user Downloads and Desktop folders (1-level folders + their \bin and \engine subfolders).
+    # 4. Standard user Downloads, Desktop, and Documents folders (1-2 levels deep + \bin).
     if ($env:USERPROFILE) {
-        foreach ($uSub in @("Downloads", "Desktop")) {
+        foreach ($uSub in @("Downloads", "Desktop", "Documents")) {
             $uDir = Join-Path $env:USERPROFILE $uSub
             if (Test-Path -LiteralPath $uDir -PathType Container) {
-                & $scanShallowRoot $uDir
+                & $scanShallowRoot $uDir 2
             }
         }
     }
 
-    # 4. Companion engine folders configured under %LOCALAPPDATA% / %APPDATA%.
+    # 5. Common top-level game / launcher folders (1-2 levels deep + \bin).
+    foreach ($topRoot in @("C:\Games", "D:\Games", "C:\LAUNCHERS", "D:\LAUNCHERS")) {
+        if (Test-Path -LiteralPath $topRoot -PathType Container) {
+            & $scanShallowRoot $topRoot 2
+        }
+    }
+
+    # 6. Companion engine folders configured under %LOCALAPPDATA%.
     if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
         foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^(\.|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|MenyooDX12|ElevatedDiagnostics|ConnectedDevicesPlatform|Comms|Publishers|SquirrelTemp|OneDrive)' } |
+            Where-Object { $_.Name -notmatch $skipDirRx } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 80)) {
             foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "target\release")) {
@@ -1886,12 +2027,14 @@ function Find-AutoDetectedDx12Targets {
 }
 
 function Invoke-InteractiveInstall {
-    Write-Host "  Scanning for DirectX 12 game / runner .exe folders..." -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  Select your LAUNCHER / RUNNER folder (NOT your raw game files folder)!" -ForegroundColor Yellow
+    Write-Host "  Scanning for DirectX 12 launcher / runner .exe folders..." -ForegroundColor Cyan
     $targets = @(Find-AutoDetectedDx12Targets)
     $picked = ""
     if ($targets.Count -gt 0) {
         Write-Host ""
-        Write-Host "  Auto-detected DirectX 12 game / runner folder(s):" -ForegroundColor Green
+        Write-Host "  Auto-detected DirectX 12 launcher / runner folder(s):" -ForegroundColor Green
         for ($i = 0; $i -lt $targets.Count; $i++) {
             $t = $targets[$i]
             $badge = if ($t.Installed) { " [Existing Install - Upgrade]" } else { "" }
@@ -1911,12 +2054,12 @@ function Invoke-InteractiveInstall {
     }
     if (-not $picked) {
         Write-Host ""
-        Write-Host "  Pick the EXACT folder containing your game or runner .exe" -ForegroundColor Cyan
+        Write-Host "  Pick your LAUNCHER / RUNNER folder (NOT your raw game files folder!)" -ForegroundColor Cyan
         Write-Host "  (Tip: if your runner's .exe lives inside a '\bin\' subfolder, pick that '\bin\' folder --" -ForegroundColor DarkGray
         Write-Host "        or pick the parent folder and the installer will auto-redirect into '\bin\'!)" -ForegroundColor DarkGray
-        $picked = Pick-FolderDialog "Select the EXACT folder containing your DirectX 12 game or runner .exe (e.g. ...\bin\)"
+        $picked = Pick-FolderDialog "Select your LAUNCHER / RUNNER folder (NOT your raw game files folder!)"
         if (-not $picked) {
-            $picked = Read-Host "  Paste the folder path containing your .exe"
+            $picked = Read-Host "  Paste your LAUNCHER / RUNNER folder path (NOT raw game files)"
         }
     }
     Install-IntoGameFolder $picked $true
