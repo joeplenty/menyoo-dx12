@@ -2,6 +2,26 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.7 — Persistent Over-Cap Cash Across Save/Reload, Personal & Mission Vehicle Protection (`#46`), Base-Body Detail & Grooming Protection (`#38`), Multi-Mod Hook Chaining & Controller Polish
+
+### Schema v47 (`SavegameInventoryV2/V1::PostLoad` Pre-Hooks, `3,538 × 6` Language Packs, Plugin SDK v3, Zero Static `d3d12.dll` Import)
+- **Persistent Over-Cap Cash & Savings Across Save/Reload (`src/hook.rs`, `src/trainer.rs`):**
+  - Added reversible 19-byte save-load inventory pre-hooks (`SavegameInventoryV2::PostLoad` and `SavegameInventoryV1::PostLoad`) plus early-boot catalog cap sync. Vanilla saves stay 100% untouched, while over-cap pocket, wallet, and phone savings balances above the default `$20,000` cap are preserved cleanly across save and reload instead of clamping back down on load.
+- **Personal & Mission Vehicle Spawn Protection (Issue `#46` — `src/hook.rs`):**
+  - Removed the `[CVehicle + 0xE8]` `m_nPopType` bit mutation from **Unlock All Cars** that demoted personal and mission vehicles, and guarded background sweeps during active cutscenes and on unboarded personal/mission vehicles so mission cutscenes and personal vehicle spawning never stall.
+- **Character Strip Base-Body Details & Grooming Protection (Issue `#38` — `src/hook.rs`):**
+  - Restored native protagonist base-body fallback on already-bare protagonists, fixed `model_hash64`-first gender resolution for model-swapped characters, protected all 5 grooming categories (hair, beard, hair color, mustache, stubble) plus all 140 dynamic tattoo categories during strip, and enabled catalog-`0` fallback in the MetaPed item queue for non-protagonist detail overlays.
+- **Universal Multi-Mod Coexistence, Live Attach Diagnostics & `causeway.exe` Auto-Detection (`src/lib.rs`, `src/hook.rs`, `src/menu.rs`, `proxy/src/lib.rs`, `scripts/install.ps1`):**
+  - Upgraded PE detection to scan `MEM_IMAGE`, `MEM_MAPPED`, and `MEM_PRIVATE` regions (tolerating `PAGE_NOACCESS` or wiped headers) using multi-anchor verification (`>= 2` independent unhooked `RvaTable` callsites), added clean `E8` tick-hook chaining so companion DX12 mods/proxies coexist without dropping Menyoo into Universal Mode, kept attach scanning active indefinitely (2 s backoff), and added early ~5 s diagnostic logging in `menyoo_proxy.log`.
+  - Fixed the **Session & Game Info** header (no longer shows `Players` in Universal/pre-hook mode), replaced misleading `None (Universal Mode)` text on embedded-RVA builds with live **RVA Trainer Map** and **Trainer Attach** status rows, updated the Plugins section label to SDK v3, and synced all 6 language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,538 / 3,538** keys (100% parity).
+  - Updated `scripts/install.ps1` to auto-detect `causeway.exe` directly alongside generic PE DX12 import checks and automatically detect and redirect out of `D3D12\` Agility SDK subfolders up to the parent runner `.exe` folder.
+- **Controller & Vehicle Polish (`src/lib.rs`, `src/hook.rs`):**
+  - Unconditionally rejected axis-less (`num_axes < 2`) WinMM devices in both slot and POV filtering, eliminating stuck phantom D-Pad Up scrolling on GameSir controllers.
+  - Added a lock-free rising-edge latch (`PENDING_PAD_OPEN_COMBO` with cross-backend cooldown) and refined XInput/WinMM arbitration so rapid PS5 DualSense `R1 + D-Pad Down` taps reliably open the closed menu.
+  - **Auto-Repair** now checks live vehicle health before calling `SET_VEHICLE_FIXED` (stopping in-car phone animations from flipping up and down on undamaged cars), and **Upgrade Everything** applies its tire grip multiplier strictly to the current vehicle instead of globally locking vehicle handling.
+
+---
+
 ## v3.3.6 — Reliable Waypoint Teleport & Map Fix (`#23`), Native Cheats, No Recoil, Dismemberment Filters, Clean Vehicle Mods, NPC Body Fix (`#38`), Late-Attach DX12 Discovery & Plugin SDK v3
 
 ### Schema v46 (`301` Globals, `228` Offsets, `121` Hooks, `628` Functions, `211` Mod Categories, `3,521 × 6` Language Packs, Plugin SDK v3, Zero Static `d3d12.dll` Import)

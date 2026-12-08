@@ -241,12 +241,12 @@ function Ensure-Built {
         Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Red
         Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Red
         Write-Host "   Also do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or" -ForegroundColor White
-        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from" -ForegroundColor White
+        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from" -ForegroundColor White
         Write-Host "   Releases instead (or check if Windows Defender quarantined 'dxgi.dll')." -ForegroundColor White
         Write-Host ""
         Write-Host "   The public GitHub source archive contains only the open-source Plugin SDK," -ForegroundColor Gray
         Write-Host "   scripts, languages & installer -- prebuilt 'dxgi.dll' is inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.6-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+        Write-Host "     -> Menyoo-DX12-v3.3.7-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
         if (-not $NonInteractive) {
@@ -255,7 +255,7 @@ function Ensure-Built {
                 try { Start-Process $releasesUrl } catch {}
             }
         }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from $releasesUrl and extract it first."
+        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from $releasesUrl and extract it first."
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -279,7 +279,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.6-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
+        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
     }
     Write-Host "[Build] Building dxgi.dll + menyoo-preview.exe (cargo build --release)..." -ForegroundColor Green
     Push-Location $RepoRoot
@@ -509,6 +509,13 @@ function Test-ExeImportsDx12([string]$ExePath) {
     }
 }
 
+function Test-IsDx12RunnerExe([string]$ExePath) {
+    if (-not $ExePath -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) { return $false }
+    $leaf = [System.IO.Path]::GetFileName($ExePath)
+    if ($leaf -ieq "causeway.exe") { return $true }
+    return (Test-ExeImportsDx12 $ExePath)
+}
+
 function Find-CompanionDx12EngineDirs([string]$PickedDir) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $found = New-Object System.Collections.ArrayList
@@ -522,9 +529,9 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)' } |
-            Sort-Object LastWriteTime -Descending |
+            Sort-Object @{ Expression = { if ($_.Name -ieq "causeway.exe") { 0 } else { 1 } } }, @{ Expression = { $_.LastWriteTime }; Descending = $true } |
             Select-Object -First 8 |
-            Where-Object { Test-ExeImportsDx12 $_.FullName })
+            Where-Object { Test-IsDx12RunnerExe $_.FullName })
         if ($dxExes.Count -gt 0) {
             [void]$seen.Add($norm)
             $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
@@ -551,6 +558,16 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
                     & $checkDir (Join-Path $proj.FullName $prof)
                 }
             }
+        }
+    }
+
+    # 0. If user picked a D3D12\ Agility SDK subfolder (D3D12Core.dll with no .exe), check its parent runner folder first!
+    $pickedLeaf = Split-Path -Leaf $PickedDir
+    $pickedHasD3D12Core = Test-Path -LiteralPath (Join-Path $PickedDir "D3D12Core.dll") -PathType Leaf
+    if (($pickedLeaf -ieq "D3D12") -or $pickedHasD3D12Core) {
+        $pickedParent = Split-Path -Parent $PickedDir
+        if ($pickedParent -and $pickedParent.Length -gt 3) {
+            & $checkDir $pickedParent
         }
     }
 
@@ -1315,9 +1332,9 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     while ($true) {
         $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
         $hasRpfFiles  = Test-HasRpfFiles $Dir
-        $hasD3D12Core = (Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))
         $exes         = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-        $dx12Exes     = @($exes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+        $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($exes.Count -gt 0)
+        $dx12Exes     = @($exes | Where-Object { Test-IsDx12RunnerExe $_.FullName })
         $isRawGameData = ($hasMsGameCfg -or $hasRpfFiles) -and ($dx12Exes.Count -eq 0) -and (-not $hasD3D12Core)
         if (-not $isRawGameData) { break }
 
@@ -1392,10 +1409,14 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     }
 
     if ($dx12Exes.Count -eq 0 -and (-not $hasD3D12Core)) {
+        $isD3D12Subdir = (((Split-Path -Leaf $Dir) -ieq "D3D12") -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll") -PathType Leaf)) -and ($exes.Count -eq 0)
         $companions = @(Find-CompanionDx12EngineDirs $Dir)
         if ($companions.Count -gt 0) {
             Write-Host ""
-            if ($exes.Count -eq 0) {
+            if ($isD3D12Subdir) {
+                Write-Host "  [!] D3D12\ AGILITY SDK SUBFOLDER DETECTED: '$Dir'" -ForegroundColor Yellow
+                Write-Host "      dxgi.dll MUST go in the parent runner folder next to your .exe (NOT inside D3D12\)!" -ForegroundColor Yellow
+            } elseif ($exes.Count -eq 0) {
                 Write-Host "  [!] PARENT FOLDER DETECTED: '$Dir'" -ForegroundColor Yellow
                 Write-Host "      No .exe was found directly in this folder -- dxgi.dll MUST go inside the .exe subfolder!" -ForegroundColor Yellow
                 Write-Host "      (For example, if your runner lives inside a '\bin\' subfolder, pick that '\bin\' folder.)" -ForegroundColor Yellow
@@ -1433,9 +1454,9 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
             # Refresh checks for the resolved target folder
             $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
             $hasRpfFiles  = Test-HasRpfFiles $Dir
-            $hasD3D12Core = (Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))
             $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-            $dx12Exes = @($exes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+            $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($exes.Count -gt 0)
+            $dx12Exes = @($exes | Where-Object { Test-IsDx12RunnerExe $_.FullName })
         }
     }
 
@@ -1916,9 +1937,9 @@ function Find-AutoDetectedDx12Targets {
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch $skipExeRx } |
-            Sort-Object LastWriteTime -Descending |
+            Sort-Object @{ Expression = { if ($_.Name -ieq "causeway.exe") { 0 } else { 1 } } }, @{ Expression = { $_.LastWriteTime }; Descending = $true } |
             Select-Object -First 6 |
-            Where-Object { Test-ExeImportsDx12 $_.FullName })
+            Where-Object { Test-IsDx12RunnerExe $_.FullName })
         if ($dxExes.Count -gt 0) {
             [void]$seen.Add($norm)
             $installed = $IsUpgradeHint -or (Test-HasMenyooInstall $norm)
@@ -1981,7 +2002,7 @@ function Find-AutoDetectedDx12Targets {
             $exeLeaf = [System.IO.Path]::GetFileName($ep)
             if ($exeLeaf -match $skipExeRx) { continue }
             $procDir = Split-Path -Parent $ep
-            if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-ExeImportsDx12 $ep)) {
+            if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-IsDx12RunnerExe $ep)) {
                 & $tryCandidate $procDir $false
             }
         }
