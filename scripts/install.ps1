@@ -241,12 +241,12 @@ function Ensure-Built {
         Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Red
         Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Red
         Write-Host "   Also do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or" -ForegroundColor White
-        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from" -ForegroundColor White
+        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from" -ForegroundColor White
         Write-Host "   Releases instead (or check if Windows Defender quarantined 'dxgi.dll')." -ForegroundColor White
         Write-Host ""
         Write-Host "   The public GitHub source archive contains only the open-source Plugin SDK," -ForegroundColor Gray
         Write-Host "   scripts, languages & installer -- prebuilt 'dxgi.dll' is inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.7-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+        Write-Host "     -> Menyoo-DX12-v3.3.8-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
         if (-not $NonInteractive) {
@@ -255,7 +255,7 @@ function Ensure-Built {
                 try { Start-Process $releasesUrl } catch {}
             }
         }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from $releasesUrl and extract it first."
+        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from $releasesUrl and extract it first."
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -279,7 +279,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.7-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
+        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
     }
     Write-Host "[Build] Building dxgi.dll + menyoo-preview.exe (cargo build --release)..." -ForegroundColor Green
     Push-Location $RepoRoot
@@ -509,13 +509,6 @@ function Test-ExeImportsDx12([string]$ExePath) {
     }
 }
 
-function Test-IsDx12RunnerExe([string]$ExePath) {
-    if (-not $ExePath -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) { return $false }
-    $leaf = [System.IO.Path]::GetFileName($ExePath)
-    if ($leaf -ieq "causeway.exe") { return $true }
-    return (Test-ExeImportsDx12 $ExePath)
-}
-
 function Find-CompanionDx12EngineDirs([string]$PickedDir) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $found = New-Object System.Collections.ArrayList
@@ -528,10 +521,13 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)' } |
-            Sort-Object @{ Expression = { if ($_.Name -ieq "causeway.exe") { 0 } else { 1 } } }, @{ Expression = { $_.LastWriteTime }; Descending = $true } |
+            Where-Object {
+                ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
+                ($_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$')
+            } |
+            Sort-Object LastWriteTime -Descending |
             Select-Object -First 8 |
-            Where-Object { Test-IsDx12RunnerExe $_.FullName })
+            Where-Object { Test-ExeImportsDx12 $_.FullName })
         if ($dxExes.Count -gt 0) {
             [void]$seen.Add($norm)
             $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
@@ -549,6 +545,15 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "probes", "target\release", "target\diagfast", "target\diag")) {
             $d = if ($sub) { Join-Path $Root $sub } else { $Root }
             & $checkDir $d
+        }
+        foreach ($verContainer in @("builds", "versions", "runtime")) {
+            $vcDir = Join-Path $Root $verContainer
+            if (Test-Path -LiteralPath $vcDir -PathType Container) {
+                foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 8)) {
+                    & $checkDir $verSub.FullName
+                    & $checkDir (Join-Path $verSub.FullName "bin")
+                }
+            }
         }
         $targetDir = Join-Path $Root "target"
         if (Test-Path -LiteralPath $targetDir -PathType Container) {
@@ -819,14 +824,16 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
     }
 
-    # Optional Portrait Info Cards add-on pack (PR #10: menyooStuff\Cards or assets\Cards)
+    # Bundled Portrait Info Cards pack (menyooStuff\Cards or assets\Cards)
     $srcCards = @(
         "$RepoRoot\menyooStuff\Cards",
         "$RepoRoot\assets\Cards"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcCards) {
+        $cardPngs = @(Get-ChildItem -LiteralPath $srcCards -Filter "*.png" -Recurse -File -ErrorAction SilentlyContinue)
+        Write-Host "[Cards] Installing $($cardPngs.Count) Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
         Copy-TreeLiteral $srcCards "$TargetStuff\Cards"
-        Write-Host "[Cards] Installed optional Portrait Info Cards pack: $TargetStuff\Cards (enable Settings -> Show Item Preview PNGs in-game)" -ForegroundColor Green
+        Write-Host "[Cards] Installed $($cardPngs.Count) Portrait Info Cards in $TargetStuff\Cards (enabled by default; toggle under Settings -> Show Item Preview PNGs)." -ForegroundColor Green
     }
 
     $srcCfg = @(
@@ -1070,7 +1077,39 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
         try {
             $fi = Get-Item -LiteralPath $menuPath -Force -ErrorAction Stop
             if ($fi.Length -le 0 -or $fi.Length -gt 1MB) { continue }
-            $raw = [System.IO.File]::ReadAllText($menuPath, [System.Text.Encoding]::UTF8)
+            $rawBytes = [System.IO.File]::ReadAllBytes($menuPath)
+            if ($null -eq $rawBytes -or $rawBytes.Length -eq 0) { continue }
+
+            # Detect BOM & decode faithfully; always write patched .ps1 files with UTF-16 BOM (if UTF-16)
+            # or UTF-8 WITH BOM (EF BB BF) so Windows PowerShell 5.1 never misreads UTF-8 punctuation
+            # (e.g. em-dash E2 80 94 where 0x94 becomes a smart closing quote in Windows-1252!).
+            $isUtf16Le = ($rawBytes.Length -ge 2 -and $rawBytes[0] -eq 0xFF -and $rawBytes[1] -eq 0xFE)
+            $isUtf16Be = ($rawBytes.Length -ge 2 -and $rawBytes[0] -eq 0xFE -and $rawBytes[1] -eq 0xFF)
+            $isUtf8Bom = ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF)
+            $hasBom = $isUtf16Le -or $isUtf16Be -or $isUtf8Bom
+            $hasNonAscii = $false
+            for ($bi = 0; $bi -lt $rawBytes.Length; $bi++) {
+                if ($rawBytes[$bi] -ge 0x80) { $hasNonAscii = $true; break }
+            }
+
+            if ($isUtf16Le) {
+                $raw = [System.Text.Encoding]::Unicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+                $writeEncoding = New-Object System.Text.UnicodeEncoding($false, $true)
+            } elseif ($isUtf16Be) {
+                $raw = [System.Text.Encoding]::BigEndianUnicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+                $writeEncoding = New-Object System.Text.UnicodeEncoding($true, $true)
+            } elseif ($isUtf8Bom) {
+                $raw = [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
+                $writeEncoding = New-Object System.Text.UTF8Encoding($true)
+            } else {
+                try {
+                    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+                    $raw = $strictUtf8.GetString($rawBytes)
+                } catch {
+                    $raw = [System.Text.Encoding]::Default.GetString($rawBytes)
+                }
+                $writeEncoding = New-Object System.Text.UTF8Encoding($true)
+            }
             if (-not $raw) { continue }
 
             $tokens = $null
@@ -1127,9 +1166,32 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
             }
 
             if ($hits.Count -eq 0) {
-                if (($raw -match '\[Menyoo DX12\]') -and (Test-Path -LiteralPath "$menuPath.menyoo.bak" -PathType Leaf)) {
+                $bakPath = "$menuPath.menyoo.bak"
+                if ($raw -match '\[Menyoo DX12\]') {
+                    # Auto-heal previously patched BOM-less .ps1 files that contain non-ASCII UTF-8 bytes
+                    # or fail Windows PowerShell 5.1 disk parsing (Parser::ParseFile).
+                    $curDiskTok = $null
+                    $curDiskErr = $null
+                    [void][System.Management.Automation.Language.Parser]::ParseFile($menuPath, [ref]$curDiskTok, [ref]$curDiskErr)
+                    $needsBomHeal = ((-not $hasBom) -and $hasNonAscii) -or ($curDiskErr -and $curDiskErr.Count -gt 0)
+                    if ($needsBomHeal) {
+                        if ($fi.IsReadOnly) { $fi.IsReadOnly = $false }
+                        [System.IO.File]::WriteAllText($menuPath, $raw, $writeEncoding)
+                        $healTok = $null
+                        $healErr = $null
+                        [void][System.Management.Automation.Language.Parser]::ParseFile($menuPath, [ref]$healTok, [ref]$healErr)
+                        if ($healErr -and $healErr.Count -gt 0) {
+                            if (Test-Path -LiteralPath $bakPath -PathType Leaf) {
+                                Copy-Item -LiteralPath $bakPath -Destination $menuPath -Force
+                            }
+                            Write-Host "[Launcher] WARNING: Auto-heal parse check failed on $menuPath ($($healErr.Count) error(s)); restored original from $(Split-Path -Leaf $bakPath)." -ForegroundColor Yellow
+                            continue
+                        }
+                        Write-Host "[Launcher] Repaired UTF-8 BOM encoding in previously guarded $menuPath (PowerShell 5.1 parse verified: 0 errors)." -ForegroundColor Green
+                    } elseif (Test-Path -LiteralPath $bakPath -PathType Leaf) {
+                        Write-Host "[Launcher] $menuPath is already guarded to preserve Menyoo dxgi.dll." -ForegroundColor Green
+                    }
                     if ($recSeen.Add($menuPath)) { $recorded.Add($menuPath) }
-                    Write-Host "[Launcher] $menuPath is already guarded to preserve Menyoo dxgi.dll." -ForegroundColor Green
                 }
                 continue
             }
@@ -1185,11 +1247,30 @@ function Protect-LauncherMenuPs1Dxgi([string]$TargetDir, [string]$StuffDir) {
             }
 
             $bakPath = "$menuPath.menyoo.bak"
+            $createdNewBak = $false
             if (-not (Test-Path -LiteralPath $bakPath -PathType Leaf)) {
                 Copy-Item -LiteralPath $menuPath -Destination $bakPath -Force
+                $createdNewBak = $true
             }
             if ($fi.IsReadOnly) { $fi.IsReadOnly = $false }
-            [System.IO.File]::WriteAllText($menuPath, $patched, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($menuPath, $patched, $writeEncoding)
+
+            # Mandatory post-write PowerShell 5.1 disk AST verification with automatic rollback on any parse error.
+            $diskTok = $null
+            $diskErr = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($menuPath, [ref]$diskTok, [ref]$diskErr)
+            if ($diskErr -and $diskErr.Count -gt 0) {
+                if (Test-Path -LiteralPath $bakPath -PathType Leaf) {
+                    if ($createdNewBak) {
+                        Move-Item -LiteralPath $bakPath -Destination $menuPath -Force
+                    } else {
+                        Copy-Item -LiteralPath $bakPath -Destination $menuPath -Force
+                    }
+                }
+                Write-Host "[Launcher] WARNING: Post-write PowerShell 5.1 parse check failed on $menuPath ($($diskErr.Count) error(s)); rolled back cleanly to original." -ForegroundColor Yellow
+                continue
+            }
+
             if ($recSeen.Add($menuPath)) { $recorded.Add($menuPath) }
             Write-Host "[Launcher] Guarded $($edits.Count) dxgi.dll auto-delete rule(s) in $menuPath (backup: $(Split-Path -Leaf $bakPath); restored on uninstall)." -ForegroundColor Green
         } catch {
@@ -1333,8 +1414,9 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
         $hasRpfFiles  = Test-HasRpfFiles $Dir
         $exes         = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-        $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($exes.Count -gt 0)
-        $dx12Exes     = @($exes | Where-Object { Test-IsDx12RunnerExe $_.FullName })
+        $nonWrapExes  = @($exes | Where-Object { $_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$' })
+        $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($nonWrapExes.Count -gt 0)
+        $dx12Exes     = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
         $isRawGameData = ($hasMsGameCfg -or $hasRpfFiles) -and ($dx12Exes.Count -eq 0) -and (-not $hasD3D12Core)
         if (-not $isRawGameData) { break }
 
@@ -1455,8 +1537,9 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
             $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
             $hasRpfFiles  = Test-HasRpfFiles $Dir
             $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-            $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($exes.Count -gt 0)
-            $dx12Exes = @($exes | Where-Object { Test-IsDx12RunnerExe $_.FullName })
+            $nonWrapExes = @($exes | Where-Object { $_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$' })
+            $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($nonWrapExes.Count -gt 0)
+            $dx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
         }
     }
 
@@ -1936,10 +2019,10 @@ function Find-AutoDetectedDx12Targets {
         if ((-not $IsUpgradeHint) -and ($norm -match '^[A-Za-z]:\\(Windows|ProgramData|\$Recycle\.Bin|System Volume Information)(\\|$)')) { return }
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch $skipExeRx } |
-            Sort-Object @{ Expression = { if ($_.Name -ieq "causeway.exe") { 0 } else { 1 } } }, @{ Expression = { $_.LastWriteTime }; Descending = $true } |
+            Where-Object { ($_.Name -notmatch $skipExeRx) -and ($_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$') } |
+            Sort-Object LastWriteTime -Descending |
             Select-Object -First 6 |
-            Where-Object { Test-IsDx12RunnerExe $_.FullName })
+            Where-Object { Test-ExeImportsDx12 $_.FullName })
         if ($dxExes.Count -gt 0) {
             [void]$seen.Add($norm)
             $installed = $IsUpgradeHint -or (Test-HasMenyooInstall $norm)
@@ -2000,9 +2083,9 @@ function Find-AutoDetectedDx12Targets {
             if ($ep -match '^[A-Za-z]:\\(Program Files|Program Files \(x86\)|ProgramData)\\') { continue }
             if ($ep -match '\\AppData\\(Local|Roaming)\\(Programs|Microsoft|Google|Mozilla|Discord|NVIDIA|AMD|Intel|Antigravity|Spotify|Slack|Teams|OneDrive|Packages)\\') { continue }
             $exeLeaf = [System.IO.Path]::GetFileName($ep)
-            if ($exeLeaf -match $skipExeRx) { continue }
+            if (($exeLeaf -match $skipExeRx) -or ($exeLeaf -match '(?i)(-launcher|launcher-setup|setup)\.exe$')) { continue }
             $procDir = Split-Path -Parent $ep
-            if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-IsDx12RunnerExe $ep)) {
+            if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-ExeImportsDx12 $ep)) {
                 & $tryCandidate $procDir $false
             }
         }
@@ -2031,7 +2114,7 @@ function Find-AutoDetectedDx12Targets {
         }
     }
 
-    # 6. Companion engine folders configured under %LOCALAPPDATA%.
+    # 6. Companion engine folders configured under %LOCALAPPDATA% (including versioned builds\*, versions\*, runtime\*).
     if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
         foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch $skipDirRx } |
@@ -2040,6 +2123,15 @@ function Find-AutoDetectedDx12Targets {
             foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "target\release")) {
                 $d = if ($sub) { Join-Path $appDir.FullName $sub } else { $appDir.FullName }
                 & $tryCandidate $d $false
+            }
+            foreach ($verContainer in @("builds", "versions", "runtime")) {
+                $vcDir = Join-Path $appDir.FullName $verContainer
+                if (Test-Path -LiteralPath $vcDir -PathType Container) {
+                    foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
+                        & $tryCandidate $verSub.FullName $false
+                        & $tryCandidate (Join-Path $verSub.FullName "bin") $false
+                    }
+                }
             }
         }
     }

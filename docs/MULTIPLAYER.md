@@ -40,6 +40,14 @@ The networking protocol (`crates/menyoo-mp-proto`) and relay server (`crates/men
 - **Chat & Compass:** Press **`T`** anytime while connected for live text chat. Screen-edge arrows point toward friends, mission objectives, and race finishes.
 - **Solo Test:** Toggle **`Loopback Test Peer ([::1] IPv6)`** to test locally on one PC.
 
+## Stability & Performance (`v3.3.8`)
+
+- **Crash-Hardened 60 Hz Sync:** Live-pool guards protect every remote vehicle, player, seat, damage, and ragdoll update, paired with a 250 m streaming bubble and safe player-detach before removing ride-along vehicles.
+- **Smooth Remote Players & Visible Peer Vehicles:** Remote characters stay locked out of ambient panic/flee AI with smooth velocity-predicted locomotion and automatic model streaming, while peer vehicles use dedicated streaming slots, full 3D orientation sync, and automatic **`Board Friend's Car`** retry once a vehicle finishes loading.
+- **Reliable PvP & Unkillable God Mode:** Host **`Friendly Fire`** state syncs cleanly to clients with reliable deduplicated hit packets and death/respawn state sync, while enabling **God Mode** blocks incoming PvP hits and lethal bypasses cleanly.
+- **Lower Lag & 17× Lighter 4K Co-Op HUD:** **Proximity Traffic Sync** now defaults to **OFF** to prevent background pool stalls, and scattered Co-Op HUD widgets (nametags, compass, chat, party pills) upload via multi-rect DX12 dirty regions instead of copying a full 4K frame.
+- **Shared-IP Tunnel & Clean Disconnect Handling:** `menyoo-relay.exe` rate-limits per endpoint (`ip:port`, `1200 pps`, `60s` peer timeout) so shared-IP tunnels like Playit.gg never starve or drop early, and expired/closed rooms trigger a single clean auto-disconnect toast with zero `"room code not found"` spam.
+
 ## What Syncs Today vs. Not Synced Yet
 
 | Synced Live | Not Synced Yet |

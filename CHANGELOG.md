@@ -2,6 +2,38 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.3.8] — Bundled Portrait Stat Cards, Co-Op Stabilization, Favourites UX (`#47`), Order-Sensitive Combos (`#48`) & Core Fixes
+
+- **Bundled 807 Vehicle & Weapon Portrait Stat Cards (PR `#10`):**
+  - Bundled all **807 offline `320x512` portrait stat cards** (600 vehicles + 207 weapons, contributed by `@NovoLokoLabs`) directly inside the Release ZIP under `menyooStuff\Cards\` and enabled preview cards by default (`Settings -> Show Item Preview PNGs`).
+  - `Install-Menyoo.cmd` automatically installs all 807 cards alongside `dxgi.dll` with progress output.
+- **Favourites UX & Fast Menu Paging (Issue `#47`):**
+  - Added 1-button Quick-Pin / Unpin (`Tab` on keyboard, `Y` / `Triangle` on controller), direct unpinning inside **Favourites**, live Grab-and-Reorder (`Space` / `X` / `Square` showing a `[MOVING]` badge and dynamic `Drop` / `Move` prompt with instant save), and ±10 Page Jump (`PgUp` / `PgDn` on keyboard, combo-aware `LB` / `RB` or `L1` / `R1` on controller).
+  - Synced all 6 shipped language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,553 / 3,553** keys (100% parity).
+- **Order-Sensitive Controller Open Combos (Issue `#48`):**
+  - Asymmetric controller open combos now require holding the first button before pressing the trigger button (preventing reversed or simultaneous gameplay presses like `D-Pad Left + RB` from accidentally toggling a `RB + D-Pad Left` menu combo or stealing game input), while symmetric combos (`LB + RB`, `L3 + R3`) remain pressable in either order. Custom combo rebinding records your chosen press order and persists it in `menyooConfig.ini`.
+- **Full Multiplayer / Co-Op Stabilization & Performance Overhaul:**
+  - **Zero-Crash 60 Hz Sync:** Hardened remote vehicle occupant, seat, siren/lights, control, ragdoll, and damage updates with live-entity guards, a 250 m streaming bubble, and safe local-player detach before despawning ride-along vehicles.
+  - **Smooth Remote Players & Visible Peer Vehicles:** Added velocity-predicted locomotion, sender clock alignment, full remote-player AI lockdown (no ambient fleeing/panicking), dedicated peer vehicle streaming slots with full 3D orientation sync, and automatic **Board Friend's Car** retry while vehicles stream in.
+  - **Killable PvP (`Friendly Fire`) & Unkillable God Mode:** Synced Host **Friendly Fire** state across clients with reliable deduplicated damage packets and death/respawn state sync, while hardening **God Mode** so incoming PvP hits and lethal damage bypasses never kill protected players.
+  - **Lag-Spike & 4K HUD Performance:** Flipped **Proximity Traffic Sync** default to **OFF** and upgraded Co-Op HUD rendering + DX12 GPU uploads to packed per-widget dirty rectangles (~17× less 4K upload bandwidth).
+  - **Relay & Room-Disconnect Fixes:** Keyed `menyoo-relay.exe` rate limiting per endpoint (`1200 pps`, `60s` timeout) for shared-IP tunnels like Playit.gg, and eliminated `"room code not found"` toast/chat spam by throttling stale errors and cleanly auto-disconnecting when a room closes.
+- **Strip / Appearance Fixes (Issue `#38`):**
+  - Switched character stripping to full native outfit composition so stripped NPCs (including Strip Club Dancers) and protagonist base-body details render cleanly without stripping hair, beard, makeup, or tattoos.
+- **Multi-Dismemberment Deadlock & Weapon-Filter Fixes:**
+  - Fixed a main-thread deadlock/crash on first shot in Multi-Dismemberment, corrected swapped Head vs Limb thresholds, and fixed weapon-group filtering so pistols and SMGs no longer bypass **Heavy & Shotguns Only** or **Limbs Only** modes.
+- **Vehicle Auto-Repair & Spawned-Vehicle Drivability Fixes:**
+  - Fixed the `v3.3.7` Vehicle Auto-Repair regression using native vehicle damage, door, and wheel checks (repairing real damage immediately without spamming undamaged cars or interrupting in-car phone animations).
+  - Fixed newly spawned vehicles failing to drive when **Unlock All Cars** is OFF via a bounded post-spawn unlock settle while keeping personal vehicle ownership protection intact.
+- **Universal DirectX 12 Installer & Launcher Improvements:**
+  - Fixed Windows PowerShell 5.1 UTF-8 encoding in the universal launcher `.ps1` guard (preserving UTF-16 BOM or writing UTF-8 with BOM, automatically healing previously patched BOM-less scripts, and validating every write via PowerShell AST parsing with automatic `.menyoo.bak` rollback on error).
+  - Upgraded universal auto-detection across all DirectX 12 runners to pure generic PE import scanning, skipping GUI wrapper launchers (`*-launcher.exe`, `setup.exe`) and automatically scanning versioned `%LOCALAPPDATA%\*\builds|versions|runtime\*` engine folders.
+  - Added `.github/FUNDING.yml` and an optional Ko-fi support link in `README.md`.
+- **Community Thanks:**
+  - Huge thanks to `@NovoLokoLabs`, `@UnknownSafe`, `@sikrohytv125`, `@ramsey8126`, `@ezepisiotomy`, `@krishna_palpattuwar`, `Doggo`, `@miamivibesgaming`, and everyone in Discord/GitHub who tested and reported issues!
+
+---
+
 ## v3.3.7 — Persistent Over-Cap Cash Across Save/Reload, Personal & Mission Vehicle Protection (`#46`), Base-Body Detail & Grooming Protection (`#38`), Multi-Mod Hook Chaining & Controller Polish
 
 ### Schema v47 (`SavegameInventoryV2/V1::PostLoad` Pre-Hooks, `3,538 × 6` Language Packs, Plugin SDK v3, Zero Static `d3d12.dll` Import)
