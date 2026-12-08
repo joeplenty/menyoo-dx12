@@ -2,6 +2,27 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## v3.3.2 — Community Issue Sweep: Customizable Controller Open Combo (`RB/R1 + D-Pad Down`), Chapter-Safe Custom Cash Caps, Gender-Accurate NPC Strip Details, Full 6-Language Dynamic Localization & Skin-Swap Interaction Restore
+
+### Schema v44 (`1,256` Built-In Definitions, `3,449 × 6` Language Packs, Zero Static `d3d12.dll` Import, `243/243` Workspace Tests PASS)
+- **Customizable & Toggleable Controller Open Combo — New Default `RB + D-Pad Down` / `R1 + D-Pad Down` (Issues `#37`, `#19` — `src/config.rs`, `src/lib.rs`, `proxy/src/lib.rs`, `src/menu.rs`, `src/render.rs`):**
+  - Changed the default controller open/close combo from `RB + D-Pad Left` (which clashed with in-vehicle radio switching) to **`RB + D-Pad Down` / `R1 + D-Pad Down`**.
+  - Added **`Settings → Controller Open Combo`** (toggle OFF for keyboard-only opening), **`Controller Open Preset`** (8 curated 2-button chords: `RB + D-Pad Down`, `LB + RB`, `LB + D-Pad Down`, `LB + D-Pad Right`, `RB + D-Pad Right`, `LB + Back/View`, `RB + Back/View`, `RB + D-Pad Left`), and **`Rebind Controller Open Combo...`** (`<Hold 2 Buttons...>` live capture), all persisted under `[controls]` in `menyooConfig.ini` and dynamically wired across XInput, Direct-HID DualSense/DS4, SDL, footer pill, and instructional prompt bar.
+  - Added `PAD_TIMER_RESET_OPEN` focus-loss / hot-unplug state reset so `prev_open` can never become stuck after Alt-Tab or controller reconnects (`#19`).
+- **Chapter-Safe Cash Cap Restore & Custom Cash Cap Limit (Issue `#39` — `src/hook.rs`, `src/config.rs`, `src/menu.rs`):**
+  - Fixed boot-time over-cap detection to inspect the save's live maximum Story Mode cash cap (`read_live_effective_cash_cap`) so vanilla Chapter 1–3+ saves are NEVER falsely auto-unlocked on boot, while genuinely over-cap saves still auto-heal cleanly.
+  - Upgraded toggling `Unlock Cash Caps (Spendable)` OFF to prune stale unloaded inventory pointers and floor global catalog defaults against the player's current live balance so later-chapter saves (Chapter 2/3+) never revert back to Chapter 1 limits.
+  - Added **`Live Engine Cash Cap`** live readout, **`Cash Cap Limit`** preset slider (`$20K`–`$250M`), and **`Set Custom Cash Cap...`** exact-value input persisted in `menyooConfig.ini`.
+- **Gender-Accurate Strip Clothing Body Details on World NPCs (Issue `#38` — `src/hook.rs`):**
+  - Fixed `populate_missing_pure_detail_overlays` for stripped world NPCs: resolves concrete drawable detail items & validated variations (`fn_build_metaped_item_handle_12b`) ahead of abstract `*_base` roots, infers NPC body gender directly from equipped `bodyuppers`/`bodylowers` parent lineage (fixing female NPCs that report `mp_type = 0` in the unified human MetaPed catalog!), and enforces strict gender-isolated pure-detail categories (`is_pure_detail_cat_for_gender`) — live-verified on 4K Story Mode female NPCs (`6 → 0` wearable clothes stripped, `2/2` female body detail overlays applied, `0` rejected, `0` floating-head artifacts).
+- **Complete Dynamic & Hardcoded UI Localization Across All 6 Languages (Issue `#36`, PR `#35` — `src/i18n.rs`, `config/languages/*.json`):**
+  - Upgraded `i18n::tr` with recursive phrase, section-header (`--- ... ---`), dynamic counter/tag (`(0 Found)`, `(0 LIVE)`, `(42 Slots | 3 Applied)`), account suffix (`(Pocket Cash)`, `(Wallet / Bank)`, `(Savings / Safe)`), and prefix (`Pin:`, `Unpin:`, `Add $`, `Remove $`, `Become:`, `Spawn`, `Shut/Open/Break`, `2nd:`, `Chat:`, `Lv.`, `Preset #`, `Vehicle Extra #`, `Outfit Reroll #`, `Page `) translation.
+  - Expanded all **6** language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) by `+142` keys to **`3,449 / 3,449` (100% parity, `0` missing, `0` extra)** — visually verified live at 4K in `zh-CN` across Main Menu, Settings, and Favourites.
+- **Skin Changer Post-Swap NPC Interaction Restore & Vehicle Entry Audit (Issues `#25`, `#27` — `src/hook.rs`):**
+  - Added post-swap settle re-application of `restore_player_greetings_and_taunts` + unarmed default weapon sync (`POST_SWAP_RESTORE_PROTAG_ID`) so human NPC skin swaps keep Greet/Taunt/Focus interactions working after engine settle ticks (`#25`), and verified `0.0 ms` vehicle-entry overhead + clean live 4K vehicle spawning (`#27`).
+
+---
+
 ## v3.3.1 — Multiplayer v4 Stress-Test Stability Hotfix (Vehicle Spawn Crash Fix & HUD/Leave Polish)
 - **[CRITICAL FIX] Remote Friend Vehicle Spawn Crash (`src/hook.rs`):** Fixed a `0xC0000005` crash triggered whenever a connected friend spawned a live vehicle (`fn_ped_set_mission_owner` queried a Ped-only ECS component that is NULL on vehicles!). Remote proxy vehicles now safely set `pop_type = 6` in-place via `[veh + entity_pop_type_flags_off]` without calling any Ped-only helper; verified live in 4K with **3 simultaneous custom-painted multi-seat vehicles + 6 peers + in-seat passenger riding under 20% packet loss & 95 ms jitter + 12-peer churn & 200 live fuzz packets (`0` crashes, `0` errors across `2,767` ticks)**.
 - **Vehicle Lights Alignment Guard (`src/hook.rs`):** Upgraded remote vehicle headlights/high-beams buffer to `#[repr(C, align(16))]` (`48 B`) matching the proven native vehicle lights ABI.
