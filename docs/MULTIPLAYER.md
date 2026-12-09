@@ -40,7 +40,7 @@ The networking protocol (`crates/menyoo-mp-proto`) and relay server (`crates/men
 - **Chat & Compass:** Press **`T`** anytime while connected for live text chat. Screen-edge arrows point toward friends, mission objectives, and race finishes.
 - **Solo Test:** Toggle **`Loopback Test Peer ([::1] IPv6)`** to test locally on one PC.
 
-## Stability & Performance (`v3.3.8`)
+## Stability & Performance
 
 - **Crash-Hardened 60 Hz Sync:** Live-pool guards protect every remote vehicle, player, seat, damage, and ragdoll update, paired with a 250 m streaming bubble and safe player-detach before removing ride-along vehicles.
 - **Smooth Remote Players & Visible Peer Vehicles:** Remote characters stay locked out of ambient panic/flee AI with smooth velocity-predicted locomotion and automatic model streaming, while peer vehicles use dedicated streaming slots, full 3D orientation sync, and automatic **`Board Friend's Car`** retry once a vehicle finishes loading.

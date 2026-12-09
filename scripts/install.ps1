@@ -194,18 +194,96 @@ function Resolve-Binaries {
     return @{ Dll = $dll; Exe = $exe }
 }
 
+function Test-IsRunningInsideZipTemp {
+    foreach ($p in @($RepoRoot, $PSScriptRoot)) {
+        if (-not $p) { continue }
+        if (($p -match '(?i)\\AppData\\Local\\Temp\\.*\.zip(\\|$)') -or
+            ($p -match '(?i)\\Temp\\Temp\d+_') -or
+            ($p -match '(?i)\\Temp\\Rar\$') -or
+            ($p -match '(?i)\\Temp\\7z[A-Za-z0-9]+(\\|$)')) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Throw-MissingDxgiDiagnosis {
+    $releasesUrl = "https://github.com/joeplenty/menyoo-dx12/releases/latest"
+    if (Test-IsRunningInsideZipTemp) {
+        Write-Host ""
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   [!] YOU RAN Install-Menyoo.cmd FROM INSIDE THE .ZIP!" -ForegroundColor Red
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   You ran Install-Menyoo.cmd from INSIDE the .zip! Close this window," -ForegroundColor Yellow
+        Write-Host "   right-click the .zip -> Extract All, then run Install-Menyoo.cmd from" -ForegroundColor Yellow
+        Write-Host "   the extracted folder. (You NEVER need Rust or 'cargo'.)" -ForegroundColor Yellow
+        Write-Host ""
+        throw "You ran Install-Menyoo.cmd from INSIDE the .zip ('$RepoRoot')! Close this window, right-click the .zip -> Extract All, then run Install-Menyoo.cmd from the extracted folder."
+    }
+
+    $hasExtractedReleaseMarkers =
+        (Test-Path -LiteralPath (Join-Path $RepoRoot "menyooStuff") -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $RepoRoot "Uninstall-Menyoo.cmd") -PathType Leaf)
+
+    if ($hasExtractedReleaseMarkers) {
+        Write-Host ""
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   [!] Windows Defender / your antivirus quarantined 'dxgi.dll' after extracting!" -ForegroundColor Red
+        Write-Host "  ==========================================================================" -ForegroundColor Red
+        Write-Host "   Your extracted Release folder has menyooStuff\ / Uninstall-Menyoo.cmd, so" -ForegroundColor White
+        Write-Host "   you downloaded the right .zip -- but your antivirus removed 'dxgi.dll'." -ForegroundColor White
+        Write-Host ""
+        Write-Host "   Fix in 3 quick steps:" -ForegroundColor Yellow
+        Write-Host "     1. Open Windows Security -> Virus & threat protection -> Protection history" -ForegroundColor Cyan
+        Write-Host "     2. Find the blocked 'dxgi.dll' entry -> click Actions -> Restore" -ForegroundColor Cyan
+        Write-Host "     3. Or add a folder exclusion for '$RepoRoot' and re-extract the .zip" -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host "   You can also grab the latest release anytime from:" -ForegroundColor Gray
+        Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
+        Write-Host ""
+        throw "Windows Defender / your antivirus quarantined 'dxgi.dll' in '$RepoRoot'! Open Windows Security -> Virus & threat protection -> Protection history -> Restore 'dxgi.dll' (or add a folder exclusion and re-extract the Release .zip from $releasesUrl)."
+    }
+
+    Write-Host ""
+    Write-Host "  ==========================================================================" -ForegroundColor Yellow
+    Write-Host "   [!] Wrong download -- 'dxgi.dll' is NOT in GitHub's 'Code -> Download ZIP'!" -ForegroundColor Yellow
+    Write-Host "  ==========================================================================" -ForegroundColor Yellow
+    Write-Host "   It looks like you downloaded GitHub's green 'Code -> Download ZIP' source" -ForegroundColor White
+    Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
+    Write-Host ""
+    Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
+    Write-Host "     -> Menyoo-DX12-v3.3.9-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
+    Write-Host ""
+    if (-not $NonInteractive) {
+        $openRel = Read-Host "   Open the GitHub Releases download page in your browser now? [Y/n]"
+        if (-not $openRel -or $openRel.Trim().ToLowerInvariant().StartsWith("y")) {
+            try { Start-Process $releasesUrl } catch {}
+        }
+    }
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.9-Windows-x64.zip' from $releasesUrl and extract it first."
+}
+
+function Assert-PrebuiltInstallReady {
+    if (Test-IsRunningInsideZipTemp) {
+        Throw-MissingDxgiDiagnosis
+    }
+    if ($SkipBuild) { return }
+    $bins = Resolve-Binaries
+    if ($bins.Dll) { return }
+    $hasCoreSource = (Test-Path -LiteralPath (Join-Path $RepoRoot "Cargo.toml") -PathType Leaf) -and (Test-Path -LiteralPath (Join-Path $RepoRoot "proxy\Cargo.toml") -PathType Leaf)
+    if (-not $hasCoreSource) {
+        Throw-MissingDxgiDiagnosis
+    }
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Throw-MissingDxgiDiagnosis
+    }
+}
+
 function Ensure-Built {
     param([switch]$RequirePreview)
-    $isTempZip = ($RepoRoot -match '\\Temp\\Temp\d+_' -or $RepoRoot -match '\\Temp\\Rar\$' -or $RepoRoot -match '\\Temp\\7z[A-Za-z0-9]+\\')
-    if ($isTempZip) {
-        Write-Host ""
-        Write-Host "  ==========================================================================" -ForegroundColor Red
-        Write-Host "   [!] EXTRACT THE .ZIP FIRST!" -ForegroundColor Red
-        Write-Host "  ==========================================================================" -ForegroundColor Red
-        Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Yellow
-        Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Yellow
-        Write-Host ""
-        throw "Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip ('$RepoRoot') -- and you NEVER need to run 'cargo'!"
+    if (Test-IsRunningInsideZipTemp) {
+        Throw-MissingDxgiDiagnosis
     }
     $bins = Resolve-Binaries
     if (-not $RequirePreview) {
@@ -233,29 +311,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        $releasesUrl = "https://github.com/joeplenty/menyoo-dx12/releases/latest"
-        Write-Host ""
-        Write-Host "  ==========================================================================" -ForegroundColor Yellow
-        Write-Host "   [!] Prebuilt 'dxgi.dll' was NOT found in this folder!" -ForegroundColor Yellow
-        Write-Host "  ==========================================================================" -ForegroundColor Yellow
-        Write-Host "   Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd" -ForegroundColor Red
-        Write-Host "   from inside the .zip -- and you NEVER need to run 'cargo'!" -ForegroundColor Red
-        Write-Host "   Also do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or" -ForegroundColor White
-        Write-Host "   Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from" -ForegroundColor White
-        Write-Host "   Releases instead (or check if Windows Defender quarantined 'dxgi.dll')." -ForegroundColor White
-        Write-Host ""
-        Write-Host "   The public GitHub source archive contains only the open-source Plugin SDK," -ForegroundColor Gray
-        Write-Host "   scripts, languages & installer -- prebuilt 'dxgi.dll' is inside:" -ForegroundColor Gray
-        Write-Host "     -> Menyoo-DX12-v3.3.8-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
-        Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
-        Write-Host ""
-        if (-not $NonInteractive) {
-            $openRel = Read-Host "   Open the GitHub Releases download page in your browser now? [Y/n]"
-            if (-not $openRel -or $openRel.Trim().ToLowerInvariant().StartsWith("y")) {
-                try { Start-Process $releasesUrl } catch {}
-            }
-        }
-        throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Right-click the .zip -> Extract All first! Do NOT run Install-Menyoo.cmd from inside the .zip, and do NOT use GitHub's green 'Code -> Download ZIP' button -- you NEVER need to run 'cargo' or have Cargo.toml! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from $releasesUrl and extract it first."
+        Throw-MissingDxgiDiagnosis
     }
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         if ($RequirePreview) {
@@ -279,7 +335,7 @@ function Ensure-Built {
             Write-Host "[Ready] Using existing dxgi.dll (no Rust required)." -ForegroundColor Green
             return $bins
         }
-        throw "Could not find prebuilt dxgi.dll in '$RepoRoot' and Rust/Cargo is not installed. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.8-Windows-x64.zip' from https://github.com/joeplenty/menyoo-dx12/releases/latest instead (or check if Windows Defender quarantined dxgi.dll)."
+        Throw-MissingDxgiDiagnosis
     }
     Write-Host "[Build] Building dxgi.dll + menyoo-preview.exe (cargo build --release)..." -ForegroundColor Green
     Push-Location $RepoRoot
@@ -523,7 +579,7 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object {
                 ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
-                ($_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$')
+                ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup)\.exe$')
             } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 8 |
@@ -1414,7 +1470,7 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
         $hasRpfFiles  = Test-HasRpfFiles $Dir
         $exes         = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-        $nonWrapExes  = @($exes | Where-Object { $_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$' })
+        $nonWrapExes  = @($exes | Where-Object { $_.Name -notmatch '(?i)(launcher|launcher-setup|setup)\.exe$' })
         $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($nonWrapExes.Count -gt 0)
         $dx12Exes     = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
         $isRawGameData = ($hasMsGameCfg -or $hasRpfFiles) -and ($dx12Exes.Count -eq 0) -and (-not $hasD3D12Core)
@@ -1537,7 +1593,7 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
             $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
             $hasRpfFiles  = Test-HasRpfFiles $Dir
             $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
-            $nonWrapExes = @($exes | Where-Object { $_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$' })
+            $nonWrapExes = @($exes | Where-Object { $_.Name -notmatch '(?i)(launcher|launcher-setup|setup)\.exe$' })
             $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($nonWrapExes.Count -gt 0)
             $dx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
         }
@@ -2019,7 +2075,7 @@ function Find-AutoDetectedDx12Targets {
         if ((-not $IsUpgradeHint) -and ($norm -match '^[A-Za-z]:\\(Windows|ProgramData|\$Recycle\.Bin|System Volume Information)(\\|$)')) { return }
         if ($seen.Contains($norm)) { return }
         $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
-            Where-Object { ($_.Name -notmatch $skipExeRx) -and ($_.Name -notmatch '(?i)(-launcher|launcher-setup|setup)\.exe$') } |
+            Where-Object { ($_.Name -notmatch $skipExeRx) -and ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup)\.exe$') } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 6 |
             Where-Object { Test-ExeImportsDx12 $_.FullName })
@@ -2083,7 +2139,7 @@ function Find-AutoDetectedDx12Targets {
             if ($ep -match '^[A-Za-z]:\\(Program Files|Program Files \(x86\)|ProgramData)\\') { continue }
             if ($ep -match '\\AppData\\(Local|Roaming)\\(Programs|Microsoft|Google|Mozilla|Discord|NVIDIA|AMD|Intel|Antigravity|Spotify|Slack|Teams|OneDrive|Packages)\\') { continue }
             $exeLeaf = [System.IO.Path]::GetFileName($ep)
-            if (($exeLeaf -match $skipExeRx) -or ($exeLeaf -match '(?i)(-launcher|launcher-setup|setup)\.exe$')) { continue }
+            if (($exeLeaf -match $skipExeRx) -or ($exeLeaf -match '(?i)(launcher|launcher-setup|setup)\.exe$')) { continue }
             $procDir = Split-Path -Parent $ep
             if ($procDir -and (-not $seen.Contains($procDir)) -and (Test-ExeImportsDx12 $ep)) {
                 & $tryCandidate $procDir $false
@@ -2140,6 +2196,8 @@ function Find-AutoDetectedDx12Targets {
 }
 
 function Invoke-InteractiveInstall {
+    # Fail fast BEFORE scanning folders if running inside a .zip or if dxgi.dll is missing / quarantined!
+    Assert-PrebuiltInstallReady
     Write-Host ""
     Write-Host "  Select your LAUNCHER / RUNNER folder (NOT your raw game files folder)!" -ForegroundColor Yellow
     Write-Host "  Scanning for DirectX 12 launcher / runner .exe folders..." -ForegroundColor Cyan
@@ -2202,7 +2260,7 @@ if ($Uninstall) {
 if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $LaunchPreview)) {
     Write-Host "  Choose an option:" -ForegroundColor White
     Write-Host "   [1] Install into ANY DirectX 12 game or runner (drop-in dxgi.dll)" -ForegroundColor Green
-    Write-Host "   [2] Launch Standalone Desktop Preview (test UI without a game)" -ForegroundColor Cyan
+    Write-Host "   [2] Preview menu UI on desktop ONLY (NOT for gameplay -- use [1] to play!)" -ForegroundColor Cyan
     Write-Host "   [3] Uninstall Menyoo DX12 (auto-detect or pick folder)" -ForegroundColor Yellow
     Write-Host "   [4] Allow Co-Op UDP Ports (7788, 27016 & 27019) in Windows Firewall [Optional]" -ForegroundColor Magenta
     Write-Host ""

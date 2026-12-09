@@ -2,8 +2,8 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.3.8-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
-2. Double-click **`Install-Menyoo.cmd`** and press **`1`**.
+1. Download **`Menyoo-DX12-v3.3.9-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+2. Double-click **`Install-Menyoo.cmd`** and press **`1`** (option **`[2]`** is strictly a desktop-only UI preview, not for gameplay).
 3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`). If your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
@@ -14,7 +14,8 @@ To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll` and `menyooS
 Menyoo DX12 supports two install methods so it works across any DirectX 12 game or third-party launcher:
 
 - **Drop-In `dxgi.dll` (via `Install-Menyoo.cmd`):**
-  - Uses pure generic PE `d3d12.dll`/`dxgi.dll` import scanning across all DirectX 12 runners: skips GUI wrapper launchers (`*-launcher.exe`, `setup.exe`), detects `\bin\` subfolders, redirects out of `D3D12\` Agility SDK subfolders up to the parent runner folder, auto-discovers DirectX 12 engine builds across `Desktop`, `Downloads`, `Documents`, `Games`, `LAUNCHERS`, `%LOCALAPPDATA%\*\builds|versions|runtime\*`, and running DX12 processes, and blocks accidental installs into raw game-data folders (`MicrosoftGame.Config` / `*.rpf`).
+  - Checks for prebuilt `dxgi.dll` immediately before scanning folders and auto-diagnoses 3 common setup issues: running directly inside an unextracted `.zip`, antivirus / Windows Defender quarantine (with exact 3-step Restore instructions), or downloading GitHub's `Code -> Download ZIP` source archive instead of the Release ZIP.
+  - Uses pure generic PE `d3d12.dll`/`dxgi.dll` import scanning across all DirectX 12 runners: skips GUI wrapper launchers (`*launcher.exe`, `*setup.exe`), detects `\bin\` subfolders, redirects out of `D3D12\` Agility SDK subfolders up to the parent runner folder, auto-discovers DirectX 12 engine builds across `Desktop`, `Downloads`, `Documents`, `Games`, `LAUNCHERS`, `%LOCALAPPDATA%\*\builds|versions|runtime\*`, and running DX12 processes, and blocks accidental installs into raw game-data folders (`MicrosoftGame.Config` / `*.rpf`).
   - Installs the bundled **807 Vehicle & Weapon Portrait Stat Cards** (`menyooStuff\Cards\`) automatically alongside `dxgi.dll` (enabled by default; toggleable under **Settings -> Show Item Preview PNGs**).
   - Preserves any existing `dxgi.dll` (camera, ultrawide, ReShade, upscalers) as **`dxgi_chain.dll`** and chains it on startup.
   - Guards launcher `.ps1` scripts in the target and parent folders that try to delete `dxgi.dll` on boot — preserving UTF-16 BOM or writing UTF-8 with BOM for Windows PowerShell 5.1 safety, auto-healing previously patched BOM-less scripts, running mandatory post-write AST verification with automatic `.menyoo.bak` rollback on error — and warns if a `.bat`/`.cmd` script deletes `dxgi.dll`.

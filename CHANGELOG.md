@@ -2,6 +2,47 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.3.9] — Saved Vehicle Persistence (`#51`), Head-Scale Anti-Shrink (`#44`), Skin-Tone Strip Clarity (`#38`), PostFX Toggles (`#49`), Inline Live Favourites (`#47`), Native Animal Combat & DualSense Hardening
+
+- **Saved Vehicles Fix (`#51`) & Anti-Despawn Persistence:**
+  - Added a 3-stage post-spawn settle so **Saved Vehicles** cleanly restore saved custom RGB paint, license plate text, and all LSC modifications (`@GDim01`).
+  - Promoted manually spawned cars to persistent vehicle ownership so spawned vehicles no longer despawn when walking or looking away (`@losturcos`).
+- **Safe Vehicle Tuning Fix & Infinite Nitro / Rocket Boost:**
+  - Preserved stock default vehicle bitfields so tuning and mod toggles never corrupt or ignite vehicles, and ensured `0.0x` fuel burn no longer zeroes nitrous capacity (`@neonrays`).
+  - Added **Infinite Nitro / Rocket Boost** under **Vehicle Options**, automatically installing native nitrous on road vehicles, locking the boost gauge full, and firing boost + exhaust flames while holding Horn/Boost (`@x439hc`).
+- **Disable Vignette & Disable Depth of Field (`#49`):**
+  - Added zero-overhead PostFX toggles (**Disable Vignette** and **Disable Depth of Field (DoF)**) under **Vision Hax** and **Camera / Controls** with clean instant revert when turned OFF (`@thecharted135-sketch`, `ksawikkr`).
+- **First-Person in Vehicle Only:**
+  - Added **First-Person in Vehicle Only** toggle under **Camera / Controls** for automatic native first-person inside vehicles with seamless return to third-person on foot (`@4lfr`, `donmartini`).
+- **Native Per-Species Animal Attack Animations, Roar/Warn & Animal-to-Human Swap Crash Fix:**
+  - Replaced generic human melee fallback with authentic per-species native animal charge, melee, and roar/warn dispatch (with full animation completion and an **Animal Roar / Warn** action), and fixed crashes when swapping back from animals to human protagonists (`Nunes`, `Shubh`).
+- **Head Scale Anti-Shrink Fix (`#44`):**
+  - Tracked equipped two-handed weapons and character height ratios alongside a head-gated anti-shrink guard so tall custom characters keep proportional head size when wearing caps/hats, wearing glasses, or holding large rifles — without hair poking through hats (`@AmogusSFS`).
+- **Stripped NPC Skin-Tone Matching, Tattoo Clarity, LOD Persistence & Custom Appearance Restore (`#38`):**
+  - Preserved outfit tag and overlay-opacity maps during bare outfit composition (eliminating muddy/dirty tattoo bodies), matched intimate details to each NPC's live skin tone, expanded the composed LOD mask (`LOD0..3`) with dead-ped pruning so details stay visible as NPCs move away, preserved customized protagonist hair/beard/outfit/tattoos across **Restore Original Character**, and fixed repeated stripping after restore (`@sikrohytv125`).
+- **Inline Live Favourites & Non-Truncated Source Tags (`#47`):**
+  - Pinned toggles, sliders, and actions now show live ON/OFF indicators and execute or adjust directly inside **Favourites** without jumping away, while keeping `[Source]` tags visible on long item names (`@UnknownSafe`).
+- **Gameplay, Camera, HUD & World Fixes:**
+  - **Karma / Temperament Fix:** Fixed locked Karma presets reverting and aligned presets strictly with reachable native tiers (`@x439hc`).
+  - **Population Density Fix:** Restored persistent NPC and Vehicle density multipliers and spawn caps (`@nicolau_we`).
+  - **Waypoint Teleport Fix:** Fixed user-pin waypoint queries so teleporting without an active user pin never warps to a safehouse (`@krishna_palpattuwar`).
+  - **Super Run 360° Direction:** Fixed Super Run direction tracking across all camera/movement angles (`@4lfr`).
+  - **Pocket Cash Swap Preservation:** Preserved Pocket Cash across character model swaps (`Lite`).
+  - **Separate Protagonist Body Profiles:** Added independent persisted body height/physique profiles per protagonist slot (`@doqabi`).
+  - **Recruit Closest NPC as Bodyguard:** Added 1-click recruitment of the nearest NPC as a loyal armed bodyguard (`@triclops7939`).
+  - **Full Outfit Save & Load:** Upgraded outfit saving and loading to capture and restore 46+ full appearance slots (body, hair, beard, makeup, tattoos, and accessories).
+  - **Map Reveal Discoverability (`#45`), Portrait Card Bounds & List Safety:** Improved **Reveal Full Map (Clear Fog of War)** discoverability (`@angeldanchev90-code`), tightened Portrait Stat Card 1080p/1440p/4K margins, and fixed shrinking-list selection crashes.
+  - **Minimap Radar Zoom (`0.25x–4.00x`) + Enhanced Radar (`Nobuyuki`) & Experimental Fallen Snow GPU Override + Hail Weather (`@yuseiyamoto`):** Added radar zoom and enhanced radar controls under **HUD Options**, plus experimental fallen snow GPU coverage and hail weather controls under **Weather & Lighting** (note: tropical road surface shaders remain dry on retail maps).
+  - Synced all 6 shipped language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,623 / 3,623** keys (100% parity).
+- **PS5 DualSense Closed-to-Open Combo Fixes & `0xC0000374` Heap-Corruption Hardening:**
+  - Fixed 7 DualSense / SDL / RawHID / WinMM closed-to-open combo detection edge cases (`@saayk0`).
+  - Hardened DLL teardown, async HID `OVERLAPPED` `CancelIo` cleanup, and vtable/IAT patching against `0xC0000374` heap corruption (`@deadhunterx18`).
+- **Universal DirectX 12 Installer UX Improvements (`scripts/install.ps1`):**
+  - Added fail-fast 3-case missing-`dxgi.dll` auto-diagnosis before folder scanning (detecting runs inside an unextracted `.zip`, antivirus / Windows Defender quarantine with 3-step Restore guidance, or GitHub's `Code -> Download ZIP` archive).
+  - Broadened universal GUI wrapper skipping to `*launcher.exe` / `*setup.exe` across all DirectX 12 runners and clarified option `[2]` as a desktop-only UI preview (not for gameplay).
+
+---
+
 ## [3.3.8] — Bundled Portrait Stat Cards, Co-Op Stabilization, Favourites UX (`#47`), Order-Sensitive Combos (`#48`) & Core Fixes
 
 - **Bundled 807 Vehicle & Weapon Portrait Stat Cards (PR `#10`):**
