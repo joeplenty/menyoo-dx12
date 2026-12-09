@@ -8,7 +8,7 @@ A DirectX 12 trainer, overlay, and co-op mod menu for Windows.
 
 ## Install
 
-1. Download **`Menyoo-DX12-v3.4.3-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.4-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`**, press **`1`**, and pick your launcher / runner folder (NOT your raw game files folder) — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder along with `menyooStuff\`.
 3. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
@@ -21,7 +21,7 @@ Existing `dxgi.dll` mods (ultrawide, camera, ReShade, upscalers) are chained aut
 - **Vehicle Customization:** Apply mod-shop parts, nitrous, RGB paint, and neon anywhere outside garages.
 - **Cash & Phone Banking:** Edit Pocket, Checking, Phone Savings, and Safe balances live with custom caps.
 - **First-Person, Telekinesis & Spooner:** Built-in first-person camera, superpowers, fun guns, and a 6-DOF object spooner.
-- **Plugins, Scripts & Controllers:** Supports Rust and C/C++ plugins, `.ms` scripts, native DualSense without DS4Windows, and 6 languages.
+- **Plugins, Scripts & Controllers:** Supports Rust and C/C++ plugins, `.ms` scripts, native DualSense without DS4Windows, and 7 languages.
 
 ## Controls
 

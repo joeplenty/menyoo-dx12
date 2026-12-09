@@ -2,6 +2,32 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.4] — Phone Pickup & Infinite Nitro Fixes, Mission Launcher, `#32` Weapons/NPCs, `#64` Garage Doors, Rank-Pinned Karma, `#47`/`#48` Favourites & Combos, Saved Weapon Loadouts, Heavy Rain & Sub-ms Co-Op Relay
+
+- **Phone Pickup Crash & Script-VM Guard Stability (Issue `#53`, Fluxer):**
+  - Moved script-VM null-guard installation from the DXGI Present thread to run synchronously on the game Main Thread (eliminating cross-thread torn-instruction races with active scripts), and upgraded both guards to validate canonical user pointers on both object and vtable pointers before dispatch.
+- **Fixed Infinite Nitro / Rocket Boost Stuck-Car Bug (Discord):**
+  - Removed the unintended fuel-consumption-rate overwrite (`100x` fuel drain) and boarding mod mutation in Infinite Nitro / Rocket Boost that caused vehicles to stall after loading or leaving interiors, and added automatic healing for stuck consumption rates (`@debug3365`).
+- **Mission Launcher Reliability, `#32` Weapons Everywhere / Hurt Protected NPCs & `#64` Garage Doors:**
+  - Upgraded Mission Launcher with transient error retry backoff and automatic multi-stage direct script fallback (`@sebastian.no`).
+  - Expanded **Allow Weapons Everywhere** and **Hurt Protected NPCs** (`#32`) with deeper flag suppression (`60m` sweep + invincibility-reset clearing) and clean restore when toggled OFF (`@hamburgercowgoldfish`).
+  - Fixed `#64` garage roller-shutter and sliding doors opening/closing unexpectedly: auto-unlock now targets hinged swing doors (`door_type == 3`) and skips already-open doors, plus silent vehicle repair enforces a per-vehicle cooldown (`@Yklimx`).
+- **Rank-Pinned Karma, Direct RPG Attribute Ranks (`#56`), Heavy Rain Raindrops & `#18`/`#38`/`#45` Polish:**
+  - Added **Pin Karma to Selected Level** (`karma_pin_enabled` / `karma_pin_score`) with rank presets (*Irredeemable* through *Saint*) and **Pin Current Live Karma** — continuously holds your chosen rank while strictly keeping native lock mode `0` so your story is never forced *Irredeemable* (`@debug3365`, `@goodsmarts`).
+  - Added **Direct RPG Attribute Ranks (`Lv. 0–10`)** sliders for Strength, Grit, Instinct, Max Health, Max Stamina, and Focus/Special (`@geovane.mt`, `#56`).
+  - Upgraded **Heavy Rain / Thunder / Rain** weather overrides to immediately refresh precipitation particles, wetness, and wind so real visible raindrops fall (`@playful_dove_24722`); fixed `#18` blood-decal handling with `god_keep_dirt_blood`, `#38` fallback skin-tone matching, and `#45` Big Minimap re-assert.
+- **Named Saved Weapon Loadouts, `#47` Pt 2 Favourites Reordering & `#48` Ordered Open Combos:**
+  - Added **Saved Weapon Loadouts** (`menyooStuff\Loadouts\<name>.json`) to save, browse, 1-click equip, and safely delete full carried weapon + ammo loadouts (`Alucard`).
+  - Upgraded **Favourites (`#47` Pt 2)** with 1-tap `[` / `]` Move Up/Down, inline **Reorder Favourites Mode** (`Left`/`Right`), `Y`/`Triangle` quick-pin legend sync, and cleaner `LB`/`RB` 10-item page jump (`@UnknownSafe`).
+  - Completed end-to-end **order-sensitive open combo (`#48`)** enforcement across Direct XInput, Host XInput, DualSense/DS4 RawHID, and SDL3/SDL2 while keeping symmetric combos (`LB+RB`, `L3+R3`) order-agnostic.
+- **Multiplayer Co-Op Lag Reduction, Sub-Millisecond Relay & `#52`/`#54` Skin/Anim Sync:**
+  - Replaced Windows relay sleep polling with kernel event-driven `select`/`poll` (sub-100 µs wakeup, 0% idle CPU) + zero-copy forwarding and ghost-peer eviction (`@kr3ndel0`).
+  - Added delta-filtered proximity world sync (>80% parked/idle bandwidth cut), burst coalescing, lossless late-join skin/outfit/vehicle-mod resync (`#52`/`#54`), and locomotion anti-jitter smoothing (`@GrilledChezGandhi`).
+- **Configuration Template, 7-Language Parity & Linux / SteamOS / Proton Guide (Issue `#5`):**
+  - Synced `config/menyooConfig.example.ini` with all `v3.4.3`/`v3.4.4` keys, staged `menyooStuff\Loadouts\` in `scripts/install.ps1`, added a **Linux / SteamOS / Proton** setup guide (`WINEDLLOVERRIDES="dxgi=n,b"`) in [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md), and synced all **7** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,827 / 3,827** keys.
+
+---
+
 ## [3.4.3] — Controller Hot-Plug & Keyboard-Only Mode (`#60`), Saved Vehicle & Body-Kit Fix (`#51`), Per-Protagonist Morphs (`#58`), Vignette (`#49`), Co-Op Vehicle Flicker & Quick-Join, `16:9` Installer Protection (`#23`) & Italian Language Pack
 
 - **Controller Hot-Plug Stability, Keyboard-Only Mode & Gamepad Wake Fix (Issue `#60`, Discord):**

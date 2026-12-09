@@ -55,4 +55,17 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
    - `SwapChain Present active` -> Menyoo loaded cleanly; press **`F7`** (`Fn+F7` on laptops) or change `open_key` under `[settings]` in `menyooStuff\menyooConfig.ini`.
 5. **Generic `"Wildlife"` / `"Loaded NPC"` Labels:** Copy `menyooStuff\names.json` from the Release `.zip` into your runner's `menyooStuff\` folder and press **`Ctrl + F7`** to reload live (check `names_total` / `names_peds` in `menyoo_proxy.log`).
 
+## 6. Linux, SteamOS & Proton (Issue `#5`)
+
+Menyoo DX12 Release `.zip` archives use strictly POSIX forward-slash (`/`) paths so `unzip` extracts nested folders cleanly on Linux and Steam Deck / SteamOS without literal backslash filenames.
+
+1. Extract the Release `.zip` with `unzip Menyoo-DX12-*-Windows-x64.zip`.
+2. Copy **`dxgi.dll`** and the **`menyooStuff/`** directory into the exact folder containing your Windows DirectX 12 `.exe` (not the raw game-data folder).
+3. In Steam Launch Options (or your Wine / Proton / Lutris / Heroic environment), override `dxgi` so Wine loads Menyoo's native `dxgi.dll` first and falls back to built-in `dxgi`:
+   ```bash
+   WINEDLLOVERRIDES="dxgi=n,b" %command%
+   ```
+   *(If you are already chaining another mod DLL as `dxgi_chain.dll`, `WINEDLLOVERRIDES="dxgi=n,b"` lets Menyoo load `dxgi_chain.dll` cleanly too; alternatively, if your runner supports a `mods/` folder, drop `dxgi.dll` as `mods/menyoo.dll` with `menyooStuff/` and no `WINEDLLOVERRIDES` is needed.)*
+4. Launch once and verify **`menyooStuff/menyoo_proxy.log`** shows `SwapChain Present active — overlay ready!`. If a controller causes issues under Proton/Wine, set `controller_support = false` under `[controls]` in `menyooStuff/menyooConfig.ini`.
+
 For additional notes, see [Install Guide](INSTALL.md), [Multiplayer Guide](MULTIPLAYER.md), and [Known Issues](KNOWN_ISSUES.md).

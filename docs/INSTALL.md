@@ -2,7 +2,7 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.4.3-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.4-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`** (option **`[2]`** is strictly a desktop-only UI preview, not for gameplay).
 3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`). If your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
@@ -58,14 +58,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
     ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
     ├── names.json         # Catalog names
     ├── rvas.json          # Optional local override (not needed for normal play)
-    ├── languages/         # 6 language packs (en-US, es-ES, fr-FR, pt-BR, tr-TR, zh-CN)
+    ├── languages/         # 7 language packs (en-US, es-ES, fr-FR, it-IT, pt-BR, tr-TR, zh-CN)
     ├── scripts/           # .ms macro scripts
     ├── plugins/           # Native 64-bit .dll plugins
     ├── Previews/          # Bundled preview PNGs
     ├── Cards/             # Bundled 320x512 vehicle & weapon portrait stat cards (807 cards, enabled by default)
     ├── Fonts/             # Optional .ttf/.otf fonts
     ├── Sounds/            # Optional .wav overrides
-    └── Captures/ Outfits/ Vehicles/ Spooner/ Maps/
+    └── Captures/ Outfits/ Vehicles/ Loadouts/ Spooner/ Maps/
 ```
 
 ## 5. Rust Host Embedding (Advanced)
