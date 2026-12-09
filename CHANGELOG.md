@@ -2,6 +2,17 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.1] — Skin-Swap Crash Hotfix, Custom Appearance Restore (`#38`) & Shared-Car Passenger Anti-Explosion Fix
+
+- **Fixed Skin-Swap Crash While Stripped (Issue `#38`):**
+  - Guarded expression rebinding until newly swapped or stripped character draw handlers finish streaming, routed swaps out of composed outfits safely through the manager swap path, deferred outfit release until after swap completion, and blocked zero-variant detail items (`@sikrohytv125`).
+- **Fixed Custom Appearance Restore & Repeated Stripping (Issue `#38`):**
+  - Snapshots full protagonist appearance before stripping so **Strip -> Restore Original Character** restores exact customized hair, beard, clothes, and tattoos without needing a prior model swap, and preserves protagonist body details cleanly across repeated strips after entering buildings or restoring (`@sikrohytv125`).
+- **Fixed Multiplayer Shared-Car Passenger Explosions:**
+  - Remote passengers (`seat > 0`) entering the same vehicle as the local driver or another remote driver now warp directly into the existing car instead of spawning a second overlapping vehicle at identical coordinates (`@miamivibesgaming`).
+
+---
+
 ## [3.4.0] — Multiplayer Free-Roam Overhaul, Public Lobbies Browser, Built-in Local Relay, High-Latency Desync & `#52` Fixes, Sports-Car Theft Alarm Disarm & Personal Vehicle Claim
 
 - **Zero-Friction Built-in Local Relay & Clear Hosting Modes:**

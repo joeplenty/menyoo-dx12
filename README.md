@@ -8,7 +8,7 @@ A DirectX 12 trainer, overlay, and co-op mod menu for Windows.
 
 ## Install
 
-1. Download **`Menyoo-DX12-v3.4.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`**, press **`1`**, and pick your launcher / runner folder (NOT your raw game files folder) — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder along with `menyooStuff\`.
 3. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
