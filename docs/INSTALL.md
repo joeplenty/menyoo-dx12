@@ -2,7 +2,7 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.4.2-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.3-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`** (option **`[2]`** is strictly a desktop-only UI preview, not for gameplay).
 3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`). If your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
@@ -17,10 +17,10 @@ Menyoo DX12 supports two install methods so it works across any DirectX 12 game 
   - Checks for prebuilt `dxgi.dll` immediately before scanning folders and auto-diagnoses 3 common setup issues: running directly inside an unextracted `.zip`, antivirus / Windows Defender quarantine (with exact 3-step Restore instructions), or downloading GitHub's `Code -> Download ZIP` source archive instead of the Release ZIP.
   - Uses pure generic PE `d3d12.dll`/`dxgi.dll` import scanning across all DirectX 12 runners: skips GUI wrapper launchers (`*launcher.exe`, `*setup.exe`), detects `\bin\` subfolders, redirects out of `D3D12\` Agility SDK subfolders up to the parent runner folder, auto-discovers DirectX 12 engine builds across `Desktop`, `Downloads`, `Documents`, `Games`, `LAUNCHERS`, `%LOCALAPPDATA%\*\builds|versions|runtime\*`, and running DX12 processes, and blocks accidental installs into raw game-data folders (`MicrosoftGame.Config` / `*.rpf`).
   - Installs the bundled **807 Vehicle & Weapon Portrait Stat Cards** (`menyooStuff\Cards\`) automatically alongside `dxgi.dll` (enabled by default; toggleable under **Settings -> Show Item Preview PNGs**).
-  - Preserves any existing `dxgi.dll` (camera, ultrawide, ReShade, upscalers) as **`dxgi_chain.dll`** and chains it on startup.
+  - Preserves any existing `dxgi.dll` (ReShade, OptiScaler, camera, ultrawide, upscalers) as **`dxgi_chain.dll`** and chains it on startup, while checking your monitor aspect ratio so dormant `ultrawide\dxgi.dll` subfolders are **never** recommended for chaining on standard `16:9` displays (`#23` — avoids map misalignment).
   - Guards launcher `.ps1` scripts in the target and parent folders that try to delete `dxgi.dll` on boot — preserving UTF-16 BOM or writing UTF-8 with BOM for Windows PowerShell 5.1 safety, auto-healing previously patched BOM-less scripts, running mandatory post-write AST verification with automatic `.menyoo.bak` rollback on error — and warns if a `.bat`/`.cmd` script deletes `dxgi.dll`.
-- **`mods\` Folder Mode (No `dxgi.dll` Needed):**
-  - Copy and rename `dxgi.dll` to **`MenyooDX12.dll`** inside your runner's `mods\` folder.
+- **`mods\` Folder Mode (No `dxgi.dll` Needed — Great for ReShade / OptiScaler / DLSS 5):**
+  - Copy and rename `dxgi.dll` to **`menyoo.dll`** (or **`MenyooDX12.dll`**) inside your runner's `mods\` folder.
   - Place `menyooStuff\` either inside `mods\` or in the parent runner folder.
   - When loaded under a name other than `dxgi.dll`, Menyoo hooks DXGI automatically without touching `dxgi.dll` — including late-attach fallback if injected mid-game after the swapchain already exists.
 
@@ -85,4 +85,4 @@ if menyoo_dx12::has_overlay_to_draw() {
 
 Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). Both are enabled automatically in proxy and `mods\` mode; set `MENYOO_DX12=0` to disable temporarily.
 
-After updating your DirectX 12 runner, re-run **`Install-Menyoo.cmd` -> `[1]`** (runner auto-updaters often replace or clear `dxgi.dll`), and verify third-party mods are enabled in your runner's settings if loading from a `mods\` folder. Having trouble? Check **Session & Game Info -> Trainer Attach / RVA Trainer Map** in-game, inspect `menyooStuff\menyoo_proxy.log`, and see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+After updating your DirectX 12 runner, re-run **`Install-Menyoo.cmd` -> `[1]`** (runner auto-updaters often replace or clear `dxgi.dll`), and verify third-party mods are enabled in your runner's settings if loading from a `mods\` folder. Having trouble? Check **Session & Game Info -> Trainer Attach / RVA Trainer Map** in-game, inspect `menyooStuff\menyoo_proxy.log`, and see [Troubleshooting Guide](TROUBLESHOOTING.md) and [Known Issues](KNOWN_ISSUES.md).

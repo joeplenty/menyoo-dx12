@@ -2,6 +2,35 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.3] — Controller Hot-Plug & Keyboard-Only Mode (`#60`), Saved Vehicle & Body-Kit Fix (`#51`), Per-Protagonist Morphs (`#58`), Vignette (`#49`), Co-Op Vehicle Flicker & Quick-Join, `16:9` Installer Protection (`#23`) & Italian Language Pack
+
+- **Controller Hot-Plug Stability, Keyboard-Only Mode & Gamepad Wake Fix (Issue `#60`, Discord):**
+  - Added **Keyboard-Only Mode** (`controller_support = false` in `menyooConfig.ini` or **Settings -> Controller Support (Restart)**): uses two-phase loader-lock-safe IAT initialization and skips installing all 23 controller/HID/file hooks and all XInput/WinMM/HID polling completely (`@Dr3kb`).
+  - Eliminated XInput hot-plug boot crashes and prolonged frame-time spikes when `controller_support = true` via per-slot disconnected XInput/WinMM exponential cooldown backoff (`1.0s -> 2.0s`), a 100% lock-free zero-heap HID device cache, and a 64-bit Bloom fast-path on `CreateFileW/A`, `ReadFile`, and `CloseHandle`.
+  - Added **Controller Passthrough While Open** (`controller_passthrough_while_open` in Settings) so triggers and thumbsticks can pass through to the game while D-Pad/A/B navigate the menu (`@kdogg`), and fixed mid-gameplay gamepad menu-open combo lockouts (`@angeloscuro6_03129`).
+- **Saved Vehicles, Body-Kit Replacement & Diff-Only Mod Replay (Issue `#51`):**
+  - Applying body kits and vehicle customization items now cleanly removes conflicting equipped items in the same category before applying the new part so body kits never stack over existing geometry (`@kaarthik-r`, `@GDim01`).
+  - Saved-vehicle replay now diffs against live equipped items and skips unchanged stock slots, applies kits before sub-parts, and filters immutable single-option stock chassis slots on save so vehicle bodies always render intact with all custom modifications applied.
+- **Cross-Protagonist Saved Outfit Morph Isolation (Issue `#58`) & Script-VM Stability (Issue `#53`):**
+  - Scoped custom granular body morphs independently per protagonist slot and gated saved-outfit physique/morph restore by body-type compatibility so equipping a saved outfit on one protagonist never deforms another on switch (`@KittySorcerer`).
+  - Added a reversible script-VM null-object method-call guard alongside the existing offset-load guard to stop secondary phone crashes after character swaps (`@mc711`, `@sikrohytv125`), and hardened engine array/buffer teardown paths against heap corruption (`0xC0000374`).
+- **Smooth Ground-Landing Teleport, Never Wanted + Heat Suppression, Vehicle God / Auto-Repair, Vignette (`#49`) & Personal Vehicle (`#63`):**
+  - Upgraded teleportation with zero-velocity hover settle, periodic downward terrain collision probes (`WorldProbe`), clean ground snapping, and a brief collision-damage shield so characters no longer plummet from high altitude (`psyduck666`).
+  - **Never Wanted** now continuously suppresses both wanted stars and Heat/incident state so police leave the player alone without needing a separate Clear Heat action, while **Vehicle God Mode** enforces all damage-proof flags + bulletproof tires and **Auto-Repair** repairs body/engine deformation cleanly (`@losturcos`, `@zeno890`).
+  - **Disable Vignette (`#49`)** now clears intensity and widens radii across all 8 active `PostFXFrameData` vignette slots (`@thecharted135-sketch`).
+  - Added **Auto-Claim Spawned Vehicles** (`#63`, `@ZeffNguyen`), **Auto Weather Cycle** + configurable interval (`#59`, `@qwqwrqwer`), and **Remove Current Weapon** (`@asdasd_25221`, `@geovane.mt`).
+- **Multiplayer Co-Op Remote Vehicle Flicker Fix, Quick-Join Clipboard Paste & Adjustable NPC Cap (`#54`):**
+  - Eliminated observer-side visual flickering/glitching on remote players' vehicles by dropping stale/out-of-order state packets, smoothing vehicle orientation with quaternion slerp and a parked dead-zone, omitting conflicting seated-ped pose writes, and synchronizing physics transforms (`bUpdatePhys = 1`) (`@usernameuserusernameuser`).
+  - Added one-click **Paste IP:Port / Room Code from Clipboard** (handling `ip:port CODE`, standalone addresses, and invite blocks), non-silent connection/lobby-browser status messages with Playit.gg UDP wake-up retries (`@goodsmarts`, `@falco7777`), and an adjustable **Synced NPC Cap (`0–32`, default `12`)** (`#54`, `@cruxzzzz`).
+- **Menu UX Safety (`#62`, `#57`), Vehicle-Only Speedometer & 7-Language Localization (`it-IT`):**
+  - Added **Remember Last Menu Location (`#62`, `@IRAPPIDZ`)**, moved **Clear All Favourites** out of Favourites into **Settings**, added **2-step inline confirmation** on destructive clear/reset/delete actions, and labeled the **Ultrawide Edge** toggle (`16:9 Safe Edge` / `Full Screen Edge`) for `21:9`/`32:9` displays (`#57`, `@UnknownSafe`).
+  - Added **Speedometer In-Vehicle Only** (`@triclops7939`) and full idiomatic **Italian (`it-IT.json` / Italiano)** localization (`@angeloscuro6_03129`), syncing all **7** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,752 / 3,752** keys (100% parity).
+- **Universal DirectX 12 Installer & `16:9` Ultrawide Map Protection (Issue `#23`):**
+  - Fixed `Find-ConflictingDxgiManager` / `Resolve-ConflictingUltrawideDxgi` in `scripts/install.ps1` to check primary screen aspect ratio and active vs dormant `ultrawide\dxgi.dll` state: dormant `ultrawide\dxgi.dll` subfolders are **never** recommended for chaining on standard `16:9` displays (`aspect < 2.0`), explicitly warning that chaining an ultrawide DLL on `16:9` misaligns the in-game map (and offering 1-key auto-unchain if an earlier install chained it) (`@H4ckerxx44`).
+  - Added dedicated **ReShade** and **OptiScaler** detection during install with smooth `dxgi_chain.dll` chaining and `mods\menyoo.dll` guidance across universal DirectX 12 runners, plus comprehensive [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+
+---
+
 ## [3.4.2] — Repeated Strip & In-Place Outfit Restore (`#38`), Script-VM Phone Crash Guard (`#53`), Catalog Name Resilience & Auto-Scanned Vehicle Saves (`#51`)
 
 - **Repeated Strip Detail Retention & In-Place Pre-Strip Outfit Restore (Issue `#38`):**

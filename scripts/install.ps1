@@ -252,7 +252,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.4.2-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v3.4.3-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -261,7 +261,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.2-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.3-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -996,10 +996,90 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     }
 }
 
-function Find-ConflictingDxgiManager([string]$TargetDir) {
+function Get-PrimaryDisplayAspectRatio {
+    $w = 0
+    $h = 0
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        if ($b -and $b.Width -gt 0 -and $b.Height -gt 0) {
+            $w = [int]$b.Width
+            $h = [int]$b.Height
+        }
+    } catch {}
+    if ($w -le 0 -or $h -le 0) {
+        try {
+            $vc = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Where-Object { $_.CurrentHorizontalResolution -gt 0 -and $_.CurrentVerticalResolution -gt 0 } | Select-Object -First 1)
+            if ($vc.Count -gt 0) {
+                $w = [int]$vc[0].CurrentHorizontalResolution
+                $h = [int]$vc[0].CurrentVerticalResolution
+            }
+        } catch {}
+    }
+    if ($w -le 0 -or $h -le 0) {
+        # Safe fallback: assume standard 16:9 so dormant ultrawide DLLs are NEVER auto-chained by mistake.
+        return [PSCustomObject]@{ Width = 1920; Height = 1080; Aspect = 1.778; IsUltrawide = $false; Detected = $false }
+    }
+    $aspect = [math]::Round(($w / [double]$h), 3)
+    return [PSCustomObject]@{
+        Width       = $w
+        Height      = $h
+        Aspect      = $aspect
+        IsUltrawide = ($aspect -ge 2.0)
+        Detected    = $true
+    }
+}
+
+function Get-ThirdPartyDxgiKind([string]$DllPath, [string]$TargetDir) {
+    $desc = ""
+    $kind = "Third-Party"
+    if ($DllPath -and (Test-Path -LiteralPath $DllPath -PathType Leaf)) {
+        try {
+            $fi = Get-Item -LiteralPath $DllPath -ErrorAction SilentlyContinue
+            if ($fi -and $fi.VersionInfo) {
+                $vi = $fi.VersionInfo
+                $meta = (@($vi.ProductName, $vi.FileDescription, $vi.OriginalFilename, $vi.CompanyName) | Where-Object { $_ -and $_.Trim() }) -join " "
+                $parts = @($vi.ProductName, $vi.FileDescription) | Where-Object { $_ -and $_.Trim() } | Select-Object -Unique
+                if ($parts.Count -gt 0) { $desc = ($parts -join " / ").Trim() }
+                if ($meta -match '(?i)reshade') { $kind = "ReShade" }
+                elseif ($meta -match '(?i)optiscaler') { $kind = "OptiScaler" }
+                elseif ($meta -match '(?i)ultrawide|aspect') { $kind = "Ultrawide" }
+            }
+        } catch {}
+        if ($kind -eq "Third-Party") {
+            try {
+                $fs = [System.IO.File]::Open($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    $maxLen = [int][math]::Min($fs.Length, 262144)
+                    $buf = New-Object byte[] $maxLen
+                    $read = $fs.Read($buf, 0, $maxLen)
+                    if ($read -gt 0) {
+                        $txt = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
+                        if ($txt -match '(?i)ReShade(\.ini|64|FX|::)') { $kind = "ReShade" }
+                        elseif ($txt -match '(?i)OptiScaler(\.ini|::|_) |nvngx_dlssg') { $kind = "OptiScaler" }
+                    }
+                } finally { $fs.Dispose() }
+            } catch {}
+        }
+    }
+    if ($kind -eq "Third-Party" -and $TargetDir -and (Test-Path -LiteralPath $TargetDir -PathType Container)) {
+        if ((Test-Path -LiteralPath (Join-Path $TargetDir "ReShade.ini") -PathType Leaf) -or
+            (Test-Path -LiteralPath (Join-Path $TargetDir "ReShade.log") -PathType Leaf)) {
+            $kind = "ReShade"
+        } elseif ((Test-Path -LiteralPath (Join-Path $TargetDir "OptiScaler.ini") -PathType Leaf) -or
+                  (Test-Path -LiteralPath (Join-Path $TargetDir "nvngx.ini") -PathType Leaf)) {
+            $kind = "OptiScaler"
+        }
+    }
+    if (-not $desc -and $kind -ne "Third-Party") { $desc = $kind }
+    return [PSCustomObject]@{ Kind = $kind; Description = $desc }
+}
+
+function Find-ConflictingDxgiManager([string]$TargetDir, [string]$ActiveThirdPartyHash = "", [PSCustomObject]$DisplayInfo = $null) {
     if (-not $TargetDir -or (-not (Test-Path -LiteralPath $TargetDir -PathType Container))) { return $null }
     $uwDll = Join-Path $TargetDir "ultrawide\dxgi.dll"
     $hasUwDll = Test-Path -LiteralPath $uwDll -PathType Leaf
+    $chainDll = Join-Path $TargetDir "dxgi_chain.dll"
     $conflictScripts = New-Object System.Collections.ArrayList
 
     $scanDirs = @($TargetDir)
@@ -1026,37 +1106,121 @@ function Find-ConflictingDxgiManager([string]$TargetDir) {
         }
     }
 
-    if (-not $hasUwDll -and $conflictScripts.Count -eq 0) { return $null }
+    $isUwActive = $false
+    if ($hasUwDll) {
+        try {
+            $uwHash = (Get-FileHash -LiteralPath $uwDll -Algorithm SHA256).Hash
+            if ($ActiveThirdPartyHash -and ($ActiveThirdPartyHash -ieq $uwHash)) {
+                $isUwActive = $true
+            } elseif ((Test-Path -LiteralPath $chainDll -PathType Leaf) -and (-not (Test-IsMenyooProxyDll $chainDll))) {
+                $chHash = (Get-FileHash -LiteralPath $chainDll -Algorithm SHA256).Hash
+                if ($chHash -ieq $uwHash) { $isUwActive = $true }
+            }
+        } catch {}
+    }
+
+    $prevChainedUw = Test-Path -LiteralPath (Join-Path $TargetDir "menyooStuff\.menyoo_chained_from_ultrawide") -PathType Leaf
+    if (-not $hasUwDll -and (-not $prevChainedUw) -and $conflictScripts.Count -eq 0) { return $null }
+    if ($null -eq $DisplayInfo) { $DisplayInfo = Get-PrimaryDisplayAspectRatio }
+
     return [PSCustomObject]@{
-        UltrawideDll    = $uwDll
-        HasUltrawideDll = $hasUwDll
-        ConflictScripts = @($conflictScripts)
+        UltrawideDll        = $uwDll
+        HasUltrawideDll     = $hasUwDll
+        IsUltrawideActive   = $isUwActive
+        PrevChainedFromUw   = $prevChainedUw
+        Display             = $DisplayInfo
+        RecommendChain      = ($DisplayInfo.IsUltrawide -or ($isUwActive -and $DisplayInfo.IsUltrawide))
+        ConflictScripts     = @($conflictScripts)
     }
 }
 
-function Resolve-ConflictingUltrawideDxgi([string]$TargetDir, [string]$StuffDir, [bool]$AllowPrompt) {
-    $info = Find-ConflictingDxgiManager $TargetDir
-    if ($null -eq $info -or (-not $info.HasUltrawideDll)) { return }
+function Resolve-ConflictingUltrawideDxgi([string]$TargetDir, [string]$StuffDir, [bool]$AllowPrompt, [string]$ActiveThirdPartyHash = "", [PSCustomObject]$DisplayInfo = $null) {
+    $info = Find-ConflictingDxgiManager $TargetDir $ActiveThirdPartyHash $DisplayInfo
+    if ($null -eq $info) { return }
 
     $uwDll      = $info.UltrawideDll
     $uwDisabled = "$uwDll.disabled"
     $chainDst   = Join-Path $TargetDir "dxgi_chain.dll"
     $chainMark  = Join-Path $StuffDir ".menyoo_chained_from_ultrawide"
+    $disp       = $info.Display
+    $aspectTxt  = "{0}x{1} (aspect {2})" -f $disp.Width, $disp.Height, $disp.Aspect
 
+    # Auto-heal warning if an earlier install chained ultrawide\dxgi.dll -> dxgi_chain.dll on a standard 16:9 (< 2.0) monitor (#23).
+    if ((-not $info.HasUltrawideDll) -and $info.PrevChainedFromUw -and (-not $disp.IsUltrawide) -and (Test-Path -LiteralPath $chainDst -PathType Leaf)) {
+        Write-Host ""
+        Write-Host "  [!] STANDARD DISPLAY DETECTED ($aspectTxt) WITH PREVIOUSLY CHAINED ULTRAWIDE DLL!" -ForegroundColor Red
+        Write-Host "      An earlier install chained 'ultrawide\dxgi.dll' into 'dxgi_chain.dll'." -ForegroundColor Yellow
+        Write-Host "      WARNING: Chaining an ultrawide DLL on a 16:9 monitor misaligns the in-game map!" -ForegroundColor Yellow
+        if ($AllowPrompt) {
+            $healAns = (Read-Host "  Press Enter to unchain & disable it now (Recommended on 16:9), or type 'K' to keep it").Trim()
+            if ($healAns -ine "K") {
+                $uwDir = Split-Path -Parent $uwDll
+                if (-not (Test-Path -LiteralPath $uwDir -PathType Container)) { New-Item -ItemType Directory -Path $uwDir -Force | Out-Null }
+                Move-Item -LiteralPath $chainDst -Destination $uwDisabled -Force
+                Remove-Item -LiteralPath $chainMark -Force -ErrorAction SilentlyContinue
+                Write-Host "  [Fixed] Unchained dxgi_chain.dll -> ultrawide\dxgi.dll.disabled (fixes 16:9 map alignment!)." -ForegroundColor Green
+            }
+        } else {
+            Write-Host "      Fix: Move-Item `"$chainDst`" `"$uwDisabled`"  (stops 16:9 in-game map misalignment)." -ForegroundColor Cyan
+        }
+        Write-Host ""
+        return
+    }
+
+    if (-not $info.HasUltrawideDll) { return }
+
+    # Standard 16:9 / non-ultrawide display (aspect < 2.0): NEVER recommend chaining a dormant ultrawide\dxgi.dll (#23)!
+    if (-not $disp.IsUltrawide) {
+        Write-Host ""
+        if ($info.IsUltrawideActive) {
+            Write-Host "  [!] ULTRAWIDE 'dxgi.dll' DETECTED ON A STANDARD DISPLAY ($aspectTxt)!" -ForegroundColor Yellow
+        } else {
+            Write-Host "  [!] DORMANT 'ultrawide\dxgi.dll' SUBFOLDER DETECTED ON A STANDARD DISPLAY ($aspectTxt)!" -ForegroundColor Yellow
+        }
+        Write-Host "      WARNING: Chaining an ultrawide DLL on a 16:9 monitor misaligns the in-game map and UI!" -ForegroundColor Red
+        if ($info.ConflictScripts.Count -gt 0) {
+            $names = @($info.ConflictScripts | ForEach-Object { Split-Path -Leaf $_ }) -join ", "
+            Write-Host "      Launcher script(s) ($names) may delete dxgi.dll if 'ultrawide\dxgi.dll' stays enabled." -ForegroundColor Yellow
+        }
+        Write-Host ""
+
+        if ($AllowPrompt) {
+            Write-Host "      Choose how to handle dormant 'ultrawide\dxgi.dll' (chaining disabled on 16:9):" -ForegroundColor Cyan
+            Write-Host "        [1] Disable dormant ultrawide\dxgi.dll (Recommended on 16:9 -- renames to" -ForegroundColor Green
+            Write-Host "            ultrawide\dxgi.dll.disabled without chaining it; restored on uninstall)" -ForegroundColor Green
+            Write-Host "        [2] Leave untouched (Skip -- do NOT chain into dxgi_chain.dll)" -ForegroundColor White
+            Write-Host ""
+            $ans = (Read-Host "  Press Enter for [1], or enter 1 or 2").Trim()
+            if (-not $ans -or $ans -eq "1") {
+                Move-Item -LiteralPath $uwDll -Destination $uwDisabled -Force
+                Write-Host "  [Disabled] Renamed dormant ultrawide\dxgi.dll -> ultrawide\dxgi.dll.disabled (NOT chained; restored on uninstall)." -ForegroundColor Green
+            } else {
+                Write-Host "  [Skipped] Left dormant ultrawide\dxgi.dll untouched (NOT chained into dxgi_chain.dll)." -ForegroundColor Cyan
+            }
+        } else {
+            Write-Host "      Unattended mode (-GameDir): left dormant 'ultrawide\dxgi.dll' untouched (NOT chained on 16:9)." -ForegroundColor Cyan
+            Write-Host "      If your launcher deletes dxgi.dll on boot, disable it (do NOT chain it on 16:9):" -ForegroundColor White
+            Write-Host "        Rename-Item `"$uwDll`" `"dxgi.dll.disabled`"" -ForegroundColor Cyan
+        }
+        Write-Host ""
+        return
+    }
+
+    # Genuine ultrawide display (aspect >= 2.0): safe to offer chaining or disabling.
     Write-Host ""
-    Write-Host "  [!] CONFLICTING companion 'ultrawide\dxgi.dll' DETECTED!" -ForegroundColor Yellow
+    Write-Host "  [!] COMPANION 'ultrawide\dxgi.dll' DETECTED ON ULTRAWIDE DISPLAY ($aspectTxt)!" -ForegroundColor Yellow
     if ($info.ConflictScripts.Count -gt 0) {
         $names = @($info.ConflictScripts | ForEach-Object { Split-Path -Leaf $_ }) -join ", "
         Write-Host "      Local launcher script(s) ($names) delete or overwrite dxgi.dll on every launch" -ForegroundColor Yellow
     } else {
-        Write-Host "      Many launcher scripts delete or overwrite dxgi.dll on every launch" -ForegroundColor Yellow
+        Write-Host "      Some launcher scripts delete or overwrite dxgi.dll on every launch" -ForegroundColor Yellow
     }
     Write-Host "      whenever 'ultrawide\dxgi.dll' is present -- which silently prevents Menyoo from loading!" -ForegroundColor Yellow
     Write-Host ""
 
     if ($AllowPrompt) {
         Write-Host "      Choose how to resolve this conflict:" -ForegroundColor Cyan
-        Write-Host "        [1] Chain both mods (Recommended -- moves ultrawide\dxgi.dll -> dxgi_chain.dll" -ForegroundColor Green
+        Write-Host "        [1] Chain both mods (Recommended on ultrawide -- moves ultrawide\dxgi.dll -> dxgi_chain.dll" -ForegroundColor Green
         Write-Host "            so Menyoo chains it AND the launcher stops deleting dxgi.dll)" -ForegroundColor Green
         Write-Host "        [2] Disable ultrawide\dxgi.dll (renames to ultrawide\dxgi.dll.disabled" -ForegroundColor White
         Write-Host "            so the launcher stops deleting Menyoo's dxgi.dll)" -ForegroundColor White
@@ -1084,8 +1248,8 @@ function Resolve-ConflictingUltrawideDxgi([string]$TargetDir, [string]$StuffDir,
     } else {
         Write-Host "      Unattended mode (-GameDir): left 'ultrawide\dxgi.dll' untouched." -ForegroundColor Yellow
         Write-Host "      To prevent the launcher from deleting Menyoo's dxgi.dll on launch, pick one:" -ForegroundColor White
-        Write-Host "        Option 1 (Chain both): Move-Item `"$uwDll`" `"$chainDst`"" -ForegroundColor Cyan
-        Write-Host "        Option 2 (Disable UW): Rename-Item `"$uwDll`" `"dxgi.dll.disabled`"" -ForegroundColor Cyan
+        Write-Host "        Option 1 (Chain on ultrawide): Move-Item `"$uwDll`" `"$chainDst`"" -ForegroundColor Cyan
+        Write-Host "        Option 2 (Disable UW):         Rename-Item `"$uwDll`" `"dxgi.dll.disabled`"" -ForegroundColor Cyan
     }
     Write-Host ""
 }
@@ -1660,20 +1824,17 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
     # as `dxgi_chain.dll` so users NEVER lose another mod's dxgi.dll -- and refresh `dxgi_chain.dll` cleanly
     # when reinstalling over an updated third-party `dxgi.dll` we previously chained!
     $preservedThirdPartyTarget = ""
+    $activeThirdPartyHash = ""
     if ((Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
-        $modDesc = ""
         $modKb = 0
         try {
             $fi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
-            if ($fi) {
-                $modKb = [math]::Round($fi.Length / 1KB, 1)
-                $vi = $fi.VersionInfo
-                if ($vi) {
-                    $parts = @($vi.ProductName, $vi.FileDescription) | Where-Object { $_ -and $_.Trim() } | Select-Object -Unique
-                    if ($parts.Count -gt 0) { $modDesc = ($parts -join " / ").Trim() }
-                }
-            }
+            if ($fi) { $modKb = [math]::Round($fi.Length / 1KB, 1) }
+            $activeThirdPartyHash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
         } catch {}
+        $modInfo = Get-ThirdPartyDxgiKind $dstDll $Dir
+        $modDesc = $modInfo.Description
+        $modKind = $modInfo.Kind
         $modTag = if ($modDesc) { "$modDesc ($modKb KB)" } else { "$modKb KB third-party mod DLL" }
 
         if (-not (Test-Path -LiteralPath $chainDll -PathType Leaf)) {
@@ -1682,9 +1843,8 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         } else {
             $sameAsChain = $false
             try {
-                $hDst = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
                 $hChain = (Get-FileHash -LiteralPath $chainDll -Algorithm SHA256).Hash
-                $sameAsChain = ($hDst -eq $hChain)
+                $sameAsChain = ($activeThirdPartyHash -and ($activeThirdPartyHash -ieq $hChain))
             } catch {}
             if ($sameAsChain) {
                 $preservedThirdPartyTarget = $chainDll
@@ -1701,10 +1861,19 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
             }
         }
         Write-Host ""
-        Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($modTag)!" -ForegroundColor Yellow
-        Write-Host "      Preserved safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
-        Write-Host "      Menyoo DX12 will automatically chain-load it on startup so BOTH mods work together" -ForegroundColor Green
-        Write-Host "      (e.g. camera / ultrawide / ReShade / OptiScaler), and Uninstall restores your original dxgi.dll." -ForegroundColor Cyan
+        if ($modKind -eq "ReShade" -or $modKind -eq "OptiScaler") {
+            Write-Host "  [!] $modKind DETECTED IN TARGET FOLDER ($modTag)!" -ForegroundColor Yellow
+            Write-Host "      Preserved $modKind safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
+            Write-Host "      Menyoo DX12 will chain-load $modKind automatically on startup so BOTH run together." -ForegroundColor Green
+            Write-Host "      Tip: If your DX12 runner supports a 'mods\' folder, you can also keep $modKind as dxgi.dll" -ForegroundColor Cyan
+            Write-Host "           and copy Menyoo's dxgi.dll into 'mods\menyoo.dll' (with menyooStuff\) instead." -ForegroundColor Cyan
+        } else {
+            Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($modTag)!" -ForegroundColor Yellow
+            Write-Host "      Preserved safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
+            Write-Host "      Menyoo DX12 will automatically chain-load it on startup so BOTH mods work together" -ForegroundColor Green
+            Write-Host "      (e.g. camera / ultrawide / ReShade / OptiScaler), and Uninstall restores your original dxgi.dll." -ForegroundColor Cyan
+            Write-Host "      Tip: If your DX12 runner supports a 'mods\' folder, Menyoo can also load as 'mods\menyoo.dll'." -ForegroundColor Cyan
+        }
         Write-Host ""
     }
 
@@ -1716,7 +1885,7 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         Set-Content -LiteralPath $thirdPartyChainMark -Value "dxgi.dll" -Encoding ASCII
     }
     Register-InstalledMenyooDir $Dir
-    Resolve-ConflictingUltrawideDxgi $Dir $stuff $AllowRedirect
+    Resolve-ConflictingUltrawideDxgi $Dir $stuff $AllowRedirect $activeThirdPartyHash
     Protect-LauncherMenuPs1Dxgi $Dir $stuff
     Warn-LauncherBatchDxgiDelete $Dir
     try {

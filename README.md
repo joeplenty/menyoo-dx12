@@ -8,7 +8,7 @@ A DirectX 12 trainer, overlay, and co-op mod menu for Windows.
 
 ## Install
 
-1. Download **`Menyoo-DX12-v3.4.2-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.3-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`**, press **`1`**, and pick your launcher / runner folder (NOT your raw game files folder) — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder along with `menyooStuff\`.
 3. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
@@ -37,7 +37,7 @@ If your launcher already uses `F7`, change `open_key` under `[settings]` in `men
 
 ## Docs & Source
 
-- Guides: [Install Guide](docs/INSTALL.md) · [Full Features](docs/FEATURES.md) · [Multiplayer Guide](docs/MULTIPLAYER.md) · [Addons & Scripts](docs/ADDONS_AND_CUSTOMIZATION_GUIDE.md) · [Known Issues](docs/KNOWN_ISSUES.md)
+- Guides: [Install Guide](docs/INSTALL.md) · [Full Features](docs/FEATURES.md) · [Multiplayer Guide](docs/MULTIPLAYER.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Addons & Scripts](docs/ADDONS_AND_CUSTOMIZATION_GUIDE.md) · [Known Issues](docs/KNOWN_ISSUES.md)
 - Source & License: The prebuilt `dxgi.dll` core is closed-source ([LICENSE](LICENSE)); the plugin SDK ([`crates/menyoo-plugin-sdk`](crates/menyoo-plugin-sdk)), multiplayer protocol & relay (`crates/menyoo-mp-proto`, `crates/menyoo-relay`), scripts, language packs, installer, and docs are MIT open-source.
 
 Optional tips to support development: https://ko-fi.com/joetty
