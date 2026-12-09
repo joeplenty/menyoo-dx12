@@ -252,7 +252,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.3.9-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v3.4.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -261,7 +261,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.3.9-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.0-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {

@@ -2,6 +2,28 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.0] — Multiplayer Free-Roam Overhaul, Public Lobbies Browser, Built-in Local Relay, High-Latency Desync & `#52` Fixes, Sports-Car Theft Alarm Disarm & Personal Vehicle Claim
+
+- **Zero-Friction Built-in Local Relay & Clear Hosting Modes:**
+  - Added **`Start / Stop Built-in Local Relay :27019`** directly inside Menyoo so hosts never need to run a separate terminal window — only the Host runs a relay + optional Playit.gg UDP tunnel to `127.0.0.1:27019` (joining friends never need Playit.gg or a relay).
+  - Clearly separated **`Create Room (Generates Code)`** from **`Direct LAN / VPN Host (No Room Code)`** (`@GrilledChezGandhi`, `@juantavious1`, `@nicolau_we`).
+- **Public Lobbies Browser, Fair Play & Host Moderation:**
+  - Added **`Browse Public Lobbies`** with Public/Private toggle, custom lobby names, configurable **`2–16` max players** (default `8`), and 1-click refresh and join.
+  - Added **`Fair Play (Disable God Mode in Lobby)`** for automatic fair PvP enforcement (cleanly restoring your local toggles on lobby leave), per-player **`K/D`** and **`RTT ms`** live scoreboard, and Host **`Kick`** / **`Ban IP`** moderation (`@b1lackout`, `@marmous`, `@miamivibesgaming`).
+- **Free-Roam Multiplayer HUD (Multi-Rect 4K GPU Accelerated, Toggleable in `[coop]`):**
+  - Added top-center live **Session Bar** (`PUBLIC/PRIVATE N/M • Lobby • FAIR PLAY • Players • RTT ms`), bottom-left **Minimap Player Blips** (colored player circles, vehicle diamonds, and host rings aligned inside the minimap), and top-right **Live Killfeed** pills.
+- **High-Latency Desync & Peer Visibility / Seating Overhaul (Issue `#52`):**
+  - Added live RTT probing (`RLY_PING`/`RLY_PONG`) driving an adaptive jitter buffer (`55–260 ms`), Cubic Hermite spline interpolation, damped extrapolation (`<= 180 ms`), and smooth spring-damper convergence (`<= 12 m`).
+  - Kept native peer walking/running locomotion active up to `12 m` without transform fighting (eliminating statue sliding), added periodic physics/portal tracker refreshes and MetaPed outfit/visibility guards (eliminating invisible peers), and upgraded vehicle seat-warping with retry + stationary vehicle hold until seated (eliminating vehicle-inside-ped clipping).
+- **Vehicle Theft Alarm Disarm & 1-Click Personal Vehicle Claim:**
+  - Disarmed sports-car GPS theft alarms automatically on spawned vehicles so spawned cars no longer trigger alarms or instant wanted stars (`@saayk0`).
+  - Added 1-click **`Claim / Make Vehicle Personal`** under **Vehicle Options** (`@7.znn`).
+- **6-Language Localization & Universal DX12 Install Docs:**
+  - Synced all 6 shipped language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,675 / 3,675** keys (100% parity).
+  - Added universal post-runner-update troubleshooting guidance in `docs/INSTALL.md` across all DirectX 12 runners.
+
+---
+
 ## [3.3.9] — Saved Vehicle Persistence (`#51`), Head-Scale Anti-Shrink (`#44`), Skin-Tone Strip Clarity (`#38`), PostFX Toggles (`#49`), Inline Live Favourites (`#47`), Native Animal Combat & DualSense Hardening
 
 - **Saved Vehicles Fix (`#51`) & Anti-Despawn Persistence:**
