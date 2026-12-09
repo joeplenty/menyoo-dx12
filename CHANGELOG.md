@@ -2,6 +2,24 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.2] — Repeated Strip & In-Place Outfit Restore (`#38`), Script-VM Phone Crash Guard (`#53`), Catalog Name Resilience & Auto-Scanned Vehicle Saves (`#51`)
+
+- **Repeated Strip Detail Retention & In-Place Pre-Strip Outfit Restore (Issue `#38`):**
+  - Updated **Restore Pre-Strip / Default Outfit (Player)** to restore your snapshotted pre-strip custom appearance in-place first (falling back to the default preset only when no pre-strip snapshot exists) (`@sikrohytv125`).
+  - Upgraded **Restore Original Character** to restore your saved custom appearance in-place when you are already playing as your original protagonist, keeping the live story character and phone intact without respawning.
+  - Preserved concrete protagonist detail variations, active outfit tag maps, and accurate stripped-state tracking so repeated strips after restoring or re-dressing always retain body details cleanly.
+- **Script-VM Null-Read Crash Guard & Protagonist Swap Hygiene (Issue `#53`):**
+  - Added a verified, reversible script-VM null-read guard to prevent phone-related crashes after character swaps (`@mc711`, `@sikrohytv125`).
+  - Scoped post-swap protagonist identity restoration strictly to non-protagonist swaps so switching directly between story protagonists never clobbers the target protagonist's identity.
+- **Catalog `names.json` Resilience & Diagnostics:**
+  - Extended `names.json` discovery to check grandparent `menyooStuff\` and `config\` folders alongside the active DLL and executable directories (universal across all DirectX 12 runner folder layouts), prevented empty reloads from wiping an already-loaded name table, logged loaded catalog totals in `menyoo_proxy.log`, and added a clear top **names.json Missing** warning in model/animal/ped spawner lists if the catalog file is missing (`@goodsmarts`).
+- **Auto-Scanned Live Vehicle Modifications on Save (Issue `#51`):**
+  - Saving a custom vehicle while live-hooked now automatically scans all live vehicle modification categories (materials, calipers, wheel kits/rims, interior parts, turbo, nitrous) plus live paint and license plate text without needing to open the customs menu first (`@GDim01`).
+- **6-Language Localization Sync:**
+  - Synced all 6 shipped language packs (`en-US`, `es-ES`, `fr-FR`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,680 / 3,680** keys (100% parity).
+
+---
+
 ## [3.4.1] — Skin-Swap Crash Hotfix, Custom Appearance Restore (`#38`) & Shared-Car Passenger Anti-Explosion Fix
 
 - **Fixed Skin-Swap Crash While Stripped (Issue `#38`):**
