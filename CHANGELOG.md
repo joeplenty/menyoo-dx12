@@ -2,6 +2,29 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.6.1] — `#32` Safehouse Live Gunfire, Combat Focus & Max Attributes Fix, Authentic Protagonist Restore & Ped-Swap Weapons, `Never Wanted` Fix, Top `Search` + `Favourites`, Plugin SDK v5 (`#72`), Auto-Local-Relay Co-Op Door Sync & `Update-Menyoo.cmd` Fix
+
+- **Combat Focus & Max Attributes Fix (`@zenochy`):**
+  - Fixed `MaxAllRpgAttributes` and `AdjustRpgAttrRank` scaling RPG attributes cleanly across each stat's true native range (`Lv. 10 -> 100` instead of capping Combat Focus down to `10` and locking out Focus), auto-healing affected saves on re-run, and added a dedicated **`Repair Combat Focus`** action in **`Player -> Body & Stats`**.
+- **Ped Swap Weapons, Authentic Protagonist Restore & Targeting Crash Fix (`#ticket-0001`, `@goodsmarts`):**
+  - Swapped NPCs now retain your persistent story weapon inventory and receive a valid Player Weapon Wheel handler so carried weapons remain intact and weapon menu options work cleanly after ped swaps.
+  - **`Restore Original Character`** now stashes and restores the authentic original protagonist entity (keeping exact entity identity, inventory, and vanilla character switching intact) instead of destroying it, and adds null-ped targeting guards preventing crashes when swapping models while aiming (`LT`) or near interaction prompts.
+- **`#32` Safehouse / Neighborhood Live Gunfire (`@hamburgercowgoldfish`):**
+  - **`Weapons Anywhere`** now bypasses all three spatial and no-fire restriction layers on protagonist safehouse porches and protected interiors — eliminating the neighborhood popup, auto-holster, and circle-slash reticle so weapons equip and fire live rounds cleanly (restoring native zones when toggled OFF).
+- **`Never Wanted` Enforcement Fix:**
+  - Enforces native `max_wanted_level = 0` and clears pending stars and heat every 4 ticks while ON so police never agitate or raise 1 star, restoring the native cap cleanly when toggled OFF.
+- **Top `Search [Ctrl+F]` & `Favourites` Main Menu, `Remember Last Page` (`#62`) & `4,825 × 8` Localization Parity:**
+  - Added 1-click **`Search`** (magnifying-glass icon + `[Ctrl+F]` badge) and **`Favourites`** at the top of the Main Menu (`12` rows Both / `11` rows Trainer-Only / `2` rows Online-Only).
+  - Renamed and surfaced **`Remember Last Page`** in **`Settings -> Preferences`** and **`Settings -> Appearance`**, and synced all **8/8** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) to **`4,825` keys × 8 = `38,600` entries** (100% parity).
+- **Plugin SDK v5 (`#72`, `@sipes1587`):**
+  - Added 100% backward-compatible **`MENYOO_PLUGIN_API_VERSION = 5`** (with automatic `v5 -> v1` negotiation so existing v4 DLLs like `Chaos & Fun Pack` load with zero recompilation): exposes `get_trainer_feature` (`109` live features), lossless 64-bit `invoke_trainer_action_u64` (`42` actions including `change_player_model` and `restore_original_character` with typed `STATUS_*` codes), `list_trainer_capabilities` UTF-8 JSON discovery, strict zero-cheats `Online Only` gating, and [`docs/PLUGIN_SDK.md`](docs/PLUGIN_SDK.md).
+- **1-Click `Create Room` Auto-Local-Relay & Co-Op Visibility / Door Sync (`@Ghost-PR`, `@alexrainbowcookies`):**
+  - Clicking **Host Room** on default settings now automatically starts the built-in local relay and copies your shareable `<IP>:27019 <CODE>` (eliminating `127.0.0.1` loopback timeouts), replaces cryptic loopback timeouts with actionable guidance, adds guaranteed-visible fallback model streaming and stale entity handle auto-recovery, and adds backward-compatible vehicle door/hood/trunk open-state sync (`v3.6.0 <-> v3.6.1` wire-safe, preserved on parked peer cars).
+- **`Claim / Make Vehicle Personal` (`#63`), Seatless Trailer Spawn Guard & `Update-Menyoo.cmd` Self-Overwrite Fix:**
+  - Added native entity-ownership registration to **Claim / Make Vehicle Personal**, prevented **Spawn Inside Vehicle** from trapping players inside seatless freight trailers, and wrapped **`Update-Menyoo.cmd`** / **`Install-Menyoo.cmd`** in a single RAM-parsed block so self-updating never triggers mid-file batch seek errors (`'s' is not recognized`).
+
+---
+
 ## [3.6.0] — Critical `Restore Original Character` Fix, 1:1 Natural Car Boarding & Radmin Direct LAN Stability, Real Glossy Window Tint & Lowered Stance, Native Russian (`#67`) & `4,815 × 8` Localization Sweep, `keybinds.ini` Macro-Pad Hotkeys (`#68`), Police Sirens & NoClip Right-Stick
 
 - **Critical `Restore Original Character` Fix (`#ticket-0001`, `#ticket-0007`):**

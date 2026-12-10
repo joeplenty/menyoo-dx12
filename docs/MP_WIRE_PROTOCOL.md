@@ -31,7 +31,7 @@ Every `MYCP` packet begins with the 4-byte ASCII magic `"MYCP"`, version `3`, an
 | `kind` | Constant | Size / Cap | Purpose |
 | :---: | :--- | :--- | :--- |
 | `1` | `MYCP_PKT_HELLO` | `160 B` fixed | Session handshake carrying `peer_id`, `platform`, UTF-8 name, and initial state |
-| `2` | `MYCP_PKT_STATE` | `160 B` fixed | 30–60 Hz player & vehicle kinematics, stance, aim, headlights/doors/siren, host time & weather, `state_bag_rev` |
+| `2` | `MYCP_PKT_STATE` | `160 B` fixed | 30–60 Hz player & vehicle kinematics, stance, aim, headlights/siren, backward-compatible `door_mask` (byte `158`, bits `0..5` = FL/FR/RL/RR/Hood/Trunk mirrored with `veh_flags` bits `8..13` so `v3.6.0 <-> v3.6.1` stay 100% wire-compatible), host time & weather, `state_bag_rev` |
 | `3` | `MYCP_PKT_BYE` | `160 B` fixed | Graceful leave notification |
 | `4` | `MYCP_PKT_EVENT` | Variable | Reliable/transient gameplay events (`WEAPON_SHOT`, `EXPLOSION`, `QUICK_CHAT`, `TELEPORT_INVITE`, `DAMAGE_HIT`, `EMOTE_TRIGGER`, `SUMMON_ALL`) |
 | `5` | `MYCP_PKT_WORLD_SYNC` | `12 + 32*N` (`<= 1164 B`) | 1:1 Shared World proximity sync: up to `12` traffic vehicles + `32` NPCs (`<= 36` total) per datagram |

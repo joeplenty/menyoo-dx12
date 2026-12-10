@@ -1422,7 +1422,14 @@
     "veh_mod_comp_set_window_tint_shade": "0x0",
     "veh_populate_color_state": "0x0",
     "can_ped_equip_in_interior": "0x0",
-    "postfx_vignette_build": "0x0"
+    "postfx_vignette_build": "0x0",
+    "inv_init_player_handler": "0x0",
+    "set_entity_ownership": "0x0",
+    "player_targeting_clear_functor": "0x0",
+    "player_targeting_set_functor": "0x0",
+    "player_zone_restrict_update": "0x0",
+    "player_zone_restrict_accum": "0x0",
+    "player_targeting_nofire_zone_update": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {

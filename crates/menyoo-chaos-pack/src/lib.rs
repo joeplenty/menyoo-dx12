@@ -186,18 +186,18 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         0.0,
     );
 
-    ctx.log_info("Chaos & Fun Pack v3.6.0 initialized (SDK v4, 4 categories ready).");
+    ctx.log_info("Chaos & Fun Pack v3.6.1 initialized (SDK v4, 4 categories ready).");
     Ok(())
 }
 
 fn on_shutdown(ctx: PluginContext) {
     let _ = ctx.invoke_trainer_action("disable_all_chaos", 0.0);
-    ctx.log_info("Chaos & Fun Pack v3.6.0 shut down and cleaned up all chaos toggles.");
+    ctx.log_info("Chaos & Fun Pack v3.6.1 shut down and cleaned up all chaos toggles.");
 }
 
 define_menyoo_plugin! {
     name: "Chaos & Fun Pack",
-    version: "3.6.0",
+    version: "3.6.1",
     author: "Menyoo DX12",
     description: "Optional Superpowers, Chaos Weapons, Vehicle Chaos, World Chaos & Rainbomizer addon (SDK v4).",
     init: on_init,
@@ -316,6 +316,15 @@ mod tests {
         ACTIONS_CALLED.lock().unwrap().push((s, arg));
         true
     }
+    extern "C" fn m_get_feature(_key: *const c_char, _out: *mut f32) -> i32 {
+        -1
+    }
+    extern "C" fn m_invoke_action_u64(_key: *const c_char, _arg: u64) -> i32 {
+        -1
+    }
+    extern "C" fn m_list_caps(_buf: *mut u8, _cap: usize) -> usize {
+        0
+    }
 
     #[test]
     fn chaos_pack_init_registers_four_categories_zero_rvas_and_clean_shutdown() {
@@ -362,12 +371,15 @@ mod tests {
             randomize_player_outfit: m_rand_outfit,
             set_trainer_feature: m_set_feature,
             invoke_trainer_action: m_invoke_action,
+            get_trainer_feature: m_get_feature,
+            invoke_trainer_action_u64: m_invoke_action_u64,
+            list_trainer_capabilities: m_list_caps,
         };
 
         let mut info = MenyooPluginInfo::default();
         let rc = unsafe { menyoo_plugin_init(&api, &mut info) };
-        assert_eq!(rc, 0, "chaos pack must initialize cleanly on SDK v4");
-        assert_eq!(info.api_version, 4);
+        assert_eq!(rc, 0, "chaos pack must initialize cleanly on SDK v4/v5");
+        assert_eq!(info.api_version, MENYOO_PLUGIN_API_VERSION);
 
         let roots = ROOT_SUBS.lock().unwrap().clone();
         assert_eq!(roots, vec!["Chaos & Fun Pack".to_owned()]);

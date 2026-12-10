@@ -146,6 +146,15 @@ extern "C" {
 #define MYCP_VEH_FLAG_DOOR_TRUNK    (1u << 13)
 #define MYCP_VEH_FLAG_DOORS_MASK    0x3F00u
 
+/* Backward-compatible 6-bit door/hood/trunk open bitmask (wire byte 158, mirrored with veh_flags 8..13) */
+#define MYCP_DOOR_BIT_FL            (1u << 0)
+#define MYCP_DOOR_BIT_FR            (1u << 1)
+#define MYCP_DOOR_BIT_RL            (1u << 2)
+#define MYCP_DOOR_BIT_RR            (1u << 3)
+#define MYCP_DOOR_BIT_HOOD          (1u << 4)
+#define MYCP_DOOR_BIT_TRUNK         (1u << 5)
+#define MYCP_DOOR_MASK_ALL          0x3Fu
+
 /* Event kinds (PKT_EVENT = 4) */
 #define MYCP_EVT_WEAPON_SHOT        1u
 #define MYCP_EVT_EXPLOSION          2u
@@ -340,7 +349,8 @@ typedef struct MENYOO_PACKED mycp_state_wire_t {
     uint8_t  room_code[6];        /* 144..150: ASCII or all zeros */
     int16_t  veh_yaw_rate_q;      /* 150..152: deg/s * 10 */
     int16_t  ragdoll_vel_q[3];    /* 152..158: m/s * 100 */
-    uint16_t reserved;            /* 158..160: 0 */
+    uint8_t  door_mask;           /* 158     : MYCP_DOOR_BIT_* (bits 0..5, mirrored with veh_flags 8..13) */
+    uint8_t  reserved;            /* 159     : 0 */
 } mycp_state_wire_t;
 
 /* Compact 32-byte proximity world sync entity entry. */
@@ -921,9 +931,20 @@ static inline void mycp_state_init(mycp_state_wire_t *pkt, uint8_t kind, uint32_
     pkt->platform = platform;
 }
 
+static inline uint8_t mycp_door_mask_from_veh_flags(uint16_t veh_flags) {
+    return (uint8_t)(((veh_flags & (uint16_t)MYCP_VEH_FLAG_DOORS_MASK) >> 8u) & (uint16_t)MYCP_DOOR_MASK_ALL);
+}
+
+static inline uint16_t mycp_apply_door_mask_to_veh_flags(uint16_t veh_flags, uint8_t door_mask) {
+    return (uint16_t)((veh_flags & (uint16_t)~MYCP_VEH_FLAG_DOORS_MASK)
+        | (((uint16_t)(door_mask & (uint8_t)MYCP_DOOR_MASK_ALL)) << 8u));
+}
+
 static inline size_t mycp_state_encode(const mycp_state_wire_t *pkt, uint8_t out_buf[MYCP_STATE_PACKET_SIZE]) {
     size_t i;
     int8_t seat;
+    uint8_t eff_door_mask;
+    uint16_t eff_veh_flags;
     memset(out_buf, 0, MYCP_STATE_PACKET_SIZE);
     out_buf[0] = MYCP_MAGIC_0;
     out_buf[1] = MYCP_MAGIC_1;
@@ -969,7 +990,10 @@ static inline size_t mycp_state_encode(const mycp_state_wire_t *pkt, uint8_t out
     mycp_put_u16_le(out_buf + 130, (uint16_t)pkt->veh_steer_rad_q);
     out_buf[132] = (uint8_t)pkt->veh_throttle_brake;
     out_buf[133] = pkt->protag_slot > 2u ? 2u : pkt->protag_slot;
-    mycp_put_u16_le(out_buf + 134, pkt->veh_flags);
+    eff_door_mask = (uint8_t)((pkt->door_mask & (uint8_t)MYCP_DOOR_MASK_ALL)
+        | mycp_door_mask_from_veh_flags(pkt->veh_flags));
+    eff_veh_flags = mycp_apply_door_mask_to_veh_flags(pkt->veh_flags, eff_door_mask);
+    mycp_put_u16_le(out_buf + 134, eff_veh_flags);
     out_buf[136] = pkt->armor_pct > 100u ? 100u : pkt->armor_pct;
     out_buf[137] = pkt->wanted_level > 5u ? 5u : pkt->wanted_level;
     mycp_put_u16_le(out_buf + 138, pkt->state_bag_rev);
@@ -979,7 +1003,8 @@ static inline size_t mycp_state_encode(const mycp_state_wire_t *pkt, uint8_t out
     for (i = 0u; i < 3u; ++i) {
         mycp_put_u16_le(out_buf + 152u + i * 2u, (uint16_t)pkt->ragdoll_vel_q[i]);
     }
-    mycp_put_u16_le(out_buf + 158, 0u);
+    out_buf[158] = eff_door_mask;
+    out_buf[159] = 0u;
     return MYCP_STATE_PACKET_SIZE;
 }
 
@@ -1047,7 +1072,10 @@ static inline bool mycp_state_decode(const uint8_t *buf, size_t len, mycp_state_
     for (i = 0u; i < 3u; ++i) {
         out_pkt->ragdoll_vel_q[i] = (int16_t)mycp_get_u16_le(buf + 152u + i * 2u);
     }
-    out_pkt->reserved = mycp_get_u16_le(buf + 158);
+    out_pkt->door_mask = (uint8_t)((buf[158] & (uint8_t)MYCP_DOOR_MASK_ALL)
+        | mycp_door_mask_from_veh_flags(out_pkt->veh_flags));
+    out_pkt->veh_flags = mycp_apply_door_mask_to_veh_flags(out_pkt->veh_flags, out_pkt->door_mask);
+    out_pkt->reserved = buf[159];
 
     if (!myrl_room_code_is_zero(out_pkt->room_code) && !myrl_room_code_is_valid_raw(out_pkt->room_code)) {
         return false;

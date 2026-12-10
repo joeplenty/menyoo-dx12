@@ -31,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v3.6.0"
+$SCRIPT_VERSION = "v3.6.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -258,7 +258,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.6.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v3.6.1-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -267,7 +267,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.6.0-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.6.1-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -2580,27 +2580,36 @@ function Sync-OptionalChaosPack([string]$PkgRoot, [string]$StuffDir, [bool]$Inst
 
 function Write-UpdateMenyooCmd([string]$DstPath) {
     if (-not $DstPath) { return }
-    @'
-@echo off
-title Menyoo DX12 - 1-Click Auto-Updater
-if exist "%~dp0scripts\install.ps1" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*
-) else if exist "%~dp0menyooStuff\install.ps1" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*
-) else if exist "%~dp0install.ps1" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Update %*
-) else (
-    echo.
-    echo [!] Could not locate scripts\install.ps1 or menyooStuff\install.ps1 next to Update-Menyoo.cmd.
-    echo     Download the latest Release .zip from https://github.com/joeplenty/menyoo-dx12/releases/latest
-)
-if errorlevel 1 (
-    echo.
-    echo Updater stopped with an error. Check the message above.
-)
-echo.
-pause
-'@ | Set-Content -LiteralPath $DstPath -Encoding ASCII
+    $cmdBody = @(
+        '@echo off',
+        'title Menyoo DX12 - 1-Click Auto-Updater',
+        '(',
+        '    if exist "%~dp0scripts\install.ps1" (',
+        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*',
+        '    ) else if exist "%~dp0menyooStuff\install.ps1" (',
+        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*',
+        '    ) else if exist "%~dp0install.ps1" (',
+        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Update %*',
+        '    ) else (',
+        '        echo.',
+        '        echo [!] Could not locate scripts\install.ps1 or menyooStuff\install.ps1 next to Update-Menyoo.cmd.',
+        '        echo     Download the latest Release .zip from https://github.com/joeplenty/menyoo-dx12/releases/latest',
+        '        cmd /c exit 1',
+        '    )',
+        '    if errorlevel 1 (',
+        '        echo.',
+        '        echo Updater stopped with an error. Check the message above.',
+        '        echo.',
+        '        if not defined MENYOO_NO_PAUSE pause',
+        '        exit /b 1',
+        '    ) else (',
+        '        echo.',
+        '        if not defined MENYOO_NO_PAUSE pause',
+        '        exit /b 0',
+        '    )',
+        ')'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($DstPath, ($cmdBody + "`r`n"), [System.Text.Encoding]::ASCII)
 }
 
 function Test-OfficialMenyooReleaseUrl([string]$Url) {

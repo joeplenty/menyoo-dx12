@@ -32,8 +32,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-/// Stable C-ABI version expected by `menyoo-dx12` v3.5.0+ (100% backwards-compatible with v1–v3 DLLs).
-pub const MENYOO_PLUGIN_API_VERSION: u32 = 4;
+/// Stable C-ABI version expected by `menyoo-dx12` v3.6.1+ (100% backwards-compatible with v1–v4 DLLs).
+pub const MENYOO_PLUGIN_API_VERSION: u32 = 5;
+
+/// Alias for [`MENYOO_PLUGIN_API_VERSION`] (`5`).
+pub const SDK_ABI_VERSION: u32 = MENYOO_PLUGIN_API_VERSION;
 
 /// Byte size of the v1 `MenyooPluginApi` prefix (header + 14 v1 callbacks).
 pub const MENYOO_PLUGIN_API_V1_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 14;
@@ -44,8 +47,24 @@ pub const MENYOO_PLUGIN_API_V2_SIZE: usize = size_of::<u32>() * 2 + size_of::<us
 /// Byte size of the v3 `MenyooPluginApi` prefix (header + 14 v1 + 10 v2 + 4 v3 callbacks = 28 callbacks).
 pub const MENYOO_PLUGIN_API_V3_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 28;
 
-/// Byte size of the v4 `MenyooPluginApi` table (header + 14 v1 + 10 v2 + 4 v3 + 2 v4 callbacks = 30 callbacks).
+/// Byte size of the v4 `MenyooPluginApi` prefix (header + 14 v1 + 10 v2 + 4 v3 + 2 v4 callbacks = 30 callbacks).
 pub const MENYOO_PLUGIN_API_V4_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 30;
+
+/// Byte size of the v5 `MenyooPluginApi` table (header + 30 v1–v4 + 3 v5 callbacks = 33 callbacks).
+pub const MENYOO_PLUGIN_API_V5_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 33;
+
+/// SDK v5 status code: feature read succeeded or action applied immediately.
+pub const STATUS_APPLIED: i32 = 0;
+/// SDK v5 status code: action queued cleanly onto the main simulation thread.
+pub const STATUS_QUEUED: i32 = 1;
+/// SDK v5 status code: unknown feature/action key or host API version < 5.
+pub const STATUS_UNSUPPORTED: i32 = -1;
+/// SDK v5 status code: runtime prerequisite unavailable (e.g. hook not active or no last vehicle).
+pub const STATUS_UNAVAILABLE: i32 = -2;
+/// SDK v5 status code: blocked in `Online Only` (`coop-standalone`) zero-cheats build.
+pub const STATUS_DISABLED_IN_ONLINE_MODE: i32 = -3;
+/// SDK v5 status code: invalid argument (null/empty key, zero required hash, or non-finite value).
+pub const STATUS_INVALID_ARG: i32 = -4;
 
 /// Log severity levels accepted by [`MenyooPluginApi::log`].
 pub const LOG_LEVEL_INFO: u32 = 0;
@@ -151,6 +170,10 @@ pub struct MenyooPluginApi {
     // --- SDK v4 extensions (appended strictly after all v1+v2+v3 fields for 100% v1-v3 ABI compatibility) ---
     pub set_trainer_feature: extern "C" fn(feature_key: *const c_char, enabled: bool) -> bool,
     pub invoke_trainer_action: extern "C" fn(action_key: *const c_char, arg_f32: f32) -> bool,
+    // --- SDK v5 extensions (appended strictly after all v1-v4 fields for 100% v1-v4 ABI compatibility) ---
+    pub get_trainer_feature: extern "C" fn(feature_key: *const c_char, out_value: *mut f32) -> i32,
+    pub invoke_trainer_action_u64: extern "C" fn(action_key: *const c_char, arg_u64: u64) -> i32,
+    pub list_trainer_capabilities: extern "C" fn(out_buf: *mut u8, out_cap: usize) -> usize,
 }
 
 /// Safe ergonomic wrapper around the host [`MenyooPluginApi`] table.
@@ -186,7 +209,8 @@ impl PluginContext {
         let hdr = unsafe { &*(api as *const [u32; 2]) };
         let ver = hdr[0];
         let sz = hdr[1] as usize;
-        if ver == 0 || ver > MENYOO_PLUGIN_API_VERSION || sz < MENYOO_PLUGIN_API_V1_SIZE {
+        // Accept append-only future host versions up to 64 while rejecting zero / garbage headers.
+        if ver == 0 || ver > 64 || sz < MENYOO_PLUGIN_API_V1_SIZE {
             return None;
         }
         Some(Self { api })
@@ -214,6 +238,14 @@ impl PluginContext {
         // SAFETY: Validated non-null header in `from_raw`.
         let hdr = unsafe { &*(self.api as *const [u32; 2]) };
         hdr[0] >= 4 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V4_SIZE
+    }
+
+    /// Returns `true` if the host exposes SDK v5 callbacks (`api_version >= 5` and `struct_size >= V5`).
+    #[inline]
+    pub fn has_v5(&self) -> bool {
+        // SAFETY: Validated non-null header in `from_raw`.
+        let hdr = unsafe { &*(self.api as *const [u32; 2]) };
+        hdr[0] >= 5 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V5_SIZE
     }
 
     #[inline]
@@ -427,6 +459,64 @@ impl PluginContext {
         }
         let key = to_cstring_lossy(action_key);
         (self.api().invoke_trainer_action)(key.as_ptr(), arg_f32)
+    }
+
+    /// SDK v5: Queries the live state of a named trainer toggle (`0.0` / `1.0`) or numeric feature.
+    ///
+    /// Returns `Ok(value)` on [`STATUS_APPLIED`] (`0`), or `Err(status_code)` (`STATUS_UNSUPPORTED`,
+    /// `STATUS_UNAVAILABLE`, `STATUS_DISABLED_IN_ONLINE_MODE`, `STATUS_INVALID_ARG`).
+    pub fn get_trainer_feature(&self, feature_key: &str) -> Result<f32, i32> {
+        if !self.has_v5() {
+            return Err(STATUS_UNSUPPORTED);
+        }
+        if feature_key.is_empty() {
+            return Err(STATUS_INVALID_ARG);
+        }
+        let key = to_cstring_lossy(feature_key);
+        let mut value = 0.0f32;
+        let rc = (self.api().get_trainer_feature)(key.as_ptr(), &mut value as *mut f32);
+        if rc == STATUS_APPLIED {
+            Ok(value)
+        } else {
+            Err(rc)
+        }
+    }
+
+    /// SDK v5: Dispatches a named host trainer action with a lossless 64-bit `u64` argument
+    /// (e.g. `"change_player_model"` with exact 64-bit ped model hash, `"restore_original_character"`,
+    /// `"repair_vehicle"`, `"clean_vehicle"`, `"flip_vehicle"`, `"heal"`, `"clear_wanted"`,
+    /// `"tp_waypoint"`, `"toggle_siren"`, `"spawn_last_vehicle"`, plus all v4 actions).
+    ///
+    /// Returns a documented `STATUS_*` code (`0 = Applied`, `1 = Queued`, `-1 = Unsupported`,
+    /// `-2 = Unavailable`, `-3 = DisabledInOnlineMode`, `-4 = InvalidArg`).
+    pub fn invoke_trainer_action_u64(&self, action_key: &str, arg_u64: u64) -> i32 {
+        if !self.has_v5() {
+            return STATUS_UNSUPPORTED;
+        }
+        if action_key.is_empty() {
+            return STATUS_INVALID_ARG;
+        }
+        let key = to_cstring_lossy(action_key);
+        (self.api().invoke_trainer_action_u64)(key.as_ptr(), arg_u64)
+    }
+
+    /// SDK v5: Returns a machine-readable UTF-8 JSON catalog describing every supported trainer
+    /// feature and action (id, kind, arg_type, min/max, available_in_mode, and active build mode).
+    /// Returns `"{}"` on hosts older than SDK v5.
+    pub fn list_trainer_capabilities(&self) -> String {
+        if !self.has_v5() {
+            return "{}".to_owned();
+        }
+        let needed = (self.api().list_trainer_capabilities)(std::ptr::null_mut(), 0);
+        if needed == 0 {
+            return "{}".to_owned();
+        }
+        let cap = needed.saturating_add(1).min(1024 * 1024);
+        let mut buf = vec![0u8; cap];
+        let total = (self.api().list_trainer_capabilities)(buf.as_mut_ptr(), buf.len());
+        let len = total.min(buf.len().saturating_sub(1));
+        buf.truncate(len);
+        String::from_utf8(buf).unwrap_or_else(|_| "{}".to_owned())
     }
 }
 
@@ -995,6 +1085,67 @@ mod tests {
     static FEATURE_CALLS: AtomicU32 = AtomicU32::new(0);
     static ACTION_CALLS: AtomicU32 = AtomicU32::new(0);
     static LAST_ACTION_ARG_BITS: AtomicU32 = AtomicU32::new(0);
+    static LAST_ACTION_U64: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    const MOCK_CAPS_JSON: &str =
+        r#"{"api_version":5,"mode":"both","features":[{"id":"god_mode","kind":"toggle"}],"actions":[{"id":"change_player_model","kind":"action","arg_type":"u64_hash"}]}"#;
+
+    extern "C" fn mock_get_trainer_feature(
+        feature_key: *const c_char,
+        out_value: *mut f32,
+    ) -> i32 {
+        if feature_key.is_null() || out_value.is_null() {
+            return STATUS_INVALID_ARG;
+        }
+        let s = unsafe { CStr::from_ptr(feature_key) }.to_str().unwrap_or("");
+        match s {
+            "god_mode" => {
+                unsafe { *out_value = 1.0 };
+                STATUS_APPLIED
+            }
+            "lod_scale" => {
+                unsafe { *out_value = 1.5 };
+                STATUS_APPLIED
+            }
+            "" => STATUS_INVALID_ARG,
+            _ => STATUS_UNSUPPORTED,
+        }
+    }
+
+    extern "C" fn mock_invoke_trainer_action_u64(
+        action_key: *const c_char,
+        arg_u64: u64,
+    ) -> i32 {
+        if action_key.is_null() {
+            return STATUS_INVALID_ARG;
+        }
+        let s = unsafe { CStr::from_ptr(action_key) }.to_str().unwrap_or("");
+        match s {
+            "change_player_model" => {
+                if arg_u64 == 0 {
+                    return STATUS_INVALID_ARG;
+                }
+                LAST_ACTION_U64.store(arg_u64, Ordering::Relaxed);
+                STATUS_QUEUED
+            }
+            "heal" => STATUS_QUEUED,
+            "toggle_siren" => STATUS_APPLIED,
+            "" => STATUS_INVALID_ARG,
+            _ => STATUS_UNSUPPORTED,
+        }
+    }
+
+    extern "C" fn mock_list_trainer_capabilities(out_buf: *mut u8, out_cap: usize) -> usize {
+        let bytes = MOCK_CAPS_JSON.as_bytes();
+        if !out_buf.is_null() && out_cap > 0 {
+            let n = bytes.len().min(out_cap - 1);
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, n);
+                *out_buf.add(n) = 0;
+            }
+        }
+        bytes.len()
+    }
 
     extern "C" fn mock_launch_script_by_hash(hash32: u32) -> bool {
         if hash32 == 0 {
@@ -1073,12 +1224,16 @@ mod tests {
             randomize_player_outfit: mock_randomize_player_outfit,
             set_trainer_feature: mock_set_trainer_feature,
             invoke_trainer_action: mock_invoke_trainer_action,
+            get_trainer_feature: mock_get_trainer_feature,
+            invoke_trainer_action_u64: mock_invoke_trainer_action_u64,
+            list_trainer_capabilities: mock_list_trainer_capabilities,
         }
     }
 
     #[test]
     fn sdk_abi_layout_and_context_roundtrip() {
-        assert_eq!(MENYOO_PLUGIN_API_VERSION, 4);
+        assert_eq!(MENYOO_PLUGIN_API_VERSION, 5);
+        assert_eq!(SDK_ABI_VERSION, 5);
         assert_eq!(
             size_of::<MenyooPluginInfo>(),
             size_of::<u64>() * 5 // u32 + 4B pad + 4 pointers on x64
@@ -1099,7 +1254,11 @@ mod tests {
             MENYOO_PLUGIN_API_V4_SIZE,
             size_of::<u32>() * 2 + size_of::<usize>() * 30
         );
-        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V4_SIZE);
+        assert_eq!(
+            MENYOO_PLUGIN_API_V5_SIZE,
+            size_of::<u32>() * 2 + size_of::<usize>() * 33
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V5_SIZE);
 
         let api = make_mock_api(MENYOO_PLUGIN_API_VERSION, size_of::<MenyooPluginApi>() as u32);
 
@@ -1110,10 +1269,30 @@ mod tests {
         assert!(unsafe { PluginContext::from_raw(&bad_api) }.is_none());
 
         let ctx = unsafe { PluginContext::from_raw(&api) }.expect("valid ctx");
-        assert_eq!(ctx.api_version(), 4);
+        assert_eq!(ctx.api_version(), 5);
         assert!(ctx.has_v2());
         assert!(ctx.has_v3());
         assert!(ctx.has_v4());
+        assert!(ctx.has_v5());
+        assert_eq!(ctx.get_trainer_feature("god_mode"), Ok(1.0));
+        assert_eq!(ctx.get_trainer_feature("lod_scale"), Ok(1.5));
+        assert_eq!(ctx.get_trainer_feature(""), Err(STATUS_INVALID_ARG));
+        assert_eq!(ctx.get_trainer_feature("nope"), Err(STATUS_UNSUPPORTED));
+        assert_eq!(
+            ctx.invoke_trainer_action_u64("change_player_model", 0xDEADBEEF_CAFEBABEu64),
+            STATUS_QUEUED
+        );
+        assert_eq!(
+            LAST_ACTION_U64.load(Ordering::Relaxed),
+            0xDEADBEEF_CAFEBABEu64
+        );
+        assert_eq!(
+            ctx.invoke_trainer_action_u64("change_player_model", 0),
+            STATUS_INVALID_ARG
+        );
+        assert_eq!(ctx.invoke_trainer_action_u64("toggle_siren", 0), STATUS_APPLIED);
+        assert_eq!(ctx.invoke_trainer_action_u64("unknown_act", 0), STATUS_UNSUPPORTED);
+        assert_eq!(ctx.list_trainer_capabilities(), MOCK_CAPS_JSON);
         assert!(ctx.set_time_scale(0.5));
         assert!(ctx.set_time(12, 0, 0));
         assert!(ctx.set_weather(0, false));
@@ -1208,7 +1387,11 @@ mod tests {
             std::mem::offset_of!(MenyooPluginApi, set_trainer_feature),
             MENYOO_PLUGIN_API_V3_SIZE
         );
-        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V4_SIZE);
+        assert_eq!(
+            std::mem::offset_of!(MenyooPluginApi, get_trainer_feature),
+            MENYOO_PLUGIN_API_V4_SIZE
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V5_SIZE);
 
         // Simulated v1 host: v1 methods work, v2/v3/v4 methods cleanly gate to `false`!
         let v1_api = make_mock_api(1, MENYOO_PLUGIN_API_V1_SIZE as u32);
@@ -1256,7 +1439,42 @@ mod tests {
         let ctx_bad = unsafe { PluginContext::from_raw(&bad_v4_size) }.expect("prefix valid");
         assert!(ctx_bad.has_v3());
         assert!(!ctx_bad.has_v4());
+        assert!(!ctx_bad.has_v5());
         assert!(!ctx_bad.set_trainer_feature("super_jump", true));
         assert!(!ctx_bad.invoke_trainer_action("firework_show", 0.0));
+        assert_eq!(ctx_bad.get_trainer_feature("god_mode"), Err(STATUS_UNSUPPORTED));
+        assert_eq!(
+            ctx_bad.invoke_trainer_action_u64("change_player_model", 1),
+            STATUS_UNSUPPORTED
+        );
+        assert_eq!(ctx_bad.list_trainer_capabilities(), "{}");
+
+        // Simulated v4 host: v1-v4 methods work, v5 methods cleanly gate to `STATUS_UNSUPPORTED` / `"{}"`!
+        let v4_api = make_mock_api(4, MENYOO_PLUGIN_API_V4_SIZE as u32);
+        let ctx4 = unsafe { PluginContext::from_raw(&v4_api) }.expect("v4 host accepted");
+        assert_eq!(ctx4.api_version(), 4);
+        assert!(ctx4.has_v4());
+        assert!(!ctx4.has_v5());
+        assert!(ctx4.set_trainer_feature("super_jump", true));
+        assert_eq!(ctx4.get_trainer_feature("god_mode"), Err(STATUS_UNSUPPORTED));
+        assert_eq!(
+            ctx4.invoke_trainer_action_u64("change_player_model", 0x1234),
+            STATUS_UNSUPPORTED
+        );
+        assert_eq!(ctx4.list_trainer_capabilities(), "{}");
+
+        // Undersized v5 struct header must NOT claim `has_v5()`.
+        let bad_v5_size = make_mock_api(5, MENYOO_PLUGIN_API_V4_SIZE as u32);
+        let ctx_bad5 = unsafe { PluginContext::from_raw(&bad_v5_size) }.expect("v5 prefix valid");
+        assert!(ctx_bad5.has_v4());
+        assert!(!ctx_bad5.has_v5());
+        assert_eq!(ctx_bad5.get_trainer_feature("god_mode"), Err(STATUS_UNSUPPORTED));
+
+        // Forward compatibility: hypothetical v6 append-only host is accepted cleanly by v5 SDK!
+        let v6_api = make_mock_api(6, MENYOO_PLUGIN_API_V5_SIZE as u32 + 8);
+        let ctx6 = unsafe { PluginContext::from_raw(&v6_api) }.expect("future v6 host accepted");
+        assert_eq!(ctx6.api_version(), 6);
+        assert!(ctx6.has_v5());
+        assert_eq!(ctx6.get_trainer_feature("god_mode"), Ok(1.0));
     }
 }

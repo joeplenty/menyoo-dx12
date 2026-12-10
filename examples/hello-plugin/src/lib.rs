@@ -1,11 +1,11 @@
-//! Cleanroom example native plugin (`hello_plugin.dll`) demonstrating `menyoo-plugin-sdk` v2.
+//! Cleanroom example native plugin (`hello_plugin.dll`) demonstrating `menyoo-plugin-sdk` v5.
 //!
 //! Build with `cargo build --release -p hello-plugin` and copy
 //! `target/release/hello_plugin.dll` into `menyooStuff/plugins/`.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use menyoo_plugin_sdk::{PluginContext, define_menyoo_plugin};
+use menyoo_plugin_sdk::{PluginContext, STATUS_APPLIED, STATUS_QUEUED, define_menyoo_plugin};
 
 static DEMO_TOGGLE: AtomicBool = AtomicBool::new(false);
 static HUD_BADGE_ON: AtomicBool = AtomicBool::new(false);
@@ -157,7 +157,51 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         );
     }
 
-    ctx.log_info("Hello Plugin v2 initialized cleanly (nested submenu + 2D HUD + v2 APIs ready).");
+    // 7. SDK v5 State Queries, Lossless 64-bit Action Dispatch & Capability Discovery
+    if ctx.has_v5()
+        && let Some(v5) = menu.register_child_submenu(
+            "SDK v5 Bridge Demo",
+            "Queries live toggle state, dispatches u64 actions, and inspects capability JSON!",
+        )
+    {
+        v5.on_action(
+            "Query Live Feature State",
+            "Reads live god_mode, veh_siren & lod_scale via ctx.get_trainer_feature!",
+            move || {
+                let god = ctx.get_trainer_feature("god_mode");
+                let siren = ctx.get_trainer_feature("veh_siren");
+                let lod = ctx.get_trainer_feature("lod_scale");
+                let msg = format!("god={god:?} siren={siren:?} lod={lod:?}");
+                ctx.log_info(&msg);
+                ctx.notify("SDK v5 Bridge", "Live State Query", &msg);
+            },
+        );
+        v5.on_action(
+            "Heal & Repair (u64 Action)",
+            "Dispatches invoke_trainer_action_u64(\"heal\", 0) with structured status codes!",
+            move || {
+                let rc = ctx.invoke_trainer_action_u64("heal", 0);
+                let lbl = match rc {
+                    STATUS_APPLIED => "Applied (0)",
+                    STATUS_QUEUED => "Queued (1)",
+                    _ => "Unavailable / Blocked",
+                };
+                ctx.notify("SDK v5 Bridge", "Heal Action", &format!("rc={rc} ({lbl})"));
+            },
+        );
+        v5.on_action(
+            "Inspect Capabilities JSON",
+            "Calls ctx.list_trainer_capabilities() and logs full machine-readable catalog!",
+            move || {
+                let caps = ctx.list_trainer_capabilities();
+                let summary = format!("SDK v5 capabilities JSON: {} bytes", caps.len());
+                ctx.log_info(&summary);
+                ctx.notify("SDK v5 Bridge", "Capabilities", &summary);
+            },
+        );
+    }
+
+    ctx.log_info("Hello Plugin v5 initialized cleanly (nested submenus, 2D HUD & SDK v5 APIs ready).");
     Ok(())
 }
 
@@ -180,9 +224,9 @@ fn on_shutdown(ctx: PluginContext) {
 
 define_menyoo_plugin! {
     name: "Hello Plugin",
-    version: "2.0.0",
+    version: "5.0.0",
     author: "Menyoo DX12",
-    description: "Cleanroom Rust SDK v2 demo plugin (nested submenus, 2D HUD overlay, time/weather & live memory).",
+    description: "Cleanroom Rust SDK v5 demo plugin (state queries, u64 actions, capabilities JSON & 2D HUD).",
     init: on_init,
     tick: Some(on_tick),
     shutdown: Some(on_shutdown),
