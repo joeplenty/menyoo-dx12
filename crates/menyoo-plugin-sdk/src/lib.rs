@@ -32,8 +32,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-/// Stable C-ABI version expected by `menyoo-dx12` v3.3.6+ (100% backwards-compatible with v1 & v2 DLLs).
-pub const MENYOO_PLUGIN_API_VERSION: u32 = 3;
+/// Stable C-ABI version expected by `menyoo-dx12` v3.5.0+ (100% backwards-compatible with v1–v3 DLLs).
+pub const MENYOO_PLUGIN_API_VERSION: u32 = 4;
 
 /// Byte size of the v1 `MenyooPluginApi` prefix (header + 14 v1 callbacks).
 pub const MENYOO_PLUGIN_API_V1_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 14;
@@ -41,8 +41,11 @@ pub const MENYOO_PLUGIN_API_V1_SIZE: usize = size_of::<u32>() * 2 + size_of::<us
 /// Byte size of the v2 `MenyooPluginApi` prefix (header + 14 v1 + 10 v2 callbacks = 24 callbacks).
 pub const MENYOO_PLUGIN_API_V2_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 24;
 
-/// Byte size of the v3 `MenyooPluginApi` table (header + 14 v1 + 10 v2 + 4 v3 callbacks = 28 callbacks).
+/// Byte size of the v3 `MenyooPluginApi` prefix (header + 14 v1 + 10 v2 + 4 v3 callbacks = 28 callbacks).
 pub const MENYOO_PLUGIN_API_V3_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 28;
+
+/// Byte size of the v4 `MenyooPluginApi` table (header + 14 v1 + 10 v2 + 4 v3 + 2 v4 callbacks = 30 callbacks).
+pub const MENYOO_PLUGIN_API_V4_SIZE: usize = size_of::<u32>() * 2 + size_of::<usize>() * 30;
 
 /// Log severity levels accepted by [`MenyooPluginApi::log`].
 pub const LOG_LEVEL_INFO: u32 = 0;
@@ -145,6 +148,9 @@ pub struct MenyooPluginApi {
     pub set_rainbomizer_traffic: extern "C" fn(enabled: bool) -> bool,
     pub set_rainbomizer_peds: extern "C" fn(enabled: bool) -> bool,
     pub randomize_player_outfit: extern "C" fn() -> bool,
+    // --- SDK v4 extensions (appended strictly after all v1+v2+v3 fields for 100% v1-v3 ABI compatibility) ---
+    pub set_trainer_feature: extern "C" fn(feature_key: *const c_char, enabled: bool) -> bool,
+    pub invoke_trainer_action: extern "C" fn(action_key: *const c_char, arg_f32: f32) -> bool,
 }
 
 /// Safe ergonomic wrapper around the host [`MenyooPluginApi`] table.
@@ -200,6 +206,14 @@ impl PluginContext {
         // SAFETY: Validated non-null header in `from_raw`.
         let hdr = unsafe { &*(self.api as *const [u32; 2]) };
         hdr[0] >= 3 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V3_SIZE
+    }
+
+    /// Returns `true` if the host exposes SDK v4 callbacks (`api_version >= 4` and `struct_size >= V4`).
+    #[inline]
+    pub fn has_v4(&self) -> bool {
+        // SAFETY: Validated non-null header in `from_raw`.
+        let hdr = unsafe { &*(self.api as *const [u32; 2]) };
+        hdr[0] >= 4 && (hdr[1] as usize) >= MENYOO_PLUGIN_API_V4_SIZE
     }
 
     #[inline]
@@ -395,6 +409,24 @@ impl PluginContext {
     /// SDK v3: Randomizes the local player ped's outfit variation cleanly on the main thread.
     pub fn randomize_player_outfit(&self) -> bool {
         self.has_v3() && (self.api().randomize_player_outfit)()
+    }
+
+    /// SDK v4: Toggles a named host trainer/chaos feature loop (e.g. `"super_jump"`, `"gravity_gun"`, `"horn_boost"`).
+    pub fn set_trainer_feature(&self, feature_key: &str, enabled: bool) -> bool {
+        if !self.has_v4() || feature_key.is_empty() {
+            return false;
+        }
+        let key = to_cstring_lossy(feature_key);
+        (self.api().set_trainer_feature)(key.as_ptr(), enabled)
+    }
+
+    /// SDK v4: Invokes a named one-shot host trainer/chaos action with an optional finite float parameter.
+    pub fn invoke_trainer_action(&self, action_key: &str, arg_f32: f32) -> bool {
+        if !self.has_v4() || action_key.is_empty() || !arg_f32.is_finite() {
+            return false;
+        }
+        let key = to_cstring_lossy(action_key);
+        (self.api().invoke_trainer_action)(key.as_ptr(), arg_f32)
     }
 }
 
@@ -960,6 +992,9 @@ mod tests {
     static RAINBO_TRAFFIC: AtomicBool = AtomicBool::new(false);
     static RAINBO_PEDS: AtomicBool = AtomicBool::new(false);
     static OUTFIT_RANDOMIZES: AtomicU32 = AtomicU32::new(0);
+    static FEATURE_CALLS: AtomicU32 = AtomicU32::new(0);
+    static ACTION_CALLS: AtomicU32 = AtomicU32::new(0);
+    static LAST_ACTION_ARG_BITS: AtomicU32 = AtomicU32::new(0);
 
     extern "C" fn mock_launch_script_by_hash(hash32: u32) -> bool {
         if hash32 == 0 {
@@ -978,6 +1013,29 @@ mod tests {
     }
     extern "C" fn mock_randomize_player_outfit() -> bool {
         OUTFIT_RANDOMIZES.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+    extern "C" fn mock_set_trainer_feature(feature_key: *const c_char, _enabled: bool) -> bool {
+        if feature_key.is_null() {
+            return false;
+        }
+        let s = unsafe { CStr::from_ptr(feature_key) }.to_str().unwrap_or("");
+        if s.is_empty() {
+            return false;
+        }
+        FEATURE_CALLS.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+    extern "C" fn mock_invoke_trainer_action(action_key: *const c_char, arg_f32: f32) -> bool {
+        if action_key.is_null() || !arg_f32.is_finite() {
+            return false;
+        }
+        let s = unsafe { CStr::from_ptr(action_key) }.to_str().unwrap_or("");
+        if s.is_empty() {
+            return false;
+        }
+        LAST_ACTION_ARG_BITS.store(arg_f32.to_bits(), Ordering::Relaxed);
+        ACTION_CALLS.fetch_add(1, Ordering::Relaxed);
         true
     }
 
@@ -1013,12 +1071,14 @@ mod tests {
             set_rainbomizer_traffic: mock_set_rainbo_traffic,
             set_rainbomizer_peds: mock_set_rainbo_peds,
             randomize_player_outfit: mock_randomize_player_outfit,
+            set_trainer_feature: mock_set_trainer_feature,
+            invoke_trainer_action: mock_invoke_trainer_action,
         }
     }
 
     #[test]
     fn sdk_abi_layout_and_context_roundtrip() {
-        assert_eq!(MENYOO_PLUGIN_API_VERSION, 3);
+        assert_eq!(MENYOO_PLUGIN_API_VERSION, 4);
         assert_eq!(
             size_of::<MenyooPluginInfo>(),
             size_of::<u64>() * 5 // u32 + 4B pad + 4 pointers on x64
@@ -1035,7 +1095,11 @@ mod tests {
             MENYOO_PLUGIN_API_V3_SIZE,
             size_of::<u32>() * 2 + size_of::<usize>() * 28
         );
-        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V3_SIZE);
+        assert_eq!(
+            MENYOO_PLUGIN_API_V4_SIZE,
+            size_of::<u32>() * 2 + size_of::<usize>() * 30
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V4_SIZE);
 
         let api = make_mock_api(MENYOO_PLUGIN_API_VERSION, size_of::<MenyooPluginApi>() as u32);
 
@@ -1046,9 +1110,10 @@ mod tests {
         assert!(unsafe { PluginContext::from_raw(&bad_api) }.is_none());
 
         let ctx = unsafe { PluginContext::from_raw(&api) }.expect("valid ctx");
-        assert_eq!(ctx.api_version(), 3);
+        assert_eq!(ctx.api_version(), 4);
         assert!(ctx.has_v2());
         assert!(ctx.has_v3());
+        assert!(ctx.has_v4());
         assert!(ctx.set_time_scale(0.5));
         assert!(ctx.set_time(12, 0, 0));
         assert!(ctx.set_weather(0, false));
@@ -1057,7 +1122,7 @@ mod tests {
         assert!(ctx.give_item(0x3333, 5));
         assert!(ctx.equip_wardrobe_item(0x4444, 0));
         ctx.draw_overlay_rect(10, 10, 100, 24, 0x101010D0);
-        ctx.draw_overlay_text(14, 14, "SDK v3", 0xFFFFFFFF);
+        ctx.draw_overlay_text(14, 14, "SDK v4", 0xFFFFFFFF);
         assert!(ctx.launch_script_by_hash(0xCAFE_BABE));
         assert!(!ctx.launch_script_by_hash(0));
         assert_eq!(LAST_SCRIPT_HASH.load(Ordering::Relaxed), 0xCAFE_BABE);
@@ -1068,6 +1133,16 @@ mod tests {
         let prev_outfits = OUTFIT_RANDOMIZES.load(Ordering::Relaxed);
         assert!(ctx.randomize_player_outfit());
         assert_eq!(OUTFIT_RANDOMIZES.load(Ordering::Relaxed), prev_outfits + 1);
+        let prev_feats = FEATURE_CALLS.load(Ordering::Relaxed);
+        assert!(ctx.set_trainer_feature("super_jump", true));
+        assert!(!ctx.set_trainer_feature("", true));
+        assert_eq!(FEATURE_CALLS.load(Ordering::Relaxed), prev_feats + 1);
+        let prev_acts = ACTION_CALLS.load(Ordering::Relaxed);
+        assert!(ctx.invoke_trainer_action("force_push_shockwave", 42.5));
+        assert!(!ctx.invoke_trainer_action("", 1.0));
+        assert!(!ctx.invoke_trainer_action("force_push_shockwave", f32::NAN));
+        assert_eq!(ACTION_CALLS.load(Ordering::Relaxed), prev_acts + 1);
+        assert!((f32::from_bits(LAST_ACTION_ARG_BITS.load(Ordering::Relaxed)) - 42.5).abs() < 1e-6);
         assert_eq!(ctx.game_base(), 0x14000_0000);
         assert_eq!(ctx.lookup_rva("local_player_ped"), Some(0x1234));
         assert_eq!(ctx.lookup_rva("missing_key"), None);
@@ -1120,7 +1195,7 @@ mod tests {
 
     #[test]
     fn v336_sdk_v1_v2_v3_abi_size_and_gating_compat() {
-        // Strict append-only layout offsets guarantee 100% ABI compatibility for v1 & v2 DLLs!
+        // Strict append-only layout offsets guarantee 100% ABI compatibility for v1, v2 & v3 DLLs!
         assert_eq!(
             std::mem::offset_of!(MenyooPluginApi, register_child_submenu),
             MENYOO_PLUGIN_API_V1_SIZE
@@ -1129,37 +1204,59 @@ mod tests {
             std::mem::offset_of!(MenyooPluginApi, launch_script_by_hash),
             MENYOO_PLUGIN_API_V2_SIZE
         );
-        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V3_SIZE);
+        assert_eq!(
+            std::mem::offset_of!(MenyooPluginApi, set_trainer_feature),
+            MENYOO_PLUGIN_API_V3_SIZE
+        );
+        assert_eq!(size_of::<MenyooPluginApi>(), MENYOO_PLUGIN_API_V4_SIZE);
 
-        // Simulated v1 host: v1 methods work, v2 & v3 methods cleanly gate to `false`!
+        // Simulated v1 host: v1 methods work, v2/v3/v4 methods cleanly gate to `false`!
         let v1_api = make_mock_api(1, MENYOO_PLUGIN_API_V1_SIZE as u32);
         let ctx1 = unsafe { PluginContext::from_raw(&v1_api) }.expect("v1 host accepted");
         assert_eq!(ctx1.api_version(), 1);
         assert!(!ctx1.has_v2());
         assert!(!ctx1.has_v3());
+        assert!(!ctx1.has_v4());
         assert!(!ctx1.set_time_scale(0.5));
         assert!(!ctx1.launch_script_by_hash(0x1234_5678));
         assert!(!ctx1.set_rainbomizer_traffic(true));
         assert!(!ctx1.set_rainbomizer_peds(true));
         assert!(!ctx1.randomize_player_outfit());
+        assert!(!ctx1.set_trainer_feature("super_jump", true));
+        assert!(!ctx1.invoke_trainer_action("firework_show", 0.0));
 
-        // Simulated v2 host: v1 & v2 methods work, v3 methods cleanly gate to `false`!
+        // Simulated v2 host: v1 & v2 methods work, v3 & v4 methods cleanly gate to `false`!
         let v2_api = make_mock_api(2, MENYOO_PLUGIN_API_V2_SIZE as u32);
         let ctx2 = unsafe { PluginContext::from_raw(&v2_api) }.expect("v2 host accepted");
         assert_eq!(ctx2.api_version(), 2);
         assert!(ctx2.has_v2());
         assert!(!ctx2.has_v3());
+        assert!(!ctx2.has_v4());
         assert!(ctx2.set_time_scale(0.5));
         assert!(!ctx2.launch_script_by_hash(0x1234_5678));
         assert!(!ctx2.set_rainbomizer_traffic(true));
         assert!(!ctx2.set_rainbomizer_peds(true));
         assert!(!ctx2.randomize_player_outfit());
+        assert!(!ctx2.set_trainer_feature("super_jump", true));
+        assert!(!ctx2.invoke_trainer_action("firework_show", 0.0));
 
-        // Undersized v3 struct header must NOT claim `has_v3()`.
-        let bad_v3_size = make_mock_api(3, MENYOO_PLUGIN_API_V2_SIZE as u32);
-        let ctx_bad = unsafe { PluginContext::from_raw(&bad_v3_size) }.expect("prefix valid");
-        assert!(ctx_bad.has_v2());
-        assert!(!ctx_bad.has_v3());
-        assert!(!ctx_bad.randomize_player_outfit());
+        // Simulated v3 host: v1–v3 methods work, v4 methods cleanly gate to `false`!
+        let v3_api = make_mock_api(3, MENYOO_PLUGIN_API_V3_SIZE as u32);
+        let ctx3 = unsafe { PluginContext::from_raw(&v3_api) }.expect("v3 host accepted");
+        assert_eq!(ctx3.api_version(), 3);
+        assert!(ctx3.has_v2());
+        assert!(ctx3.has_v3());
+        assert!(!ctx3.has_v4());
+        assert!(ctx3.randomize_player_outfit());
+        assert!(!ctx3.set_trainer_feature("super_jump", true));
+        assert!(!ctx3.invoke_trainer_action("firework_show", 0.0));
+
+        // Undersized v4 struct header must NOT claim `has_v4()`.
+        let bad_v4_size = make_mock_api(4, MENYOO_PLUGIN_API_V3_SIZE as u32);
+        let ctx_bad = unsafe { PluginContext::from_raw(&bad_v4_size) }.expect("prefix valid");
+        assert!(ctx_bad.has_v3());
+        assert!(!ctx_bad.has_v4());
+        assert!(!ctx_bad.set_trainer_feature("super_jump", true));
+        assert!(!ctx_bad.invoke_trainer_action("firework_show", 0.0));
     }
 }

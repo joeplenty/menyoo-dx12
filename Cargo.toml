@@ -1,5 +1,5 @@
-﻿[workspace]
-members = ["crates/menyoo-plugin-sdk", "examples/hello-plugin"]
+[workspace]
+members = ["crates/menyoo-plugin-sdk", "crates/menyoo-chaos-pack", "examples/hello-plugin"]
 resolver = "3"
 
 [profile.release]

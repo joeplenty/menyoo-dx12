@@ -2,12 +2,16 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.4.5-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
-2. Double-click **`Install-Menyoo.cmd`** and press **`1`** (option **`[2]`** is strictly a desktop-only UI preview, not for gameplay).
+1. Download **`Menyoo-DX12-v3.5.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
+   - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
+   - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
+   - **`[3]` Both** — Full Menyoo DX12 Trainer + Menyoo Online Co-Op together.
+   - *(Optional, OFF by default)* During `[1]` or `[3]` install, you can opt into the MIT **Chaos & Fun Pack** addon (`addons\menyoo_chaos_pack.dll` -> `menyooStuff\plugins\`) for novelty superpowers, chaos guns, car fly, and Rainbomizer, or skip it to keep the Core Trainer 100% clean.
 3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`). If your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
-To update to a newer release anytime, double-click **`Update-Menyoo.cmd`** (in either the extracted Release folder or directly inside your DirectX 12 runner folder beside `Uninstall-Menyoo.cmd`) or choose **`[U] Check & Update to Latest Release`** inside `Install-Menyoo.cmd`. It fetches the official GitHub Release over TLS 1.2, verifies `dxgi.dll` and `menyooStuff\names.json`, and updates in place while preserving 100% of your `menyooConfig.ini`, saved vehicles, outfits, weapon loadouts, spooner maps, plugins, scripts, custom language edits, and chained DLLs.
+To update to a newer release anytime, double-click **`Update-Menyoo.cmd`** (in either the extracted Release folder or directly inside your DirectX 12 runner folder beside `Uninstall-Menyoo.cmd`) or choose **`[U] Check & Update`** inside `Install-Menyoo.cmd`. It fetches the official GitHub Release over TLS 1.2, verifies `dxgi.dll` and `menyooStuff\names.json`, preserves your selected install mode (`menyooStuff\install_mode.txt`), and updates in place while preserving 100% of your `menyooConfig.ini`, saved vehicles, outfits, weapon loadouts, spooner maps, plugins, scripts, custom language edits, and chained DLLs. You can switch modes anytime by re-running `Install-Menyoo.cmd` and picking `[1]`, `[2]`, or `[3]`.
 
 To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll`, `Update-Menyoo.cmd`, and `menyooStuff\` and restores any chained DLLs or launcher backups without touching game files or saves.
 
@@ -40,10 +44,13 @@ Valid names include `F4`, `F5`, `F6`, `F7`, `F8`, `F9`, `F10`, `Insert`, or Wind
 ## 3. Command-Line Install (Optional)
 
 ```powershell
-# Install into a game or runner folder
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "C:\Path\To\YourGame"
+# Install into a game or runner folder (-Mode: trainer | online | both; optional -WithChaosPack)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode both -GameDir "C:\Path\To\YourGame"
 
-# Check & update to the latest official GitHub release
+# Install Trainer with optional Chaos & Fun Pack addon
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode trainer -WithChaosPack -GameDir "C:\Path\To\YourGame"
+
+# Check & update to the latest official GitHub release (preserves install mode & all saves)
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Update
 
 # Uninstall cleanly
@@ -63,12 +70,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
 ├── Uninstall-Menyoo.cmd   # 1-click uninstaller (restores backups cleanly)
 └── menyooStuff/           # Also found in parent folder when loaded from mods\
     ├── version.txt        # Installed release version tag (used by Update-Menyoo.cmd)
+    ├── install_mode.txt   # Installed mode: trainer, online, or both (preserved on update)
     ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
     ├── names.json         # Catalog names
     ├── rvas.json          # Optional local override (not needed for normal play)
     ├── languages/         # 7 language packs (en-US, es-ES, fr-FR, it-IT, pt-BR, tr-TR, zh-CN)
     ├── scripts/           # .ms macro scripts
-    ├── plugins/           # Native 64-bit .dll plugins
+    ├── plugins/           # Native 64-bit .dll plugins (optional menyoo_chaos_pack.dll if opted in)
     ├── Previews/          # Bundled preview PNGs
     ├── Cards/             # Bundled 320x512 vehicle & weapon portrait stat cards (807 cards, enabled by default)
     ├── Fonts/             # Optional .ttf/.otf fonts
@@ -93,4 +101,4 @@ if menyoo_dx12::has_overlay_to_draw() {
 
 Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). Both are enabled automatically in proxy and `mods\` mode; set `MENYOO_DX12=0` to disable temporarily.
 
-After updating your DirectX 12 runner, re-run **`Install-Menyoo.cmd` -> `[1]`** (runner auto-updaters often replace or clear `dxgi.dll`), and verify third-party mods are enabled in your runner's settings if loading from a `mods\` folder. Having trouble? Check **Session & Game Info -> Trainer Attach / RVA Trainer Map** in-game, inspect `menyooStuff\menyoo_proxy.log`, and see [Troubleshooting Guide](TROUBLESHOOTING.md) and [Known Issues](KNOWN_ISSUES.md).
+After updating your DirectX 12 runner, re-run **`Install-Menyoo.cmd`** (runner auto-updaters often replace or clear `dxgi.dll`), and verify third-party mods are enabled in your runner's settings if loading from a `mods\` folder. Having trouble? Check **Session & Game Info -> Trainer Attach / RVA Trainer Map** in-game, inspect `menyooStuff\menyoo_proxy.log`, and see [Troubleshooting Guide](TROUBLESHOOTING.md) and [Known Issues](KNOWN_ISSUES.md).

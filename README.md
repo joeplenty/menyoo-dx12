@@ -1,6 +1,6 @@
 # Menyoo DX12
 
-A DirectX 12 trainer, overlay, and co-op mod menu for Windows.
+A modular DirectX 12 trainer, overlay, and 1:1 shared-world co-op mod menu for Windows.
 
 [Download Latest](https://github.com/joeplenty/menyoo-dx12/releases/latest) · [Install Guide](docs/INSTALL.md) · [Features](docs/FEATURES.md) · [Multiplayer](docs/MULTIPLAYER.md) · [Changelog](CHANGELOG.md) · [Discord](https://discord.gg/P5yrCNCDFT)
 
@@ -8,19 +8,19 @@ A DirectX 12 trainer, overlay, and co-op mod menu for Windows.
 
 ## Install
 
-1. Download **`Menyoo-DX12-v3.4.5-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
-2. Double-click **`Install-Menyoo.cmd`**, press **`1`**, and pick your launcher / runner folder (NOT your raw game files folder) — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder along with `menyooStuff\`.
+1. Download **`Menyoo-DX12-v3.5.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+2. Double-click **`Install-Menyoo.cmd`**, pick **`[1] Trainer`**, **`[2] Online Co-Op`**, or **`[3] Both`** (with optional Chaos & Fun Pack addon), and select your launcher / runner folder — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder with `menyooStuff\`.
 3. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
-Existing `dxgi.dll` mods (ultrawide, camera, ReShade, upscalers) are chained automatically, and `Uninstall-Menyoo.cmd` removes Menyoo and restores backups cleanly.
+Existing `dxgi.dll` mods (ultrawide, camera, ReShade, upscalers) chain automatically; **`Update-Menyoo.cmd`** updates in 1 click (preserving mode & saves) and **`Uninstall-Menyoo.cmd`** restores all backups cleanly.
 
 ## Highlights
 
-- **Multiplayer Co-Op:** Play with friends using 6-character room codes, PvP, street races, car sumo, and `T` chat over LAN, ZeroTier, Hamachi, Tailscale, port forwarding, or a hosted relay. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
-- **Native 4K DX12 Overlay:** Renders cleanly inside the game with no idle FPS or VRAM cost, HDR support, and 807 bundled vehicle and weapon portrait stat cards (by `@NovoLokoLabs`) enabled out of the box.
-- **Vehicle Customization:** Apply mod-shop parts, nitrous, RGB paint, and neon anywhere outside garages.
+- **Menyoo Online (1:1 Shared World):** Join friends with 6-character room codes over built-in multi-region relays (`Auto`/`US-East`/`EU-Central`/`SA`/`Custom`) with automatic UDP NAT hole-punching, shared traffic/time/weather on by default, independent wanted levels/cash/loadouts, PvP, races, and `T` chat. See [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md).
+- **Native 4K / Ultrawide DX12 Overlay & Clean Menu:** Renders cleanly with zero idle FPS/VRAM cost, HDR, unstretched 32:9 edge layout, classic 11-category navigation, and 807 portrait stat cards (by `@NovoLokoLabs`).
+- **Vehicle Customization & Driving:** Mod-shop parts (`27,400` named items), manual transmission, auto-drive, nitrous, RGB paint, and neon outside garages.
 - **Cash & Phone Banking:** Edit Pocket, Checking, Phone Savings, and Safe balances live with custom caps.
-- **First-Person, Telekinesis & Spooner:** Built-in first-person camera, superpowers, fun guns, and a 6-DOF object spooner.
+- **First-Person, Spooner & Optional Chaos Addon:** Built-in first-person camera, 6-DOF object spooner, and an opt-in MIT Chaos & Fun Pack plugin (`addons\menyoo_chaos_pack.dll`).
 - **Plugins, Scripts & Controllers:** Supports Rust and C/C++ plugins, `.ms` scripts, native DualSense without DS4Windows, and 7 languages.
 
 ## Controls
@@ -37,7 +37,7 @@ If your launcher already uses `F7`, change `open_key` under `[settings]` in `men
 
 ## Docs & Source
 
-- Guides: [Install Guide](docs/INSTALL.md) · [Full Features](docs/FEATURES.md) · [Multiplayer Guide](docs/MULTIPLAYER.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Addons & Scripts](docs/ADDONS_AND_CUSTOMIZATION_GUIDE.md) · [Known Issues](docs/KNOWN_ISSUES.md)
+- Guides: [Install Guide](docs/INSTALL.md) · [Full Features](docs/FEATURES.md) · [Multiplayer](docs/MULTIPLAYER.md) · [Relay Hosting](docs/RELAY_HOSTING.md) · [Wire Protocol](docs/MP_WIRE_PROTOCOL.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Addons & Scripts](docs/ADDONS_AND_CUSTOMIZATION_GUIDE.md) · [Known Issues](docs/KNOWN_ISSUES.md)
 - Source & License: The prebuilt `dxgi.dll` core is closed-source ([LICENSE](LICENSE)); the plugin SDK ([`crates/menyoo-plugin-sdk`](crates/menyoo-plugin-sdk)), multiplayer protocol & relay (`crates/menyoo-mp-proto`, `crates/menyoo-relay`), scripts, language packs, installer, and docs are MIT open-source.
 
 Optional tips to support development: https://ko-fi.com/joetty

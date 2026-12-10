@@ -17,6 +17,9 @@
 param(
     [string]$GameDir = "",
     [string]$InstallDir = "",
+    [ValidateSet("", "trainer", "online", "both")]
+    [string]$Mode = "",
+    [switch]$WithChaosPack,
     [switch]$Interactive,
     [switch]$Uninstall,
     [switch]$Update,
@@ -28,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v3.4.5"
+$SCRIPT_VERSION = "v3.5.0"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -255,7 +258,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.4.5-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v3.5.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -264,7 +267,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.5-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.5.0-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -1631,7 +1634,7 @@ function Test-HasRpfFiles([string]$TargetDir) {
     return $false
 }
 
-function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
+function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [string]$InstallMode = "") {
     $Dir = $Dir.Trim().Trim('"')
     if ($Dir.Length -gt 3) { $Dir = $Dir.TrimEnd('\', '/') }
     if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) {
@@ -1807,7 +1810,8 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
 
     $bins = Ensure-Built
 
-    $srcDll = $bins.Dll
+    $effectiveMode = Resolve-MenyooInstallMode $InstallMode $Dir
+    $srcDll = Resolve-ModeProxyDll $RepoRoot $effectiveMode $bins.Dll
     if (-not $srcDll -or -not (Test-Path -LiteralPath $srcDll)) {
         throw "Could not find dxgi.dll."
     }
@@ -1911,9 +1915,35 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         Unblock-MenyooFiles $stuff
     } catch {}
 
-    # Drop a 1-click updater + uninstaller right into the target folder and record installed version.
+    # Drop a 1-click updater + uninstaller right into the target folder and record installed version & mode.
     $installedVer = Get-LocalMenyooVersion $RepoRoot
     Write-MenyooVersionFile $stuff $installedVer
+    Write-MenyooInstallModeFile $stuff $effectiveMode
+
+    # Optional Chaos & Fun Pack addon (strictly OFF by default; never installed in zero-cheats Online mode).
+    $chaosInstalled = $false
+    $existingChaosDst = Join-Path $stuff "plugins\menyoo_chaos_pack.dll"
+    if ($effectiveMode -eq "online") {
+        if (Test-Path -LiteralPath $existingChaosDst -PathType Leaf) {
+            Remove-Item -LiteralPath $existingChaosDst -Force -ErrorAction SilentlyContinue
+            Write-Host "[Addon] Removed menyoo_chaos_pack.dll (Online mode is zero-cheats)." -ForegroundColor Yellow
+        }
+    } else {
+        $chaosSrc = Get-ChaosPackSourceDll $RepoRoot
+        if ($chaosSrc) {
+            $wantChaos = [bool]$WithChaosPack
+            if ((-not $wantChaos) -and $AllowRedirect) {
+                Write-Host ""
+                $chaosAns = (Read-Host "  Install optional Chaos & Fun Pack addon (Superpowers, Gravity/Portal Guns, Car Fly, Rainbomizer)? [y/N]").Trim()
+                if ($chaosAns -ieq "Y" -or $chaosAns -ieq "YES") {
+                    $wantChaos = $true
+                }
+            }
+            if ($wantChaos) {
+                $chaosInstalled = Sync-OptionalChaosPack $RepoRoot $stuff $true
+            }
+        }
+    }
     try {
         $selfScript = if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath -PathType Leaf)) { $PSCommandPath } else { Join-Path $RepoRoot "scripts\install.ps1" }
         if ($selfScript -and (Test-Path -LiteralPath $selfScript -PathType Leaf)) {
@@ -1997,6 +2027,10 @@ del /f /q "%~f0" >nul 2>&1
     } else {
         $embVer = if ($expSchema -gt 0) { "Schema v$expSchema " } else { "" }
         Write-Host "  RVA Database         : Built-in embedded (${embVer}inside dxgi.dll -- ready to play!)" -ForegroundColor Green
+    }
+    Write-Host "  Install Mode         : $(Get-MenyooInstallModeLabel $effectiveMode)" -ForegroundColor Cyan
+    if ($chaosInstalled) {
+        Write-Host "  Optional Addon       : Chaos & Fun Pack (menyooStuff\plugins\menyoo_chaos_pack.dll)" -ForegroundColor Cyan
     }
     Write-Host "  Updater              : $updaterCmd" -ForegroundColor DarkGray
     Write-Host "  Uninstaller          : $uninst" -ForegroundColor DarkGray
@@ -2451,6 +2485,91 @@ function Write-MenyooVersionFile([string]$StuffDir, [string]$VersionTag) {
     } catch {}
 }
 
+function Get-InstalledMenyooMode([string]$RunnerDir = "") {
+    if ($RunnerDir) {
+        $mf = Join-Path $RunnerDir "menyooStuff\install_mode.txt"
+        if (Test-Path -LiteralPath $mf -PathType Leaf) {
+            try {
+                $raw = (Get-Content -LiteralPath $mf -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
+                if ($raw -in @("trainer", "online", "both")) { return $raw }
+            } catch {}
+        }
+    }
+    return ""
+}
+
+function Resolve-MenyooInstallMode([string]$RequestedMode = "", [string]$RunnerDir = "") {
+    if ($RequestedMode) {
+        $norm = $RequestedMode.Trim().ToLowerInvariant()
+        if ($norm -in @("trainer", "online", "both")) { return $norm }
+    }
+    $existing = Get-InstalledMenyooMode $RunnerDir
+    if ($existing) { return $existing }
+    return "both"
+}
+
+function Get-MenyooInstallModeLabel([string]$ModeKey) {
+    switch ($ModeKey.Trim().ToLowerInvariant()) {
+        "trainer" { return "Menyoo DX12 Trainer (Solo Mod Menu)" }
+        "online"  { return "Menyoo Online Co-Op (1:1 Shared World, Zero Cheats)" }
+        default   { return "Both (Menyoo DX12 Trainer + Menyoo Online Co-Op)" }
+    }
+}
+
+function Write-MenyooInstallModeFile([string]$StuffDir, [string]$ModeKey) {
+    if (-not $StuffDir) { return }
+    $norm = Resolve-MenyooInstallMode $ModeKey
+    try {
+        if (-not (Test-Path -LiteralPath $StuffDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $StuffDir -Force | Out-Null
+        }
+        Set-Content -LiteralPath (Join-Path $StuffDir "install_mode.txt") -Value $norm -Encoding ASCII
+    } catch {}
+}
+
+function Resolve-ModeProxyDll([string]$PkgRoot, [string]$ModeKey, [string]$FallbackDll = "") {
+    $norm = Resolve-MenyooInstallMode $ModeKey
+    if ($PkgRoot) {
+        $modeDll = Join-Path $PkgRoot "bins\$norm\dxgi.dll"
+        if (Test-Path -LiteralPath $modeDll -PathType Leaf) {
+            return $modeDll
+        }
+        $rootDll = Join-Path $PkgRoot "dxgi.dll"
+        if (Test-Path -LiteralPath $rootDll -PathType Leaf) {
+            return $rootDll
+        }
+    }
+    return $FallbackDll
+}
+
+function Get-ChaosPackSourceDll([string]$PkgRoot) {
+    if (-not $PkgRoot) { return "" }
+    foreach ($cand in @(
+        (Join-Path $PkgRoot "addons\menyoo_chaos_pack.dll"),
+        (Join-Path $PkgRoot "target\release\menyoo_chaos_pack.dll")
+    )) {
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { return $cand }
+    }
+    return ""
+}
+
+function Sync-OptionalChaosPack([string]$PkgRoot, [string]$StuffDir, [bool]$InstallIfMissing = $false) {
+    if (-not $PkgRoot -or (-not $StuffDir)) { return $false }
+    $src = Get-ChaosPackSourceDll $PkgRoot
+    if (-not $src) { return $false }
+    $pluginsDir = Join-Path $StuffDir "plugins"
+    $dst = Join-Path $pluginsDir "menyoo_chaos_pack.dll"
+    $alreadyInstalled = Test-Path -LiteralPath $dst -PathType Leaf
+    if (-not $InstallIfMissing -and (-not $alreadyInstalled)) { return $false }
+    if (-not (Test-Path -LiteralPath $pluginsDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
+    }
+    Copy-Item -LiteralPath $src -Destination $dst -Force
+    try { Unblock-File -LiteralPath $dst -ErrorAction SilentlyContinue } catch {}
+    Write-Host "[Addon] Installed optional Chaos & Fun Pack: $dst" -ForegroundColor Green
+    return $true
+}
+
 function Write-UpdateMenyooCmd([string]$DstPath) {
     if (-not $DstPath) { return }
     @'
@@ -2502,7 +2621,7 @@ function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [stri
             Copy-Item -LiteralPath $srcF -Destination (Join-Path $DestRoot $fName) -Force
         }
     }
-    foreach ($dName in @("relay", "docs", "scripts", "config", "examples")) {
+    foreach ($dName in @("bins", "addons", "relay", "docs", "scripts", "config", "examples")) {
         $srcD = Join-Path $PkgRoot $dName
         if (Test-Path -LiteralPath $srcD -PathType Container) {
             Copy-TreeLiteral $srcD (Join-Path $DestRoot $dName)
@@ -2515,14 +2634,15 @@ function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [stri
     Write-Host "[Update] Updated extracted Menyoo DX12 folder to ${ReleaseTag}: $DestRoot" -ForegroundColor Green
 }
 
-function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [string]$ReleaseTag) {
+function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [string]$ReleaseTag, [string]$RequestedMode = "") {
     $RunnerDir = $RunnerDir.Trim().Trim('"')
     if ($RunnerDir.Length -gt 3) { $RunnerDir = $RunnerDir.TrimEnd('\', '/') }
     if (-not $RunnerDir -or (-not (Test-Path -LiteralPath $RunnerDir -PathType Container))) {
         throw "Runner folder not found: '$RunnerDir'"
     }
     $RunnerDir = (Resolve-Path -LiteralPath $RunnerDir).Path
-    $srcDll = Join-Path $PkgRoot "dxgi.dll"
+    $effectiveMode = Resolve-MenyooInstallMode $RequestedMode $RunnerDir
+    $srcDll = Resolve-ModeProxyDll $PkgRoot $effectiveMode (Join-Path $PkgRoot "dxgi.dll")
     $dstDll = Join-Path $RunnerDir "dxgi.dll"
     $stuff  = Join-Path $RunnerDir "menyooStuff"
 
@@ -2533,6 +2653,11 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
     Stage-StuffDir $stuff $PkgRoot
     Set-Content -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Value "menyoo-dx12-proxy" -Encoding ASCII
     Write-MenyooVersionFile $stuff $ReleaseTag
+    Write-MenyooInstallModeFile $stuff $effectiveMode
+    if ($effectiveMode -ne "online") {
+        # Refresh optional Chaos & Fun Pack ONLY if the user previously opted into it (or explicitly passed -WithChaosPack).
+        $null = Sync-OptionalChaosPack $PkgRoot $stuff ([bool]$WithChaosPack)
+    }
 
     $pkgScript = Join-Path $PkgRoot "scripts\install.ps1"
     if (Test-Path -LiteralPath $pkgScript -PathType Leaf) {
@@ -2543,7 +2668,7 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
     Protect-LauncherMenuPs1Dxgi $RunnerDir $stuff
     Unblock-MenyooFiles $stuff
 
-    Write-Host "[Update] Updated $RunnerDir to $ReleaseTag (100% of user config, saves, outfits, loadouts, plugins, scripts & chained DLLs preserved!)." -ForegroundColor Green
+    Write-Host "[Update] Updated $RunnerDir to $ReleaseTag [Mode: $(Get-MenyooInstallModeLabel $effectiveMode)] (100% of user config, saves, outfits, loadouts, plugins, scripts & chained DLLs preserved!)." -ForegroundColor Green
 }
 
 function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
@@ -2744,10 +2869,11 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
     }
 }
 
-function Invoke-InteractiveInstall {
+function Invoke-InteractiveInstall([string]$InstallMode = "both") {
     # Fail fast BEFORE scanning folders if running inside a .zip or if dxgi.dll is missing / quarantined!
     Assert-PrebuiltInstallReady
     Write-Host ""
+    Write-Host "  Selected Mode: $(Get-MenyooInstallModeLabel $InstallMode)" -ForegroundColor Green
     Write-Host "  Select your LAUNCHER / RUNNER folder (NOT your raw game files folder)!" -ForegroundColor Yellow
     Write-Host "  Scanning for DirectX 12 launcher / runner .exe folders..." -ForegroundColor Cyan
     $targets = @(Find-AutoDetectedDx12Targets)
@@ -2757,7 +2883,8 @@ function Invoke-InteractiveInstall {
         Write-Host "  Auto-detected DirectX 12 launcher / runner folder(s):" -ForegroundColor Green
         for ($i = 0; $i -lt $targets.Count; $i++) {
             $t = $targets[$i]
-            $badge = if ($t.Installed) { " [Existing Install - Upgrade]" } else { "" }
+            $curMode = Get-InstalledMenyooMode $t.Dir
+            $badge = if ($t.Installed -and $curMode) { " [Existing Install: $curMode - Upgrade/Switch]" } elseif ($t.Installed) { " [Existing Install - Upgrade]" } else { "" }
             Write-Host ("   [{0}] {1}  ({2}){3}" -f ($i + 1), $t.Dir, ($t.Exes -join ", "), $badge) -ForegroundColor White
         }
         Write-Host "   [B] Browse / pick a different folder" -ForegroundColor Cyan
@@ -2782,7 +2909,7 @@ function Invoke-InteractiveInstall {
             $picked = Read-Host "  Paste your LAUNCHER / RUNNER folder path (NOT raw game files)"
         }
     }
-    Install-IntoGameFolder $picked $true
+    Install-IntoGameFolder $picked $true $InstallMode
 }
 
 Show-Banner
@@ -2812,33 +2939,45 @@ if ($Uninstall) {
 }
 
 if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $LaunchPreview)) {
-    Write-Host "  Choose an option:" -ForegroundColor White
-    Write-Host "   [1] Install into ANY DirectX 12 game or runner (drop-in dxgi.dll)" -ForegroundColor Green
-    Write-Host "   [2] Preview menu UI on desktop ONLY (NOT for gameplay -- use [1] to play!)" -ForegroundColor Cyan
-    Write-Host "   [3] Uninstall Menyoo DX12 (auto-detect or pick folder)" -ForegroundColor Yellow
-    Write-Host "   [4] Allow Co-Op UDP Ports (7788, 27016 & 27019) in Windows Firewall [Optional]" -ForegroundColor Magenta
-    Write-Host "   [U] Check & Update to Latest Release (1-Click Auto-Updater)" -ForegroundColor White
+    Write-Host "  Choose what to install into ANY DirectX 12 game or runner:" -ForegroundColor White
+    Write-Host "   [1] Menyoo DX12 Trainer   (Solo mod menu -- zero Co-Op UI or networking)" -ForegroundColor Green
+    Write-Host "   [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op -- zero trainer cheats)" -ForegroundColor Cyan
+    Write-Host "   [3] Both                  (Menyoo DX12 Trainer + Menyoo Online Co-Op)" -ForegroundColor Green
     Write-Host ""
-    $choice = Read-Host "  Enter 1, 2, 3, 4, or U"
+    Write-Host "  Maintenance & Utilities:" -ForegroundColor White
+    Write-Host "   [4] Uninstall             (Auto-detect or pick folder -- restores backups)" -ForegroundColor Yellow
+    Write-Host "   [5] Allow Co-Op Firewall  (Open UDP 7788, 27016 & 27019 in Windows Firewall)" -ForegroundColor Magenta
+    Write-Host "   [U] Check & Update        (1-Click Auto-Updater -- preserves mode & saves)" -ForegroundColor White
+    Write-Host "   [P] Desktop UI Preview    (Preview menu on desktop ONLY -- NOT for gameplay)" -ForegroundColor DarkGray
+    Write-Host ""
+    $choice = Read-Host "  Enter 1, 2, 3, 4, 5, U, or P"
     switch ($choice.Trim().ToUpperInvariant()) {
         "1" {
-            Invoke-InteractiveInstall
+            Invoke-InteractiveInstall "trainer"
             exit 0
         }
         "2" {
-            $LaunchPreview = $true
+            Invoke-InteractiveInstall "online"
+            exit 0
         }
         "3" {
+            Invoke-InteractiveInstall "both"
+            exit 0
+        }
+        "4" {
             Invoke-InteractiveUninstall
             exit 0
         }
-        { $_ -eq "4" -or $_ -eq "5" } {
+        "5" {
             Invoke-CoopFirewallRule
             exit 0
         }
         "U" {
             Invoke-MenyooUpdate
             exit 0
+        }
+        "P" {
+            $LaunchPreview = $true
         }
         default {
             Write-Host "Cancelled." -ForegroundColor Yellow
@@ -2848,7 +2987,7 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
 }
 
 if ($GameDir) {
-    Install-IntoGameFolder $GameDir
+    Install-IntoGameFolder $GameDir $false $Mode
     exit 0
 }
 

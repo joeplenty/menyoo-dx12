@@ -8,9 +8,9 @@ Menyoo DX12 works alongside ReShade, OptiScaler, DLSS 5, camera mods, and other 
 
 ### Method A — Automatic `dxgi_chain.dll` Chaining (Any DX12 Runner)
 1. Install **ReShade** or **OptiScaler** first so its `dxgi.dll` sits next to your DirectX 12 `.exe`.
-2. Run **`Install-Menyoo.cmd`** -> **`[1]`** and select that same `.exe` folder.
+2. Run **`Install-Menyoo.cmd`** -> **`[1]`** (Trainer), **`[2]`** (Online Co-Op), or **`[3]`** (Both) and select that same `.exe` folder.
 3. The installer detects ReShade / OptiScaler automatically, preserves it as **`dxgi_chain.dll`**, and places Menyoo as `dxgi.dll`. Menyoo chain-loads `dxgi_chain.dll` on startup, and `Uninstall-Menyoo.cmd` restores your original `dxgi.dll`.
-4. **Installed ReShade / OptiScaler *after* Menyoo?** Rename ReShade/OptiScaler's `dxgi.dll` to **`dxgi_chain.dll`**, or simply re-run **`Install-Menyoo.cmd`** -> **`[1]`** and let the installer chain it for you.
+4. **Installed ReShade / OptiScaler *after* Menyoo?** Rename ReShade/OptiScaler's `dxgi.dll` to **`dxgi_chain.dll`**, or simply re-run **`Install-Menyoo.cmd`** and let the installer chain it for you.
 
 ### Method B — `mods\` Folder Mode (Zero `dxgi.dll` Touching)
 If your DirectX 12 runner supports loading native `.dll` mods from a `mods\` folder:
@@ -24,7 +24,7 @@ If your DirectX 12 runner supports loading native `.dll` mods from a `mods\` fol
 Some runners bundle a **dormant** `ultrawide\dxgi.dll` inside a subfolder even on standard `16:9` displays. Chaining an ultrawide DLL into `dxgi_chain.dll` on a `16:9` monitor (`aspect < 2.0`) shifts or misaligns in-game map icons and pause screens.
 
 - **Automatic Protection:** `Install-Menyoo.cmd` checks your primary screen aspect ratio and **never** recommends chaining a dormant `ultrawide\dxgi.dll` on `16:9` monitors (offering only to disable it to `ultrawide\dxgi.dll.disabled` or leave it untouched).
-- **Already Chained on an Older Version?** Re-run **`Install-Menyoo.cmd`** -> **`[1]`** to auto-unchain it, or manually move `dxgi_chain.dll` to `ultrawide\dxgi.dll.disabled` and delete `menyooStuff\.menyoo_chained_from_ultrawide`.
+- **Already Chained on an Older Version?** Re-run **`Install-Menyoo.cmd`** to auto-unchain it, or manually move `dxgi_chain.dll` to `ultrawide\dxgi.dll.disabled` and delete `menyooStuff\.menyoo_chained_from_ultrawide`.
 
 ## 3. Keyboard-Only Mode & Controller Hot-Plug Issues (Issue `#60`)
 
@@ -39,20 +39,21 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
 - When `controller_support = false`, Menyoo skips installing all XInput/HID controller hooks and polling threads completely (`controller_support=false (keyboard-only)` appears in `menyooStuff\menyoo_proxy.log`).
 - **Keep Triggers / Sticks Active While Menu Is Open:** Enable **Settings -> Controls -> Controller Passthrough While Open** (`controller_passthrough_while_open = true`) to keep driving/aiming controls passing through while navigating the menu with D-Pad / A / B.
 
-## 4. Co-Op Quick-Join, Clipboard Paste & Firewall
+## 4. Co-Op Quick-Join, Multi-Region Relays & Firewall
 
-- **Who Needs a Relay or Playit.gg?** **Joining friends NEVER need Playit.gg or a relay.** Only the **Host** clicks **`Start / Stop Built-in Local Relay :27019`** (or runs `relay\menyoo-relay.exe`), points a Playit.gg UDP tunnel at `127.0.0.1:27019`, and shares their `<host>:<port> <ROOM-CODE>` (or sets the lobby to **Public**).
-- **1-Click Clipboard Join:** Copy `"<ip>:<port> <ROOM-CODE>"` (or just an IP:Port or Room Code) from chat, then click **`Paste IP:Port / Room Code from Clipboard`** inside **Online (P2P Co-Op)** — Menyoo parses both fields automatically and displays live connection status (`Connecting...`, `Timeout`, or `Room not found`).
-- **Windows Firewall:** Run **`Install-Menyoo.cmd`** -> **`[4]`** to allow UDP **`7788`** (gameplay), **`27016`** (LAN discovery), and **`27019`** (relay). Check that your router/antivirus firewall isn't blocking outbound UDP on the host's Playit.gg port.
+- **Zero External Tunnels Needed:** Neither the Host nor joining friends need external tunnel tools or router port forwarding. Open **`Main Menu -> Online`** with **Region** set to **`Auto (Best Ping)`** (or pick `US-East`, `EU-Central`, `SA`, `AP-East`, or a self-hosted `Custom` relay), click **`Create Room (Generates Code)`**, and share the 6-character code (or set the lobby to **Public**). Automatic UDP STUN hole-punching upgrades sessions to direct P2P with instant relay fallback.
+- **1-Click Clipboard Join:** Copy `"<ROOM-CODE>"` or `"<ip>:<port> <ROOM-CODE>"` from chat, then click **`Paste IP:Port / Room Code from Clipboard`** inside **Online** — Menyoo parses the fields automatically, searches across regions if needed, and displays live connection status (`Connecting...`, `Timeout`, or `Room not found`).
+- **Windows Firewall:** Run **`Install-Menyoo.cmd`** -> **`[5]`** to allow UDP **`7788`** (direct gameplay), **`27016`** (LAN discovery), and **`27019`** (relay / STUN). If connections time out, verify your antivirus or router firewall allows outbound UDP on port **`27019`** (or your custom relay port). See [Multiplayer Guide](MULTIPLAYER.md) and [Relay Hosting Guide](RELAY_HOSTING.md).
 
 ## 5. Menu Doesn't Open, Missing `dxgi.dll` or Missing Catalog Names
 
 1. **Ran Inside `.zip`:** Right-click the Release `.zip` -> **Extract All** first; never double-click `Install-Menyoo.cmd` inside Windows Explorer's `.zip` preview.
 2. **Windows Defender / Antivirus Quarantine:** If `menyooStuff\` exists next to `Install-Menyoo.cmd` but `dxgi.dll` vanished, open **Windows Security -> Virus & threat protection -> Protection history -> Restore `dxgi.dll`** (or add a folder exclusion and re-extract).
-3. **Updated Your DX12 Runner:** Auto-updaters often replace or clear `dxgi.dll`. Re-run **`Install-Menyoo.cmd`** -> **`[1]`** after any runner update.
+3. **Updated Your DX12 Runner:** Auto-updaters often replace or clear `dxgi.dll`. Re-run **`Install-Menyoo.cmd`** after any runner update.
 4. **Check `menyooStuff\menyoo_proxy.log`:**
    - File missing -> `dxgi.dll` is in the wrong folder (must sit next to your Windows DirectX 12 `.exe`, NOT raw game-data files or a `*launcher.exe` GUI wrapper).
    - `SwapChain Present active` -> Menyoo loaded cleanly; press **`F7`** (`Fn+F7` on laptops) or change `open_key` under `[settings]` in `menyooStuff\menyooConfig.ini`.
+   - Need advanced memory/attach diagnostics in-game? Set `developer_mode = true` under `[general]` in `menyooStuff\menyooConfig.ini` to reveal **Settings -> Developer Tools**.
 5. **Generic `"Wildlife"` / `"Loaded NPC"` Labels:** Copy `menyooStuff\names.json` from the Release `.zip` into your runner's `menyooStuff\` folder and press **`Ctrl + F7`** to reload live (check `names_total` / `names_peds` in `menyoo_proxy.log`).
 
 ## 6. Linux, SteamOS & Proton (Issue `#5`)
