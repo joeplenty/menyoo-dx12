@@ -2,12 +2,14 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.4.4-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.4.5-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and press **`1`** (option **`[2]`** is strictly a desktop-only UI preview, not for gameplay).
 3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`). If your runner keeps its `.exe` inside `\bin\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
-To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll` and `menyooStuff\` and restores any chained DLLs or launcher backups without touching game files or saves.
+To update to a newer release anytime, double-click **`Update-Menyoo.cmd`** (in either the extracted Release folder or directly inside your DirectX 12 runner folder beside `Uninstall-Menyoo.cmd`) or choose **`[U] Check & Update to Latest Release`** inside `Install-Menyoo.cmd`. It fetches the official GitHub Release over TLS 1.2, verifies `dxgi.dll` and `menyooStuff\names.json`, and updates in place while preserving 100% of your `menyooConfig.ini`, saved vehicles, outfits, weapon loadouts, spooner maps, plugins, scripts, custom language edits, and chained DLLs.
+
+To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll`, `Update-Menyoo.cmd`, and `menyooStuff\` and restores any chained DLLs or launcher backups without touching game files or saves.
 
 ## 2. Multi-Launcher Compatibility
 
@@ -41,6 +43,9 @@ Valid names include `F4`, `F5`, `F6`, `F7`, `F8`, `F9`, `F10`, `Insert`, or Wind
 # Install into a game or runner folder
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -GameDir "C:\Path\To\YourGame"
 
+# Check & update to the latest official GitHub release
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Update
+
 # Uninstall cleanly
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -GameDir "C:\Path\To\YourGame"
 
@@ -54,7 +59,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
 <game-or-runner-exe-folder>/
 ├── dxgi.dll               # Drop-in proxy (or mods\MenyooDX12.dll in mods-folder mode)
 ├── dxgi_chain.dll         # Auto-created if another dxgi.dll mod was already present
+├── Update-Menyoo.cmd      # 1-click in-place auto-updater (preserves all user data)
+├── Uninstall-Menyoo.cmd   # 1-click uninstaller (restores backups cleanly)
 └── menyooStuff/           # Also found in parent folder when loaded from mods\
+    ├── version.txt        # Installed release version tag (used by Update-Menyoo.cmd)
     ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
     ├── names.json         # Catalog names
     ├── rvas.json          # Optional local override (not needed for normal play)

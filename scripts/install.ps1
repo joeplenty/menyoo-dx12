@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Universal Windows installer for Menyoo DX12 (`dxgi.dll` drop-in proxy + standalone preview).
 .DESCRIPTION
@@ -19,6 +19,8 @@ param(
     [string]$InstallDir = "",
     [switch]$Interactive,
     [switch]$Uninstall,
+    [switch]$Update,
+    [switch]$ForceUpdate,
     [switch]$SkipBuild,
     [switch]$LaunchPreview,
     [switch]$AllowCoopFirewall,
@@ -26,6 +28,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$SCRIPT_VERSION = "v3.4.5"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -252,7 +255,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.4.4-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v3.4.5-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -261,7 +264,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.4-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.4.5-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -778,7 +781,8 @@ function Get-LanguagePackStringCount([string]$Path) {
     }
 }
 
-function Stage-StuffDir([string]$TargetStuff) {
+function Stage-StuffDir([string]$TargetStuff, [string]$SourceRoot = "") {
+    $srcBase = if ($SourceRoot) { $SourceRoot } else { $RepoRoot }
     $folders = @(
         $TargetStuff,
         "$TargetStuff\Outfits",
@@ -800,7 +804,7 @@ function Stage-StuffDir([string]$TargetStuff) {
         }
     }
 
-    $pluginsReadmeSrc = "$RepoRoot\menyooStuff\plugins\README.txt"
+    $pluginsReadmeSrc = "$srcBase\menyooStuff\plugins\README.txt"
     $pluginsReadmeDst = "$TargetStuff\plugins\README.txt"
     if (Test-Path -LiteralPath $pluginsReadmeSrc -PathType Leaf) {
         Copy-Item -LiteralPath $pluginsReadmeSrc -Destination $pluginsReadmeDst -Force
@@ -829,8 +833,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     }
 
     $srcLanguages = @(
-        "$RepoRoot\menyooStuff\languages",
-        "$RepoRoot\config\languages"
+        "$srcBase\menyooStuff\languages",
+        "$srcBase\config\languages"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcLanguages) {
         $langInstalled = 0
@@ -841,7 +845,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
                 if ($lf.Extension -ieq ".json") { $langInstalled++ }
             } elseif ($lf.Extension -ieq ".json") {
                 # Upgrade starter language pack whenever bundled string count exceeds installed count
-                # (avoids false skips when LF vs CRLF line endings make an older file slightly larger in bytes).
+                # (avoids false skips when LF vs CRLF line endings make an older file slightly larger in bytes),
+                # while saving any previous local copy into languages\.backup\ to preserve custom edits.
                 $srcCount = Get-LanguagePackStringCount $lf.FullName
                 $dstCount = Get-LanguagePackStringCount $dstLang
                 $shouldUpgrade = if ($srcCount -ge 0 -and $dstCount -ge 0) {
@@ -850,6 +855,13 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
                     $lf.Length -gt (Get-Item -LiteralPath $dstLang).Length
                 }
                 if ($shouldUpgrade) {
+                    try {
+                        $langBakDir = Join-Path "$TargetStuff\languages" ".backup"
+                        if (-not (Test-Path -LiteralPath $langBakDir -PathType Container)) {
+                            New-Item -ItemType Directory -Path $langBakDir -Force | Out-Null
+                        }
+                        Copy-Item -LiteralPath $dstLang -Destination (Join-Path $langBakDir $lf.Name) -Force -ErrorAction SilentlyContinue
+                    } catch {}
                     Copy-Item -LiteralPath $lf.FullName -Destination $dstLang -Force
                     $langInstalled++
                 }
@@ -861,8 +873,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     }
 
     $srcScripts = @(
-        "$RepoRoot\menyooStuff\scripts",
-        "$RepoRoot\config\scripts"
+        "$srcBase\menyooStuff\scripts",
+        "$srcBase\config\scripts"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcScripts) {
         foreach ($sf in @(Get-ChildItem -LiteralPath $srcScripts -File -ErrorAction SilentlyContinue)) {
@@ -874,8 +886,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     }
 
     $srcPreviews = @(
-        "$RepoRoot\menyooStuff\Previews",
-        "$RepoRoot\assets\Previews"
+        "$srcBase\menyooStuff\Previews",
+        "$srcBase\assets\Previews"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcPreviews) {
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
@@ -883,8 +895,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
 
     # Bundled Portrait Info Cards pack (menyooStuff\Cards or assets\Cards)
     $srcCards = @(
-        "$RepoRoot\menyooStuff\Cards",
-        "$RepoRoot\assets\Cards"
+        "$srcBase\menyooStuff\Cards",
+        "$srcBase\assets\Cards"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
     if ($srcCards) {
         $cardPngs = @(Get-ChildItem -LiteralPath $srcCards -Filter "*.png" -Recurse -File -ErrorAction SilentlyContinue)
@@ -894,8 +906,8 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     }
 
     $srcCfg = @(
-        "$RepoRoot\config\menyooConfig.example.ini",
-        "$RepoRoot\menyooStuff\menyooConfig.ini"
+        "$srcBase\config\menyooConfig.example.ini",
+        "$srcBase\menyooStuff\menyooConfig.ini"
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $cfgDst = "$TargetStuff\menyooConfig.ini"
     if ($srcCfg -and (-not (Test-Path -LiteralPath $cfgDst))) {
@@ -905,15 +917,15 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
         Write-Host "[Config] Preserved existing config: $cfgDst" -ForegroundColor Yellow
     }
 
-    $exampleRvasPath = "$RepoRoot\config\rvas.example.json"
+    $exampleRvasPath = "$srcBase\config\rvas.example.json"
     $expectedSchema = 0
     if (Test-Path -LiteralPath $exampleRvasPath) {
         Copy-Item -LiteralPath $exampleRvasPath -Destination "$TargetStuff\rvas.example.json" -Force
         $expectedSchema = Get-RvaSchemaVersion $exampleRvasPath
     }
     $bundledRvas = @(
-        "$RepoRoot\menyooStuff\rvas.json",
-        "$RepoRoot\config\rvas.json"
+        "$srcBase\menyooStuff\rvas.json",
+        "$srcBase\config\rvas.json"
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $rvasDst = "$TargetStuff\rvas.json"
     if ($bundledRvas) {
@@ -960,12 +972,12 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
         }
     }
 
-    if (Test-Path -LiteralPath "$RepoRoot\config\names.example.json") {
-        Copy-Item -LiteralPath "$RepoRoot\config\names.example.json" -Destination "$TargetStuff\names.example.json" -Force
+    if (Test-Path -LiteralPath "$srcBase\config\names.example.json") {
+        Copy-Item -LiteralPath "$srcBase\config\names.example.json" -Destination "$TargetStuff\names.example.json" -Force
     }
     $bundledNames = @(
-        "$RepoRoot\menyooStuff\names.json",
-        "$RepoRoot\config\names.json"
+        "$srcBase\menyooStuff\names.json",
+        "$srcBase\config\names.json"
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     $namesDst = "$TargetStuff\names.json"
     if ($bundledNames) {
@@ -1899,13 +1911,28 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false) {
         Unblock-MenyooFiles $stuff
     } catch {}
 
-    # Drop a 1-click uninstaller right into the target folder.
+    # Drop a 1-click updater + uninstaller right into the target folder and record installed version.
+    $installedVer = Get-LocalMenyooVersion $RepoRoot
+    Write-MenyooVersionFile $stuff $installedVer
+    try {
+        $selfScript = if ($PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath -PathType Leaf)) { $PSCommandPath } else { Join-Path $RepoRoot "scripts\install.ps1" }
+        if ($selfScript -and (Test-Path -LiteralPath $selfScript -PathType Leaf)) {
+            $dstSelfScript = Join-Path $stuff "install.ps1"
+            if (-not $selfScript.Equals($dstSelfScript, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Copy-Item -LiteralPath $selfScript -Destination $dstSelfScript -Force
+            }
+        }
+    } catch {}
+    $updaterCmd = Join-Path $Dir "Update-Menyoo.cmd"
+    Write-UpdateMenyooCmd $updaterCmd
+
     $uninst = Join-Path $Dir "Uninstall-Menyoo.cmd"
     @"
 @echo off
 title Menyoo DX12 - Uninstaller
-echo Removing Menyoo DX12 (dxgi.dll, menyooStuff, Uninstall-Menyoo.cmd)...
+echo Removing Menyoo DX12 (dxgi.dll, menyooStuff, Update-Menyoo.cmd, Uninstall-Menyoo.cmd)...
 if exist "%~dp0dxgi.dll" del /f /q "%~dp0dxgi.dll"
+if exist "%~dp0Update-Menyoo.cmd" del /f /q "%~dp0Update-Menyoo.cmd"
 if exist "%~dp0menyooStuff\.menyoo_chained_from_thirdparty_dxgi" (
     if exist "%~dp0dxgi_chain.dll" if not exist "%~dp0dxgi.dll" (
         ren "%~dp0dxgi_chain.dll" "dxgi.dll"
@@ -1971,6 +1998,7 @@ del /f /q "%~f0" >nul 2>&1
         $embVer = if ($expSchema -gt 0) { "Schema v$expSchema " } else { "" }
         Write-Host "  RVA Database         : Built-in embedded (${embVer}inside dxgi.dll -- ready to play!)" -ForegroundColor Green
     }
+    Write-Host "  Updater              : $updaterCmd" -ForegroundColor DarkGray
     Write-Host "  Uninstaller          : $uninst" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  NEXT STEPS:" -ForegroundColor Green
@@ -2137,6 +2165,7 @@ function Uninstall-FromGameFolder([string]$Dir) {
     $stuff   = Join-Path $Dir "menyooStuff"
     $marker  = Join-Path $stuff ".menyoo_dxgi_installed"
     $uninst  = Join-Path $Dir "Uninstall-Menyoo.cmd"
+    $updater = Join-Path $Dir "Update-Menyoo.cmd"
 
     $removedAny = $false
     if (Test-Path -LiteralPath $dstDll -PathType Leaf) {
@@ -2178,6 +2207,11 @@ function Uninstall-FromGameFolder([string]$Dir) {
     if (Test-Path -LiteralPath $stuff -PathType Container) {
         Remove-Item -LiteralPath $stuff -Recurse -Force
         Write-Host "[Uninstall] Removed $stuff" -ForegroundColor Green
+        $removedAny = $true
+    }
+    if (Test-Path -LiteralPath $updater -PathType Leaf) {
+        Remove-Item -LiteralPath $updater -Force
+        Write-Host "[Uninstall] Removed $updater" -ForegroundColor Green
         $removedAny = $true
     }
     if (Test-Path -LiteralPath $uninst -PathType Leaf) {
@@ -2365,6 +2399,351 @@ function Find-AutoDetectedDx12Targets {
     return @($results | Select-Object -First 12)
 }
 
+function ConvertTo-SemVerTuple([string]$Tag) {
+    if (-not $Tag) { return @(0, 0, 0) }
+    $m = [regex]::Match($Tag.Trim(), '^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?')
+    if (-not $m.Success) { return @(0, 0, 0) }
+    $maj = [int]$m.Groups[1].Value
+    $min = if ($m.Groups[2].Success) { [int]$m.Groups[2].Value } else { 0 }
+    $pat = if ($m.Groups[3].Success) { [int]$m.Groups[3].Value } else { 0 }
+    return @($maj, $min, $pat)
+}
+
+function Compare-SemVer([string]$VerA, [string]$VerB) {
+    $a = ConvertTo-SemVerTuple $VerA
+    $b = ConvertTo-SemVerTuple $VerB
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($a[$i] -gt $b[$i]) { return 1 }
+        if ($a[$i] -lt $b[$i]) { return -1 }
+    }
+    return 0
+}
+
+function Get-LocalMenyooVersion([string]$TargetDir = "") {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if ($TargetDir) { $candidates.Add((Join-Path $TargetDir "menyooStuff\version.txt")) }
+    if ($RepoRoot) { $candidates.Add((Join-Path $RepoRoot "menyooStuff\version.txt")) }
+    foreach ($vf in $candidates) {
+        if ($vf -and (Test-Path -LiteralPath $vf -PathType Leaf)) {
+            try {
+                $raw = (Get-Content -LiteralPath $vf -Raw -ErrorAction Stop).Trim()
+                if ($raw -match '^[vV]?\d+\.\d+(?:\.\d+)?$') {
+                    if ($raw.StartsWith("v") -or $raw.StartsWith("V")) { return "v" + $raw.Substring(1) }
+                    return "v$raw"
+                }
+            } catch {}
+        }
+    }
+    return $SCRIPT_VERSION
+}
+
+function Write-MenyooVersionFile([string]$StuffDir, [string]$VersionTag) {
+    if (-not $StuffDir -or (-not $VersionTag)) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $StuffDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $StuffDir -Force | Out-Null
+        }
+        $normTag = $VersionTag.Trim()
+        if ($normTag -and (-not $normTag.StartsWith("v")) -and (-not $normTag.StartsWith("V"))) {
+            $normTag = "v$normTag"
+        }
+        Set-Content -LiteralPath (Join-Path $StuffDir "version.txt") -Value $normTag -Encoding ASCII
+    } catch {}
+}
+
+function Write-UpdateMenyooCmd([string]$DstPath) {
+    if (-not $DstPath) { return }
+    @'
+@echo off
+title Menyoo DX12 - 1-Click Auto-Updater
+if exist "%~dp0scripts\install.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*
+) else if exist "%~dp0menyooStuff\install.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*
+) else if exist "%~dp0install.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Update %*
+) else (
+    echo.
+    echo [!] Could not locate scripts\install.ps1 or menyooStuff\install.ps1 next to Update-Menyoo.cmd.
+    echo     Download the latest Release .zip from https://github.com/joeplenty/menyoo-dx12/releases/latest
+)
+if errorlevel 1 (
+    echo.
+    echo Updater stopped with an error. Check the message above.
+)
+echo.
+pause
+'@ | Set-Content -LiteralPath $DstPath -Encoding ASCII
+}
+
+function Test-OfficialMenyooReleaseUrl([string]$Url) {
+    if (-not $Url) { return $false }
+    return ($Url -match '^https://github\.com/joeplenty/menyoo-dx12/releases/download/[^/\s]+/Menyoo-DX12-v\d+\.\d+\.\d+-Windows-x64\.zip$')
+}
+
+function Find-ExtractedMenyooPackageRoot([string]$ExtractDir) {
+    if (-not $ExtractDir -or (-not (Test-Path -LiteralPath $ExtractDir -PathType Container))) { return "" }
+    if (Test-Path -LiteralPath (Join-Path $ExtractDir "dxgi.dll") -PathType Leaf) {
+        return $ExtractDir
+    }
+    foreach ($sub in @(Get-ChildItem -LiteralPath $ExtractDir -Directory -ErrorAction SilentlyContinue)) {
+        if (Test-Path -LiteralPath (Join-Path $sub.FullName "dxgi.dll") -PathType Leaf) {
+            return $sub.FullName
+        }
+    }
+    return ""
+}
+
+function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [string]$ReleaseTag) {
+    # Updates an extracted Release installer folder while preserving 100% of user data inside menyooStuff\.
+    foreach ($fName in @("dxgi.dll", "menyoo-preview.exe", "Install-Menyoo.cmd", "Uninstall-Menyoo.cmd", "Update-Menyoo.cmd", "README.md", "README.txt", "CHANGELOG.md", "LICENSE")) {
+        $srcF = Join-Path $PkgRoot $fName
+        if (Test-Path -LiteralPath $srcF -PathType Leaf) {
+            Copy-Item -LiteralPath $srcF -Destination (Join-Path $DestRoot $fName) -Force
+        }
+    }
+    foreach ($dName in @("relay", "docs", "scripts", "config", "examples")) {
+        $srcD = Join-Path $PkgRoot $dName
+        if (Test-Path -LiteralPath $srcD -PathType Container) {
+            Copy-TreeLiteral $srcD (Join-Path $DestRoot $dName)
+        }
+    }
+    $destStuff = Join-Path $DestRoot "menyooStuff"
+    Stage-StuffDir $destStuff $PkgRoot
+    Write-MenyooVersionFile $destStuff $ReleaseTag
+    Unblock-MenyooFiles $DestRoot
+    Write-Host "[Update] Updated extracted Menyoo DX12 folder to ${ReleaseTag}: $DestRoot" -ForegroundColor Green
+}
+
+function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [string]$ReleaseTag) {
+    $RunnerDir = $RunnerDir.Trim().Trim('"')
+    if ($RunnerDir.Length -gt 3) { $RunnerDir = $RunnerDir.TrimEnd('\', '/') }
+    if (-not $RunnerDir -or (-not (Test-Path -LiteralPath $RunnerDir -PathType Container))) {
+        throw "Runner folder not found: '$RunnerDir'"
+    }
+    $RunnerDir = (Resolve-Path -LiteralPath $RunnerDir).Path
+    $srcDll = Join-Path $PkgRoot "dxgi.dll"
+    $dstDll = Join-Path $RunnerDir "dxgi.dll"
+    $stuff  = Join-Path $RunnerDir "menyooStuff"
+
+    # Never disturb existing dxgi_chain.dll, dxgi.dll.bak, dxgi_orig.dll, or user save/config directories!
+    Copy-ProxyDllSafe $srcDll $dstDll $RunnerDir
+    try { Unblock-File -LiteralPath $dstDll -ErrorAction SilentlyContinue } catch {}
+
+    Stage-StuffDir $stuff $PkgRoot
+    Set-Content -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Value "menyoo-dx12-proxy" -Encoding ASCII
+    Write-MenyooVersionFile $stuff $ReleaseTag
+
+    $pkgScript = Join-Path $PkgRoot "scripts\install.ps1"
+    if (Test-Path -LiteralPath $pkgScript -PathType Leaf) {
+        Copy-Item -LiteralPath $pkgScript -Destination (Join-Path $stuff "install.ps1") -Force
+    }
+    Write-UpdateMenyooCmd (Join-Path $RunnerDir "Update-Menyoo.cmd")
+    Register-InstalledMenyooDir $RunnerDir
+    Protect-LauncherMenuPs1Dxgi $RunnerDir $stuff
+    Unblock-MenyooFiles $stuff
+
+    Write-Host "[Update] Updated $RunnerDir to $ReleaseTag (100% of user config, saves, outfits, loadouts, plugins, scripts & chained DLLs preserved!)." -ForegroundColor Green
+}
+
+function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
+    Write-Host ""
+    Write-Host "  Checking GitHub for the latest Menyoo DX12 release..." -ForegroundColor Cyan
+
+    # Enforce TLS 1.2 for Windows PowerShell 5.1 & PowerShell 7+ compatibility.
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    } catch {}
+
+    $resolvedTarget = ""
+    if ($TargetRunnerDir) {
+        $tClean = $TargetRunnerDir.Trim().Trim('"')
+        if ($tClean.Length -gt 3) { $tClean = $tClean.TrimEnd('\', '/') }
+        if (Test-Path -LiteralPath $tClean -PathType Container) {
+            $resolvedTarget = (Resolve-Path -LiteralPath $tClean).Path
+        }
+    }
+
+    $isDevCheckout = (Test-Path -LiteralPath (Join-Path $RepoRoot "Cargo.toml") -PathType Leaf) -and
+                     (Test-Path -LiteralPath (Join-Path $RepoRoot "proxy\Cargo.toml") -PathType Leaf)
+    $hasSelfMarker = (Test-Path -LiteralPath (Join-Path $RepoRoot "menyooStuff\.menyoo_dxgi_installed") -PathType Leaf) -or (Test-HasMenyooInstall $RepoRoot)
+    $isRunnerSelfMode = [bool]$resolvedTarget -or ((-not $isDevCheckout) -and (-not (Test-Path -LiteralPath (Join-Path $RepoRoot "Install-Menyoo.cmd") -PathType Leaf)) -and $hasSelfMarker)
+    if ($isRunnerSelfMode -and (-not $resolvedTarget)) {
+        $resolvedTarget = $RepoRoot
+    }
+
+    $localVer = Get-LocalMenyooVersion $resolvedTarget
+    $apiUrl = "https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest"
+    $headers = @{
+        "User-Agent" = "Menyoo-DX12-Updater"
+        "Accept"     = "application/vnd.github+json"
+    }
+
+    try {
+        $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get -TimeoutSec 20 -ErrorAction Stop
+    } catch {
+        throw "Could not reach GitHub Releases API ($apiUrl): $($_.Exception.Message). Check your internet connection or download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+    }
+
+    $latestTag = "$($release.tag_name)".Trim()
+    if (-not $latestTag) {
+        throw "GitHub Releases API returned an empty release tag. Download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+    }
+
+    Write-Host "  Current version : $localVer" -ForegroundColor White
+    Write-Host "  Latest release  : $latestTag" -ForegroundColor Green
+    if ($release.html_url) {
+        Write-Host "  Release page    : $($release.html_url)" -ForegroundColor DarkGray
+    }
+    Write-Host ""
+
+    $cmp = Compare-SemVer $latestTag $localVer
+    if ($cmp -le 0 -and (-not $ForceUpdate)) {
+        Write-Host "  You are already on the latest Menyoo DX12 release ($localVer)!" -ForegroundColor Green
+        $reAns = (Read-Host "  Re-download and repair/refresh $latestTag anyway? [y/N]").Trim()
+        if ($reAns -ine "Y" -and $reAns -ine "YES") {
+            Write-Host "  No changes made." -ForegroundColor Cyan
+            return
+        }
+    }
+
+    $asset = @($release.assets | Where-Object {
+        $_.name -match '^Menyoo-DX12-v\d+\.\d+\.\d+-Windows-x64\.zip$'
+    } | Select-Object -First 1)
+    if ($asset.Count -eq 0 -or (-not $asset[0].browser_download_url)) {
+        throw "No official Menyoo-DX12-v*-Windows-x64.zip asset found on release $latestTag."
+    }
+    $downloadUrl = "$($asset[0].browser_download_url)".Trim()
+    $assetName   = "$($asset[0].name)".Trim()
+    $assetSizeMb = if ($asset[0].size -gt 0) { [math]::Round($asset[0].size / 1MB, 1) } else { 0 }
+
+    if (-not (Test-OfficialMenyooReleaseUrl $downloadUrl)) {
+        throw "Refusing to download from non-official URL: '$downloadUrl'. Official releases are hosted strictly under https://github.com/joeplenty/menyoo-dx12/releases/download/."
+    }
+
+    # Stage download strictly in a temporary folder (preferring same drive as target/repo, fallback %TEMP%).
+    $baseForTmp = if ($resolvedTarget) { Split-Path -Parent $resolvedTarget } else { Split-Path -Parent $RepoRoot }
+    $tmpRoot = ""
+    if ($baseForTmp -and (Test-Path -LiteralPath $baseForTmp -PathType Container)) {
+        $candTmp = Join-Path $baseForTmp (".menyoo_update_tmp_$PID")
+        try {
+            New-Item -ItemType Directory -Path $candTmp -Force -ErrorAction Stop | Out-Null
+            $tmpRoot = $candTmp
+        } catch { $tmpRoot = "" }
+    }
+    if (-not $tmpRoot) {
+        $tmpRoot = Join-Path $env:TEMP ("MenyooDX12_Update_$PID")
+        New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
+    }
+
+    try {
+        $zipFile = Join-Path $tmpRoot $assetName
+        $extractDir = Join-Path $tmpRoot "extracted"
+        $sizeLabel = if ($assetSizeMb -gt 0) { " (~$assetSizeMb MB)" } else { "" }
+        Write-Host "  [Download] Fetching $assetName$sizeLabel from official GitHub Releases..." -ForegroundColor Cyan
+
+        $wc = New-Object System.Net.WebClient
+        try {
+            $wc.Headers.Add("User-Agent", "Menyoo-DX12-Updater")
+            $wc.DownloadFile($downloadUrl, $zipFile)
+        } finally {
+            $wc.Dispose()
+        }
+
+        if (-not (Test-Path -LiteralPath $zipFile -PathType Leaf) -or ((Get-Item -LiteralPath $zipFile).Length -lt 65536)) {
+            throw "Downloaded archive '$assetName' is missing or truncated. Please try again."
+        }
+
+        Write-Host "  [Extract] Extracting $assetName..." -ForegroundColor Cyan
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $extractDir)
+
+        $pkgRoot = Find-ExtractedMenyooPackageRoot $extractDir
+        if (-not $pkgRoot) {
+            throw "Extracted archive does not contain 'dxgi.dll'! Windows Defender / your antivirus may have quarantined 'dxgi.dll' during extraction, or the download was truncated. Check Windows Security -> Protection history, or download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+        }
+        $pkgDllSize = (Get-Item -LiteralPath (Join-Path $pkgRoot "dxgi.dll")).Length
+        $pkgNames   = Join-Path $pkgRoot "menyooStuff\names.json"
+        if ($pkgDllSize -lt 65536 -or (-not (Test-Path -LiteralPath $pkgNames -PathType Leaf))) {
+            throw "Integrity check failed on extracted update ('$assetName'): missing or truncated dxgi.dll or menyooStuff\names.json. Antivirus may have quarantined dxgi.dll or the download was incomplete."
+        }
+        Write-Host "  [Verify] Integrity verified (dxgi.dll $([math]::Round($pkgDllSize / 1MB, 2)) MB + menyooStuff\names.json present)." -ForegroundColor Green
+
+        if ($isRunnerSelfMode -and $resolvedTarget) {
+            Install-UpdateIntoRunnerDir $pkgRoot $resolvedTarget $latestTag
+            return
+        }
+
+        if (-not $isDevCheckout) {
+            Sync-ExtractedPackageIntoDir $pkgRoot $RepoRoot $latestTag
+        } else {
+            Write-Host "  [Info] Running from a source checkout -- skipping self-overwrite of repo root." -ForegroundColor Yellow
+        }
+
+        # Offer seamless 1-click update of detected installed DX12 runner folder(s) in the same flow!
+        Write-Host ""
+        Write-Host "  Scanning for installed DirectX 12 runner folder(s) to update..." -ForegroundColor Cyan
+        $installedDirs = @(Find-InstalledMenyooDirs)
+        $autoTargets = @(Find-AutoDetectedDx12Targets)
+        $candList = New-Object System.Collections.ArrayList
+        $seenDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($d in $installedDirs) {
+            if ($d -and $seenDirs.Add($d)) {
+                [void]$candList.Add([PSCustomObject]@{ Dir = $d; Installed = $true; Label = "[Installed]" })
+            }
+        }
+        foreach ($at in $autoTargets) {
+            if ($at -and $at.Dir -and $seenDirs.Add($at.Dir)) {
+                $lbl = if ($at.Installed) { "[Installed]" } else { "($($at.Exes -join ', '))" }
+                [void]$candList.Add([PSCustomObject]@{ Dir = $at.Dir; Installed = $at.Installed; Label = $lbl })
+            }
+        }
+
+        if ($candList.Count -gt 0) {
+            Write-Host ""
+            Write-Host "  Update Menyoo DX12 ($latestTag) in your DirectX 12 runner folder(s) now?" -ForegroundColor Green
+            for ($i = 0; $i -lt $candList.Count; $i++) {
+                $c = $candList[$i]
+                Write-Host ("   [{0}] {1}  {2}" -f ($i + 1), $c.Dir, $c.Label) -ForegroundColor White
+            }
+            if ($installedDirs.Count -gt 1) {
+                Write-Host "   [A] Update ALL installed runner folders above" -ForegroundColor Green
+            }
+            Write-Host "   [B] Browse / pick a runner folder" -ForegroundColor Cyan
+            Write-Host "   [S] Skip (only update this extracted folder)" -ForegroundColor DarkGray
+            Write-Host ""
+            $pick = (Read-Host "  Press Enter for [1], enter a number, [A]ll, [B]rowse, or [S]kip").Trim()
+            if ($pick -ieq "S") {
+                Write-Host "  Skipped updating runner folders. Run Install-Menyoo.cmd -> [1] anytime." -ForegroundColor Cyan
+            } elseif (($pick -ieq "A") -and ($installedDirs.Count -gt 0)) {
+                foreach ($d in $installedDirs) {
+                    Install-UpdateIntoRunnerDir $pkgRoot $d $latestTag
+                }
+            } elseif (-not $pick) {
+                Install-UpdateIntoRunnerDir $pkgRoot $candList[0].Dir $latestTag
+            } elseif (($pick -match '^\d+$') -and ([int]$pick -ge 1) -and ([int]$pick -le $candList.Count)) {
+                Install-UpdateIntoRunnerDir $pkgRoot $candList[[int]$pick - 1].Dir $latestTag
+            } elseif ($pick -ieq "B") {
+                $bPicked = Pick-FolderDialog "Select your DirectX 12 runner folder to update to $latestTag"
+                if (-not $bPicked) { $bPicked = (Read-Host "  Paste your DirectX 12 runner folder path").Trim() }
+                if ($bPicked) { Install-UpdateIntoRunnerDir $pkgRoot $bPicked $latestTag }
+            }
+        } else {
+            $bAns = (Read-Host "  Browse for a DirectX 12 runner folder to update to $latestTag now? [Y/n]").Trim()
+            if (-not $bAns -or $bAns -imatch '^y') {
+                $bPicked = Pick-FolderDialog "Select your DirectX 12 runner folder to update to $latestTag"
+                if (-not $bPicked) { $bPicked = (Read-Host "  Paste your DirectX 12 runner folder path").Trim() }
+                if ($bPicked) { Install-UpdateIntoRunnerDir $pkgRoot $bPicked $latestTag }
+            }
+        }
+    } finally {
+        if ($tmpRoot -and (Test-Path -LiteralPath $tmpRoot)) {
+            Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-InteractiveInstall {
     # Fail fast BEFORE scanning folders if running inside a .zip or if dxgi.dll is missing / quarantined!
     Assert-PrebuiltInstallReady
@@ -2418,6 +2797,11 @@ if ($RemoveCoopFirewall) {
     exit 0
 }
 
+if ($Update) {
+    Invoke-MenyooUpdate $GameDir
+    exit 0
+}
+
 if ($Uninstall) {
     if ($GameDir) {
         Uninstall-FromGameFolder $GameDir
@@ -2433,9 +2817,10 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
     Write-Host "   [2] Preview menu UI on desktop ONLY (NOT for gameplay -- use [1] to play!)" -ForegroundColor Cyan
     Write-Host "   [3] Uninstall Menyoo DX12 (auto-detect or pick folder)" -ForegroundColor Yellow
     Write-Host "   [4] Allow Co-Op UDP Ports (7788, 27016 & 27019) in Windows Firewall [Optional]" -ForegroundColor Magenta
+    Write-Host "   [U] Check & Update to Latest Release (1-Click Auto-Updater)" -ForegroundColor White
     Write-Host ""
-    $choice = Read-Host "  Enter 1, 2, 3, or 4"
-    switch ($choice.Trim()) {
+    $choice = Read-Host "  Enter 1, 2, 3, 4, or U"
+    switch ($choice.Trim().ToUpperInvariant()) {
         "1" {
             Invoke-InteractiveInstall
             exit 0
@@ -2449,6 +2834,10 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
         }
         { $_ -eq "4" -or $_ -eq "5" } {
             Invoke-CoopFirewallRule
+            exit 0
+        }
+        "U" {
+            Invoke-MenyooUpdate
             exit 0
         }
         default {

@@ -2,6 +2,37 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.4.5] — `43,747`-Entry MIT Catalog, 1-Click Auto-Updater, Auto-Drive, Manual Transmission, Co-Op HD LOD0 Vehicles, Heavy Rain, `#49` Vignette, `#65`/`#66` Fixes & Input Isolation
+
+- **MIT Hash-DB Catalog Super-Enrichment (`43,747` Entries) & Ped Naming Polish (`@goodsmarts`):**
+  - Expanded the bundled cleanroom catalog (`names.json`) strictly from pure MIT hash tables (preserving all existing curated labels with zero overwrites) to **`43,747`** total named entries: **`27,400`** vehicle mods & live customization hashes, **`10,259`** wardrobe items, **`2,714`** characters/peds (restoring searchable **`Alien — UFO Abduction (M)`** and auto-relabeling stale generic `"Loaded NPC"` / `"Wildlife"` entries with real names), and **`379`** curated stats.
+  - Wired custom mod-slot label lookups and token humanization directly into the Vehicle Customs resolver so mod-shop categories and parts display readable names instead of raw hashes.
+- **1-Click Built-In Auto-Updater (`Update-Menyoo.cmd`, `@wolfcloaked`):**
+  - Added standalone **`Update-Menyoo.cmd`** (installed inside your DirectX 12 runner folder alongside `Uninstall-Menyoo.cmd`) and **`[U] Check & Update to Latest Release`** inside `Install-Menyoo.cmd` (`scripts/install.ps1 -Update` / `-ForceUpdate`).
+  - Checks official GitHub Releases over TLS 1.2, strictly validates official release download URLs and extracted package integrity, tracks installed versions via `menyooStuff\version.txt`, and updates both extracted Release folders and installed runner folders while preserving **100%** of user data (`menyooConfig.ini`, `Vehicles/`, `SavedVehicles/`, `Outfits/`, `Loadouts/`, `Spooner/`, `Maps/`, `plugins/`, `scripts/`, custom language edits with `.backup/` safety, and chained `dxgi_chain.dll` / `dxgi.dll.bak`).
+- **Multiplayer Co-Op 4K HD LOD0 Vehicles, Visibility, Streaming Deadlock Fix & 60 Hz Nametags (`@usernameuserusernameuser`, `@juantavious1`, `@wsilentedits`):**
+  - Enforced full high-detail LOD0 model rendering and entity visibility on remote peer vehicles, resolved cold-model streaming deadlocks when peers arrive in newly loaded cars, grounded non-vehicle ped height, and upgraded floating nametags to right-handed camera projection anchored live at 60 Hz directly above remote vehicles and players.
+- **Auto-Drive to Waypoint, Cruise Mode & Native Manual Transmission (`Fluxer FS95`, `@nicolau_we`):**
+  - Fixed **Auto-Drive to Waypoint** and **Cruise Mode** task dispatch and live native map waypoint resolution, added an **Auto-Pilot Status** indicator with clear arrival / no-waypoint / no-vehicle toasts, and added automatic disengagement on arrival (`<= 14 m`) or vehicle exit.
+  - Added **Manual Transmission** under **Vehicle Options** using native gearbox min/max gear clamping (zero auto-shift fighting) with live **Current Gear** + RPM readout, closed-menu hotkeys (**`]`** / **`PageUp`** = Shift Up, **`[`** / **`PageDown`** = Shift Down), a compact Speedometer gear pill (`G1..G8`/`R` Auto, accented `M1..M8`/`MR` Manual), single-gear vehicle filtering, and guaranteed automatic restoration on toggle OFF, vehicle exit, swap, or reset.
+- **Heavy Rain Raindrops, `#49` Vignette Shader Hook & `#66` Ground-Snapping Teleports (`@playful_dove_24722`, `@thecharted135-sketch`, `@Deadlineem`):**
+  - Fixed **Heavy Rain / Rain / Hurricane** weather overrides so real visible raindrops pour down outdoors, and switching back to **Clear / Sunny** or Reset cleanly stops precipitation.
+  - Upgraded **Disable Vignette (`#49`)** with an active-only shader upload hook that clears all vignette intensity parameters cleanly at render upload time (zero overhead when disabled).
+  - Upgraded on-foot and in-vehicle teleportation (`#66`) with native ground-placement snapping on arrival (preventing sky-falls and under-map drops) and fixed coastal boardwalk teleport coordinates onto dry ground.
+- **Vehicle Fixes: `#65` Cosmetic Auto-Repair, Infinite Nitro Non-Creep + High-Speed Boost, Window Tint Safety & `#63` Ownership (`@willbasic`, `@debug3365`, `@dom1n1ck`, `@ZeffNguyen`, `@monkislink`):**
+  - Extended **Vehicle Auto-Repair** and **Vehicle God Mode (`#65`)** to detect and fix cosmetic broken fragments (mirrors, side skirts, bumpers, windows, headlight lenses), detached physics fragments, and mesh deformation while preserving `#64` garage-door cooldown hygiene.
+  - Gated **Infinite Nitro** strictly on throttle + horn without aim (eliminating parked horn/interact or lock-on creep) and fixed live vehicle velocity readout so nitro boosts accelerate smoothly to high speed.
+  - Fixed **Window Tint** so applying tints no longer damages or explodes the vehicle engine, and wired native player-ownership registration into **Claim / Make Vehicle Personal (`#63`)**.
+- **Character & Combat Fixes: `#38` Multi-Swap Strip/Restore & `#32` Hurt Protected NPCs (`@sikrohytv125`, `@hamburgercowgoldfish`):**
+  - Preserved original protagonist identity and pre-strip custom appearance across multi-character swaps (`strip -> swap to another protagonist -> strip -> Restore Original Character` returns cleanly to your original protagonist in their original outfit).
+  - Verified **Hurt Protected NPCs (`#32`)** clears damage-proof protection on nearby protected NPCs so live gunfire deals real health damage.
+- **Controller D-Pad / Keyboard Input Isolation, `#60` Keyboard-Only Mode, Log Privacy & 7-Language Sync (`@miyu444`, `@wsilentedits`, `@Dr3kb`):**
+  - Fixed controller D-Pad and keyboard Arrow Key leakage into the game while navigating Menyoo across universal DirectX 12 runners via early outside-`DllMain` controller activation, lazy DualSense/DS4 HID handle discovery, `GetMessageW/A` / `NtUserGetAsyncKeyState` / `joyGetPosEx` input filtering, HID hat-switch neutral auto-detection, and IAT reclaim after third-party overlays.
+  - Added automatic Windows username redaction (`\Users\<name>\` -> `\Users\<user>\`) in `menyoo_proxy.log` so diagnostic logs are safe to share.
+  - Synced all **7** shipped language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `tr-TR`, `zh-CN`) to **3,861 / 3,861** keys (100% parity).
+
+---
+
 ## [3.4.4] — Phone Pickup & Infinite Nitro Fixes, Mission Launcher, `#32` Weapons/NPCs, `#64` Garage Doors, Rank-Pinned Karma, `#47`/`#48` Favourites & Combos, Saved Weapon Loadouts, Heavy Rain & Sub-ms Co-Op Relay
 
 - **Phone Pickup Crash & Script-VM Guard Stability (Issue `#53`, Fluxer):**
