@@ -186,18 +186,18 @@ fn on_init(ctx: PluginContext) -> Result<(), String> {
         0.0,
     );
 
-    ctx.log_info("Chaos & Fun Pack v3.6.1 initialized (SDK v4, 4 categories ready).");
+    ctx.log_info("Chaos & Fun Pack v3.7.0 initialized (SDK v4, 4 categories ready).");
     Ok(())
 }
 
 fn on_shutdown(ctx: PluginContext) {
     let _ = ctx.invoke_trainer_action("disable_all_chaos", 0.0);
-    ctx.log_info("Chaos & Fun Pack v3.6.1 shut down and cleaned up all chaos toggles.");
+    ctx.log_info("Chaos & Fun Pack v3.7.0 shut down and cleaned up all chaos toggles.");
 }
 
 define_menyoo_plugin! {
     name: "Chaos & Fun Pack",
-    version: "3.6.1",
+    version: "3.7.0",
     author: "Menyoo DX12",
     description: "Optional Superpowers, Chaos Weapons, Vehicle Chaos, World Chaos & Rainbomizer addon (SDK v4).",
     init: on_init,

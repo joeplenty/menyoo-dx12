@@ -2,6 +2,35 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.7.0] — Full 12-Module Mega Polish: Cash Cap Overflow Rescue, `#74` On-Foot Waypoint Teleport Fix, `#51` Saved Vehicles Isolation & Motorcycle Swatches, `#32` Throwable Detonate & Protected NPCs, `#75` NPC Face/Eye Preservation, `#49` Vignette & Lens Flare, `#73` Custom 3rd-Person Camera, Co-Op Anti-Flicker & DualSense Bluetooth Fix
+
+- **Cash Cap Overflow Fix & Save Rescue (`#ticket-0008`, `#ticket-0011`):**
+  - Lowered **Unlock Cash Caps** to a safe **`$25,000,000` per leaf** (up to `$200M` Checking / `$125M` Savings while staying strictly under signed 32-bit overflow across all 21 cash leaves) and rebuilt **`Repair Overflowed Cash Caps`** across all 6 persistent Story inventories with full phone banking UI sync.
+- **On-Foot Waypoint Teleport Rooftop & Sky-Drop Fix (Issue `#74`):**
+  - Upgraded on-foot waypoint teleports with minimum-heightmap ground resolution, concentric open-street fallback, live 3D raycast rooftop escape (nudging cleanly off rooftops onto dry street ground), and a physics-freeze + anti-ragdoll settle shield (`0` fall damage).
+- **Saved Vehicles Isolation & Motorcycle Headlight / Fork Material Swatches (Issue `#51`):**
+  - Scoped live customization mod tracking strictly per vehicle pointer and model hash (eliminating cross-vehicle mod contamination), validated Stage 1/2/3 replay against each vehicle's live mod kit (so even legacy corrupted vehicle JSONs spawn 100% solid intact chassis), and ordered kit -> primary part -> overlay swatch replay cleanly so custom motorcycle headlights and forks restore identically.
+- **`#32` Safehouse / Interior Weapons, Throwable Detonate, Hurt Protected NPCs & Animal-Swap Crash Fix:**
+  - Expanded blocked-combat action bypass from `10 -> 20` actions (including throwable detonate for sticky explosives) alongside clean firing-block hooks, upgraded **`Hurt Protected NPCs`** to clear invincibility, health thresholds, and damage flags, and added a null health-component guard preventing crashes when swapping to animals while **Hurt Protected NPCs** is enabled.
+- **Custom NPC Face & Eye Preservation Across Saved Outfits (Issue `#75`):**
+  - Fixed a `v3.5.0+` regression where applying saved outfits or body presets onto custom/swapped NPCs shifted eye color and facial features — preserving the swapped NPC's exact face, eyes, and original outfit tags across consecutive swaps while keeping protagonist neck-seam protection intact.
+- **Native `Infinite Nitro` Tank Refill & `Karma Lock` Both-Protagonists Fix:**
+  - Added continuous native nitrous tank refill while **Infinite Nitro** is enabled (completely independent of Horn Boost), and fixed **Karma Lock** to pin both protagonists cleanly against drift using safe native lock mode `0`.
+- **Visual Filters (`#49`), Non-Repeating Auto Weather Cycle (`#59`) & Custom 3rd-Person Camera (`#73`):**
+  - **Real `Disable Vignette` & `Disable Lens Flare` (`#49`):** Added dual-bank Gameplay + TimeCycle vignette suppression (preserving Bloom cleanly) plus a reversible 12-ray sun starburst **`Disable Lens Flare`** toggle.
+  - **Auto Weather Cycle (`#59`):** Replaced repetitive random weather picks with a non-repeating Fisher-Yates shuffle-bag across 15 playable ambient weathers.
+  - **Custom 3rd-Person Camera (`#73`):** Added **`Left/Right`**, **`In/Out`**, and **`Up/Down`** sliders + **`Reset`** (persisted to `menyooConfig.ini`) that automatically suspend both Custom 3rd-Person Camera and Custom FOV during cutscenes and open smartphone use.
+- **Online Co-Op Mega Overhaul:**
+  - Eliminated remote-player vehicle TAA flickering and jitter via a framerate-invariant monotonic jitter buffer, 6.0 m peer exclusion during proximity world sync, and a velocity-gated pose snap.
+  - Fixed Direct P2P/LAN **Custom Lobby Name** preservation, added OS adapter-aware IPv4 auto-selection (prioritizing Radmin/Tailscale/physical LAN over virtual/WARP adapters), stale-relay auto-recovery, and 1-paste `hostname:port CODE` DNS quick-join.
+  - Fixed friends cloning the local player's model (45-tick stream grace), enabled live clothing-only sync on already-spawned peers, and added a 400 ms passenger bump grace with anti-knockoff seatbelt protection.
+- **DualSense / DS4 Bluetooth, Controller Search Cancel, DX12 GPU/VRAM Fixes & 126-Submenu UI Sweep:**
+  - Fixed Windows file-type filtering that rejected DualSense / DualSense Edge / DS4 Bluetooth HID handles (restoring full wireless navigation and Right-Stick input), wired controller **`B` / `Circle`** and **`Back` / `View`** to cancel Search and text prompts cleanly, and hardened all 9 SDL/HID input hooks.
+  - Fixed 5 DX12 GPU/VRAM edge cases (`+inf` scRGB firefly clamp, resize VRAM leak, uninitialized surface flash, MSAA backbuffer guard, and idle 4K Post-FX resource reclaim).
+  - Fixed Unicode localized Global Search (`ru-RU` / `zh-CN`), empty `"0 / 0"` list footers, crisp 75%-scale 3-line description text, added **`Join Fluxer`** under **`Settings -> About`**, and swept all **8/8** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) to **`4,911` keys × 8 = `39,288` entries** (`0` text overlaps, `0` clipping).
+
+---
+
 ## [3.6.1] — `#32` Safehouse Live Gunfire, Combat Focus & Max Attributes Fix, Authentic Protagonist Restore & Ped-Swap Weapons, `Never Wanted` Fix, Top `Search` + `Favourites`, Plugin SDK v5 (`#72`), Auto-Local-Relay Co-Op Door Sync & `Update-Menyoo.cmd` Fix
 
 - **Combat Focus & Max Attributes Fix (`@zenochy`):**

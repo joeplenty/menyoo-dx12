@@ -338,7 +338,10 @@
     "stat_base_workout_lvl": "0x0",
     "stat_prefix_workout": "0x0",
     "g_window_tint_table": "0x0",
-    "g_meta_pool_base": "0x0"
+    "g_meta_pool_base": "0x0",
+    "g_lens_flare_en_a": "0x0",
+    "g_lens_flare_en_b": "0x0",
+    "g_lens_flare_intensity": "0x0"
   },
   "offsets": {
     "entity_draw_handler": "0x0",
@@ -1429,7 +1432,15 @@
     "player_targeting_set_functor": "0x0",
     "player_zone_restrict_update": "0x0",
     "player_zone_restrict_accum": "0x0",
-    "player_targeting_nofire_zone_update": "0x0"
+    "player_targeting_nofire_zone_update": "0x0",
+    "is_ped_using_phone": "0x0",
+    "get_world_min_height_at_xy": "0x0",
+    "ccontrol_disable_action_hard": "0x0",
+    "is_ped_firing_blocked": "0x0",
+    "can_ped_fire_weapon": "0x0",
+    "set_ped_health_cannot_die": "0x0",
+    "set_ped_health_threshold": "0x0",
+    "get_entity_protected_comp": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {
