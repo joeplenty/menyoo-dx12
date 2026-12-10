@@ -2,7 +2,7 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v3.5.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v3.6.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
    - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
    - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
@@ -72,9 +72,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
     ├── version.txt        # Installed release version tag (used by Update-Menyoo.cmd)
     ├── install_mode.txt   # Installed mode: trainer, online, or both (preserved on update)
     ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
-    ├── names.json         # Catalog names
+    ├── keybinds.example.ini # Optional macro-pad / F1-F24 custom keybinds template (rename to keybinds.ini)
+    ├── names.json         # Catalog names (also embedded inside Trainer/Both dxgi.dll)
     ├── rvas.json          # Optional local override (not needed for normal play)
-    ├── languages/         # 7 language packs (en-US, es-ES, fr-FR, it-IT, pt-BR, tr-TR, zh-CN)
+    ├── languages/         # 8 language packs (en-US, es-ES, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN)
     ├── scripts/           # .ms macro scripts
     ├── plugins/           # Native 64-bit .dll plugins (optional menyoo_chaos_pack.dll if opted in)
     ├── Previews/          # Bundled preview PNGs

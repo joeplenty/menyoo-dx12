@@ -2,6 +2,30 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.6.0] — Critical `Restore Original Character` Fix, 1:1 Natural Car Boarding & Radmin Direct LAN Stability, Real Glossy Window Tint & Lowered Stance, Native Russian (`#67`) & `4,815 × 8` Localization Sweep, `keybinds.ini` Macro-Pad Hotkeys (`#68`), Police Sirens & NoClip Right-Stick
+
+- **Critical `Restore Original Character` Fix (`#ticket-0001`, `#ticket-0007`):**
+  - Fixed a local-player activation regression after **Restore Original Character** so walking, smartphone access, weapon wheel selection, and vanilla character switching all work natively again.
+- **1:1 Natural Online Co-Op & Direct LAN / Radmin VPN Stability:**
+  - **Natural Passenger Boarding (Zero Menu Toggles):** Removed the manual `"Board Friend's Car"` menu toggle — walk up to any friend's car and press your normal enter-vehicle button (**`F`** / **`Y`** / **`Triangle`**) to hop into an open passenger seat (zero frozen-outside state, zero duplicate car inside the driver), and press again to step out cleanly.
+  - **Parked Car Persistence & Roof Vaulting:** Friend vehicles now remain parked in-world when friends exit on foot, and stopped peer vehicles allow climbing and vaulting onto roofs without physics resets.
+  - **Direct LAN / Radmin VPN Custom-Port Fix:** Fixed 7 kick-on-join root causes (20 s steady / 30 s join streaming grace, source-verified control packets, NAT/VPN UDP source-port rebind, independent IPv4/IPv6 socket drain, and virtual-LAN VPN punch targeting) plus duplicate-vehicle launch protection on world sync.
+  - Surfaced **`Display Name`** directly on the top-level **`Online`** menu right below **`Region`**.
+- **Real Glossy Retail Window Tint & Lowered Vehicle Stance:**
+  - **Glossy Window Tint:** Uses the native retail optical-absorption tint ladder to render glossy pitch-black Limo tint (and smoke steps) with realistic reflections and clean clear-glass restore, surviving stance resets with zero engine damage.
+  - **Lowered Vehicle Stance:** Added real visual chassis lowering (`~13–14 cm` slammed, strictly upright with zero damage) plus exact `0.0 mm` factory Stock Reset.
+- **Wardrobe Skin Seam Fix, Companion Body Sliders & Embedded Catalog (`43,752` Entries):**
+  - Fixed saved NPC outfits keeping the protagonist's body skin texture (eliminating neck seams head-to-toe), preserved companion protagonist body sliders across character switches, and added **Apex & Chase** fursuit pieces (`43,752` embedded catalog entries, `10,264` wardrobe items).
+- **Native Russian Language Pack (`#67`) & Full 8-Language Completeness (`4,815 × 8 = 38,520`):**
+  - Added full idiomatic **Russian (`Русский (RU)`)** localization (`config/languages/ru-RU.json`) with automatic Cyrillic glyph fallback (even with Latin-only custom fonts).
+  - Completed a full 8-language sweep across `en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, and `zh-CN` (**`4,815` keys × 8 = `38,520` entries** — 100% translated menus, 3-line description bar, status badges, and toasts).
+- **Optional `menyooStuff/keybinds.ini` Macro-Pad Hotkeys (`#68`):**
+  - Added optional `menyooStuff\keybinds.ini` (starter template bundled at `menyooStuff\keybinds.example.ini`, never overwrites user `keybinds.ini`): bind **`F1..F24`** (Stream Deck & programmable macro pads), **`CTRL+`/`ALT+`/`SHIFT+`**, and **`NUMPAD`** keys to 12 built-in quick actions or any `.ms` script (`script:<name.ms>`), hot-reloaded on **`Ctrl + F7`**, `0.00 ms` idle cost when absent, and disabled automatically in zero-cheats **Online** mode.
+- **Gameplay & Quality-of-Life Fixes (`#49`, `#71`):**
+  - Added working **Emergency Lights & Siren** toggle (`Vehicle -> Lights & Fuel`), universal **`Disable Vignette`** hook (`#49`), distinct **Automatic 30 s Weather Cycle** (`#71`), and **NoClip Flight controller Right-Stick camera rotation**.
+
+---
+
 ## [3.5.0] — Human-Curated Classic Menu De-Bloat, Optional MIT Chaos & Fun Pack Addon, Modular 3-Mode Split (`Trainer` / `Online` / `Both`), Multi-Region STUN/NAT Co-Op & 1:1 Shared World, Embedded Catalog, `#70` / `winmm.dll` Startup Hardening, `#57` Ultrawide Fix, `#51` Garage Paint & Nitrous Saves & `#47` Favourites Polish
 
 - **Human-First Menu De-Bloat, Punchy Classic Naming, Embedded Catalog & 3-Line Description Box:**

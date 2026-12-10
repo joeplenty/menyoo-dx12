@@ -27,6 +27,7 @@ Everything Menyoo uses lives inside the **`menyooStuff`** folder (right next to 
 | What You Want to Do | How Hard Is It? | What You Need | Folder Inside `menyooStuff` |
 | :--- | :--- | :--- | :--- |
 | **Run a bunch of cheats in 1 click** | Super Easy (1 min) | Notepad | `menyooStuff\scripts\` |
+| **Bind Stream Deck, F13–F24 & macro-pad hotkeys** | Super Easy (1 min) | Notepad | `menyooStuff\keybinds.ini` |
 | **Change colors, speedometer & hotkeys** | Super Easy (1 min) | In-Game Menu or Notepad | `menyooStuff\menyooConfig.ini` |
 | **Swap menu click / beep sounds** | Super Easy (2 min) | Any `.wav` sound file | `menyooStuff\Sounds\` |
 | **Use your own custom font** | Super Easy (1 min) | Any `.ttf` or `.otf` font | `menyooStuff\Fonts\` |
@@ -108,6 +109,29 @@ You don't even have to open Notepad to bind hotkeys:
 3. Press **any single key on your keyboard** (like `K`, `J`, `F9`, or `NUMPAD5`) to assign it — or press **`Esc`** to clear it.
 4. Close the menu and tap that key anytime!
 
+### Stream Deck, Macro Pads & Custom `keybinds.ini` (F1–F24 + Modifiers + `.ms` Scripts)
+
+Want multi-key shortcuts (`CTRL+SHIFT+...`), Stream Deck / macro-pad keys (`F13`–`F24`), or 1-tap triggers for your `.ms` scripts while the menu is closed?
+
+1. Open **`menyooStuff\`** and rename (or copy) **`keybinds.example.ini`** to **`keybinds.ini`**.
+2. Add one binding per line (`KEY = action`, up to `64` binds, `;` or `#` for comments):
+
+```ini
+[keybinds]
+F13 = god_mode
+F14 = repair_vehicle
+F15 = tp_waypoint
+F16 = toggle_siren
+CTRL+SHIFT+G = never_wanted
+ALT+F = flip_vehicle
+F20 = script:god_cruise.ms
+```
+
+- **Keys:** Optional `CTRL+`, `ALT+`, `SHIFT+` modifiers + `F1..F24`, `NUMPAD0..9` (`NUMPAD_ADD`/`SUB`/`MUL`/`DIV`/`DEC`), `A..Z`, `0..9`, `INSERT`/`DELETE`/`HOME`/`END`/`PGUP`/`PGDN`/`PAUSE`/`SCROLL`/`SPACE`/`TAB`, or hex `VK_0xNN` (your menu open key `F7` and `Ctrl+F7` are always protected).
+- **12 Built-In Actions:** `god_mode`, `never_wanted`, `heal`, `repair_vehicle`, `clean_vehicle`, `flip_vehicle`, `tp_waypoint`, `noclip`, `clean_player`, `clear_wanted`, `toggle_siren`, `spawn_last_vehicle`.
+- **Run Any `.ms` Script:** Use `script:<filename.ms>` to trigger any script inside `menyooStuff\scripts\` in one tap!
+- **Zero Overhead When Unused:** If `keybinds.ini` is absent, polling costs `0.00 ms` (disabled automatically in zero-cheats Menyoo Online standalone mode). Press **`Ctrl + F7`** in-game anytime to hot-reload edits!
+
 ### Editing `menyooConfig.ini` in Notepad (Optional)
 
 If you ever want to peek inside or tweak settings by hand, open **`menyooStuff\menyooConfig.ini`** in Notepad. Lines starting with `;` are just helpful notes. Here are the most popular settings:
@@ -118,7 +142,7 @@ open_key = F7                          ; Key to open/close Menyoo (F7, F8, F9, F
 modern_ui = true                       ; true = Modern style, false = Classic style
 mouse_support = true                   ; Lets you click and scroll options with your mouse
 block_all_game_input_while_open = true ; Stops accidental punches/camera spins while menu is open
-language = en                          ; Menu language (en, es-ES, fr-FR, pt-BR, tr-TR, etc.)
+language = en                          ; Menu language (en-US, es-ES, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN)
 
 [hud]
 display_fps = false                    ; Show an FPS counter on screen

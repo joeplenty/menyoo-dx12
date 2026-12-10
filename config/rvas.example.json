@@ -335,7 +335,10 @@
     "item_bank_savings": "0x0",
     "protag_stats_key_p0": "0x0",
     "protag_stats_key_p1": "0x0",
-    "stat_base_workout_lvl": "0x0"
+    "stat_base_workout_lvl": "0x0",
+    "stat_prefix_workout": "0x0",
+    "g_window_tint_table": "0x0",
+    "g_meta_pool_base": "0x0"
   },
   "offsets": {
     "entity_draw_handler": "0x0",
@@ -1410,7 +1413,16 @@
     "veh_rebuild_color_state": "0x0",
     "veh_apply_color_state_to_shader": "0x0",
     "player_spatial_worker_inner": "0x00000000",
-    "ped_zone_restriction_check": "0x00000000"
+    "ped_zone_restriction_check": "0x00000000",
+    "veh_set_siren_native": "0x0",
+    "veh_set_muted_sirens": "0x0",
+    "veh_set_siren_no_driver": "0x0",
+    "get_ped_targeting_comp": "0x0",
+    "veh_wheel_rebuild_raycast": "0x0",
+    "veh_mod_comp_set_window_tint_shade": "0x0",
+    "veh_populate_color_state": "0x0",
+    "can_ped_equip_in_interior": "0x0",
+    "postfx_vignette_build": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {
