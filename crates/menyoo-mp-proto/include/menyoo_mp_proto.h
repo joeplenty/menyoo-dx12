@@ -126,6 +126,8 @@ extern "C" {
 #define MYCP_ACT_PRONE          (1u << 10)
 #define MYCP_ACT_DEAD           (1u << 11)
 #define MYCP_ACT_IN_CUTSCENE    (1u << 12)
+#define MYCP_ACT_RELOAD         (1u << 13)
+#define MYCP_ACT_MELEE          (1u << 14)
 
 /* Ped stance values */
 #define MYCP_STANCE_STAND       0u
@@ -148,6 +150,19 @@ extern "C" {
 #define MYCP_VEH_FLAG_DOOR_HOOD     (1u << 12)
 #define MYCP_VEH_FLAG_DOOR_TRUNK    (1u << 13)
 #define MYCP_VEH_FLAG_DOORS_MASK    0x3F00u
+#define MYCP_VEH_FLAG_ROOF_DOWN     (1u << 14)
+#define MYCP_VEH_FLAG_SIREN_MUTED   (1u << 15)
+
+/* Backward-compatible 8-bit burst-tire bitmask (wire byte 159) */
+#define MYCP_TIRE_BIT_FL            (1u << 0)
+#define MYCP_TIRE_BIT_FR            (1u << 1)
+#define MYCP_TIRE_BIT_ML            (1u << 2)
+#define MYCP_TIRE_BIT_MR            (1u << 3)
+#define MYCP_TIRE_BIT_RL            (1u << 4)
+#define MYCP_TIRE_BIT_RR            (1u << 5)
+#define MYCP_TIRE_BIT_EXT6          (1u << 6)
+#define MYCP_TIRE_BIT_EXT7          (1u << 7)
+#define MYCP_TIRE_MASK_ALL          0xFFu
 
 /* Backward-compatible 6-bit door/hood/trunk open bitmask (wire byte 158, mirrored with veh_flags 8..13) */
 #define MYCP_DOOR_BIT_FL            (1u << 0)
@@ -174,6 +189,9 @@ extern "C" {
 #define MYCP_EVT_CUTSCENE_SYNC         11u
 #define MYCP_EVT_CUTSCENE_END          12u
 #define MYCP_EVT_VEH_RADIO             13u
+#define MYCP_EVT_GUNSHOT               14u
+#define MYCP_EVT_EXPLOSION_EX          15u
+#define MYCP_EVT_MISSION_OBJECTIVE     16u
 #define MYCP_EVT_QCHAT_MAX_SENDER      12u
 #define MYCP_EVT_QCHAT_MAX_TEXT        48u
 
@@ -186,10 +204,11 @@ extern "C" {
 #define MYCP_WORLD_ENT_FLAG_MISSION    (1u << 7)
 #define MYCP_WORLD_SYNC_MAX_DIST_M     100.0f
 
-/* World sync caps (PKT_WORLD_SYNC = 5; 12 + 36 * 32 = 1164 <= 1200 B) */
-#define MYCP_WORLD_SYNC_MAX_VEHS    12u
-#define MYCP_WORLD_SYNC_MAX_PEDS    32u
-#define MYCP_WORLD_SYNC_MAX_TOTAL   36u
+/* World sync caps (PKT_WORLD_SYNC = 5; up to 64 vehs + 64 peds = 128 total via <= 36-entity MTU chunks) */
+#define MYCP_WORLD_SYNC_MAX_PER_PACKET 36u
+#define MYCP_WORLD_SYNC_MAX_VEHS       64u
+#define MYCP_WORLD_SYNC_MAX_PEDS       64u
+#define MYCP_WORLD_SYNC_MAX_TOTAL      128u
 
 /* State bag kinds, flags & caps (PKT_STATE_BAG = 6) */
 #define MYCP_BAG_PED_APPEARANCE     1u
@@ -373,7 +392,7 @@ typedef struct MENYOO_PACKED mycp_state_wire_t {
     int16_t  veh_yaw_rate_q;      /* 150..152: deg/s * 10 */
     int16_t  ragdoll_vel_q[3];    /* 152..158: m/s * 100 */
     uint8_t  door_mask;           /* 158     : MYCP_DOOR_BIT_* (bits 0..5, mirrored with veh_flags 8..13) */
-    uint8_t  reserved;            /* 159     : 0 */
+    uint8_t  tire_burst_mask;     /* 159     : MYCP_TIRE_BIT_* (bits 0..7, v4.1.0 backward-compatible) */
 } mycp_state_wire_t;
 
 /* Compact 32-byte proximity world sync entity entry. */
@@ -538,6 +557,24 @@ typedef struct mycp_event_t {
             uint32_t station_hash;
             uint32_t veh_net_id;
         } veh_radio;
+        struct {
+            float    origin[3];
+            float    target[3];
+            uint32_t weapon_hash;
+            float    damage;
+        } gunshot;
+        struct {
+            float   pos[3];
+            int32_t explosion_tag;
+            float   dmg_scale;
+        } explosion_ex;
+        struct {
+            bool     mission_active;
+            uint32_t mission_hash;
+            float    objective_pos[3];
+            uint32_t blip_sprite;
+            uint32_t blip_color;
+        } mission_objective;
     } data;
 } mycp_event_t;
 
@@ -1114,7 +1151,7 @@ static inline size_t mycp_state_encode(const mycp_state_wire_t *pkt, uint8_t out
         mycp_put_u16_le(out_buf + 152u + i * 2u, (uint16_t)pkt->ragdoll_vel_q[i]);
     }
     out_buf[158] = eff_door_mask;
-    out_buf[159] = 0u;
+    out_buf[159] = pkt->tire_burst_mask;
     return MYCP_STATE_PACKET_SIZE;
 }
 
@@ -1185,7 +1222,7 @@ static inline bool mycp_state_decode(const uint8_t *buf, size_t len, mycp_state_
     out_pkt->door_mask = (uint8_t)((buf[158] & (uint8_t)MYCP_DOOR_MASK_ALL)
         | mycp_door_mask_from_veh_flags(out_pkt->veh_flags));
     out_pkt->veh_flags = mycp_apply_door_mask_to_veh_flags(out_pkt->veh_flags, out_pkt->door_mask);
-    out_pkt->reserved = buf[159];
+    out_pkt->tire_burst_mask = buf[159];
 
     if (!myrl_room_code_is_zero(out_pkt->room_code) && !myrl_room_code_is_valid_raw(out_pkt->room_code)) {
         return false;
@@ -1332,6 +1369,51 @@ static inline size_t mycp_event_encode(const mycp_event_t *evt, uint8_t *out_buf
         mycp_put_u32_le(out_buf + 12, evt->data.veh_radio.station_hash);
         mycp_put_u32_le(out_buf + 16, evt->data.veh_radio.veh_net_id);
         break;
+    case MYCP_EVT_GUNSHOT: {
+        float dmg = evt->data.gunshot.damage;
+        if (!mycp_f32_is_finite(dmg) || dmg < 0.0f) dmg = 0.0f;
+        if (dmg > 10000.0f) dmg = 10000.0f;
+        plen = 32u;
+        if (out_cap < 12u + plen) return 0u;
+        for (i = 0u; i < 3u; ++i) {
+            mycp_put_f32_le(out_buf + 12u + i * 4u, evt->data.gunshot.origin[i]);
+            mycp_put_f32_le(out_buf + 24u + i * 4u, evt->data.gunshot.target[i]);
+        }
+        mycp_put_u32_le(out_buf + 36, evt->data.gunshot.weapon_hash);
+        mycp_put_f32_le(out_buf + 40, dmg);
+        break;
+    }
+    case MYCP_EVT_EXPLOSION_EX: {
+        int32_t etag = evt->data.explosion_ex.explosion_tag;
+        float sc = evt->data.explosion_ex.dmg_scale;
+        if (etag < -1) etag = -1;
+        if (etag > 255) etag = 255;
+        if (!mycp_f32_is_finite(sc)) sc = 1.0f;
+        if (sc < 0.0f) sc = 0.0f;
+        if (sc > 10.0f) sc = 10.0f;
+        plen = 20u;
+        if (out_cap < 12u + plen) return 0u;
+        for (i = 0u; i < 3u; ++i) {
+            mycp_put_f32_le(out_buf + 12u + i * 4u, evt->data.explosion_ex.pos[i]);
+        }
+        mycp_put_u32_le(out_buf + 24, (uint32_t)etag);
+        mycp_put_f32_le(out_buf + 28, sc);
+        break;
+    }
+    case MYCP_EVT_MISSION_OBJECTIVE:
+        plen = 28u;
+        if (out_cap < 12u + plen) return 0u;
+        out_buf[12] = evt->data.mission_objective.mission_active ? 1u : 0u;
+        out_buf[13] = 0u;
+        out_buf[14] = 0u;
+        out_buf[15] = 0u;
+        mycp_put_u32_le(out_buf + 16, evt->data.mission_objective.mission_hash);
+        for (i = 0u; i < 3u; ++i) {
+            mycp_put_f32_le(out_buf + 20u + i * 4u, evt->data.mission_objective.objective_pos[i]);
+        }
+        mycp_put_u32_le(out_buf + 32, evt->data.mission_objective.blip_sprite);
+        mycp_put_u32_le(out_buf + 36, evt->data.mission_objective.blip_color);
+        break;
     default:
         return 0u;
     }
@@ -1461,6 +1543,42 @@ static inline bool mycp_event_decode(const uint8_t *buf, size_t len, mycp_event_
         out_evt->data.veh_radio.station_hash = mycp_get_u32_le(buf + 12);
         out_evt->data.veh_radio.veh_net_id = mycp_get_u32_le(buf + 16);
         return true;
+    case MYCP_EVT_GUNSHOT:
+        if (plen < 32u) return false;
+        for (i = 0u; i < 3u; ++i) {
+            out_evt->data.gunshot.origin[i] = mycp_get_f32_le(buf + 12u + i * 4u);
+            out_evt->data.gunshot.target[i] = mycp_get_f32_le(buf + 24u + i * 4u);
+        }
+        out_evt->data.gunshot.weapon_hash = mycp_get_u32_le(buf + 36);
+        out_evt->data.gunshot.damage = mycp_get_f32_le(buf + 40);
+        return mycp_is_valid_pos3(out_evt->data.gunshot.origin)
+            && mycp_is_valid_pos3(out_evt->data.gunshot.target)
+            && mycp_f32_is_finite(out_evt->data.gunshot.damage)
+            && out_evt->data.gunshot.damage >= 0.0f
+            && out_evt->data.gunshot.damage <= 10000.0f;
+    case MYCP_EVT_EXPLOSION_EX:
+        if (plen < 20u) return false;
+        for (i = 0u; i < 3u; ++i) {
+            out_evt->data.explosion_ex.pos[i] = mycp_get_f32_le(buf + 12u + i * 4u);
+        }
+        out_evt->data.explosion_ex.explosion_tag = (int32_t)mycp_get_u32_le(buf + 24);
+        out_evt->data.explosion_ex.dmg_scale = mycp_get_f32_le(buf + 28);
+        return mycp_is_valid_pos3(out_evt->data.explosion_ex.pos)
+            && out_evt->data.explosion_ex.explosion_tag >= -1
+            && out_evt->data.explosion_ex.explosion_tag <= 255
+            && mycp_f32_is_finite(out_evt->data.explosion_ex.dmg_scale)
+            && out_evt->data.explosion_ex.dmg_scale >= 0.0f
+            && out_evt->data.explosion_ex.dmg_scale <= 10.0f;
+    case MYCP_EVT_MISSION_OBJECTIVE:
+        if (plen < 28u) return false;
+        out_evt->data.mission_objective.mission_active = (buf[12] != 0u);
+        out_evt->data.mission_objective.mission_hash = mycp_get_u32_le(buf + 16);
+        for (i = 0u; i < 3u; ++i) {
+            out_evt->data.mission_objective.objective_pos[i] = mycp_get_f32_le(buf + 20u + i * 4u);
+        }
+        out_evt->data.mission_objective.blip_sprite = mycp_get_u32_le(buf + 32);
+        out_evt->data.mission_objective.blip_color = mycp_get_u32_le(buf + 36);
+        return mycp_is_valid_pos3(out_evt->data.mission_objective.objective_pos);
     default:
         return false;
     }
@@ -1508,13 +1626,12 @@ static inline size_t mycp_world_sync_encode(
     uint8_t *out_buf,
     size_t out_cap
 ) {
-    size_t vc = veh_count > MYCP_WORLD_SYNC_MAX_VEHS ? MYCP_WORLD_SYNC_MAX_VEHS : veh_count;
-    size_t max_pc = MYCP_WORLD_SYNC_MAX_TOTAL - vc;
-    size_t pc = ped_count > MYCP_WORLD_SYNC_MAX_PEDS ? MYCP_WORLD_SYNC_MAX_PEDS : ped_count;
+    size_t vc = veh_count > MYCP_WORLD_SYNC_MAX_PER_PACKET ? MYCP_WORLD_SYNC_MAX_PER_PACKET : veh_count;
+    size_t max_pc = MYCP_WORLD_SYNC_MAX_PER_PACKET - vc;
+    size_t pc = ped_count > max_pc ? max_pc : ped_count;
     size_t total;
     size_t i;
     size_t off;
-    if (pc > max_pc) pc = max_pc;
     total = vc + pc;
     if (!out_buf || out_cap < 12u + total * MYCP_WORLD_ENTRY_SIZE) return 0u;
     if (vc > 0u && !vehs) return 0u;
@@ -1572,10 +1689,9 @@ static inline bool mycp_world_sync_decode(
     if (buf[4] != MYCP_PROTO_VER || buf[5] != MYCP_PKT_WORLD_SYNC) return false;
 
     vc = (size_t)buf[6];
-    if (vc > MYCP_WORLD_SYNC_MAX_VEHS) vc = MYCP_WORLD_SYNC_MAX_VEHS;
+    if (vc > MYCP_WORLD_SYNC_MAX_PER_PACKET) vc = MYCP_WORLD_SYNC_MAX_PER_PACKET;
     pc = (size_t)buf[7];
-    if (pc > MYCP_WORLD_SYNC_MAX_PEDS) pc = MYCP_WORLD_SYNC_MAX_PEDS;
-    if (pc > MYCP_WORLD_SYNC_MAX_TOTAL - vc) pc = MYCP_WORLD_SYNC_MAX_TOTAL - vc;
+    if (pc > MYCP_WORLD_SYNC_MAX_PER_PACKET - vc) pc = MYCP_WORLD_SYNC_MAX_PER_PACKET - vc;
     total = vc + pc;
     if (len < 12u + total * MYCP_WORLD_ENTRY_SIZE) return false;
 
@@ -1674,10 +1790,9 @@ static inline bool mycp_world_sync_decode_with_flags(
     }
     if (buf[4] != MYCP_PROTO_VER || buf[5] != MYCP_PKT_WORLD_SYNC) return false;
     vc = (size_t)buf[6];
-    if (vc > MYCP_WORLD_SYNC_MAX_VEHS) vc = MYCP_WORLD_SYNC_MAX_VEHS;
+    if (vc > MYCP_WORLD_SYNC_MAX_PER_PACKET) vc = MYCP_WORLD_SYNC_MAX_PER_PACKET;
     pc = (size_t)buf[7];
-    if (pc > MYCP_WORLD_SYNC_MAX_PEDS) pc = MYCP_WORLD_SYNC_MAX_PEDS;
-    if (pc > MYCP_WORLD_SYNC_MAX_TOTAL - vc) pc = MYCP_WORLD_SYNC_MAX_TOTAL - vc;
+    if (pc > MYCP_WORLD_SYNC_MAX_PER_PACKET - vc) pc = MYCP_WORLD_SYNC_MAX_PER_PACKET - vc;
     total = vc + pc;
     base_len = 12u + total * MYCP_WORLD_ENTRY_SIZE;
     if (len < base_len) return false;

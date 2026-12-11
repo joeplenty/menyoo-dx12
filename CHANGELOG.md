@@ -2,6 +2,33 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.1.0] — 2026-12-11 — 1:1 Shared-World & Story Mode Multiplayer (Gunfire, Explosions, Objectives, Vehicle Equipment & 64+64 Sync), Complete Phone Banking & Police Wheel Paint Fixes (`GH #89`/`#92`/`#51`), Live Hair Recolor (`#ticket-0016`) & Controller Heap-Crash Fix (`GH #60`)
+
+- **1:1 Shared-World & Story Mode Multiplayer (`MYCP` v3, Backward-Compatible with `v4.0.x`):**
+  - **Real 1:1 Gunfire & Anti-Echo Explosions:** Added live remote gunfire (`EVT_GUNSHOT` with real `damage > 0` plus aiming, shooting, reloading, and melee animation states) and anti-echo explosion sync (`EVT_EXPLOSION_EX`).
+  - **1:1 Vehicle Equipment & Natural Boarding:** Synced emergency siren lightbar strobing + muted siren state, horn, headlights/highbeams, convertible roof, burst tires (`0..7`), per-vehicle radio emitter, and natural enter/exit vehicle boarding animations.
+  - **Live Story Mission Objective Sync (`EVT_MISSION_OBJECTIVE`):** Added accurate mid-mission status detection, automatic Guest minimap objective blips via script-thread-free engine primitives, and a dynamic **`Teleport to Host's Objective`** shortcut under **`Players & Teleport`**.
+  - **Zero-Jitter 60 Hz LAN/Direct Lockstep & 64+64 World Sync:** Added 60 Hz LAN/Direct on-foot movement lockstep with smooth turn/walk reconciliation, Priority-0 Story companion/deuteragonist NPC sync (eliminating duplicate-protagonist conga-lines), and configurable **`0..=64` Synced Vehicles & `0..=64` Synced NPCs (`128` total via MTU-safe `<= 1200 B` chunking)** in **`Session Options`** (with dual official US-West `147.224.15.4:27019` & EU-Central `130.61.47.123:27019` relays).
+- **Complete Phone Banking & Cash Caps Final Fix (`GH #89`, `GH #92`):**
+  - Eliminated the fake `Checking / Wallet: / Unlim` readout when **`Unlock Cash Caps`** is OFF by querying the real finite Checking slot directly (displaying true chapter limits).
+  - Fixed shared capacity-override budget starvation (`21x` master override budget scaling + zero-cap rescue) so **`Unlock Bank & Workshops`** and **`Repair Overflowed Cash Caps`** never zero out Checking `Limit` or Family Savings `Goal`, allowing unlocked Checking accounts to accept `$250K+` / `$1M+` deposits with zero `"Nearing balance limit"` warnings.
+  - Upgraded cash cap enumeration to walk the full live inventory manager table and expand across all 6 currency slot definitions cleanly.
+- **Police / Tactical Cruiser & Stock/Custom Wheel Paint + 1:1 Saved Vehicles (`GH #51`):**
+  - Mapped **`Wheel & Trim Accent`** to real wheel rim paint layers (`rim1/2/3`) and unlocked police/tactical locked-kit blocked-mod bits so both stock steelies and custom rims visibly recolor live and persist 1:1 across save, delete, and respawn.
+  - Added full saved-vehicle preset, color-combo, and engine-audio preservation (including 2-stroke motorcycle engine audio and multi-kit police/emergency liveries) and eliminated legacy `255` `mod_kit`/`driving_style` save corruption.
+- **Community Fixes & Quality of Life:**
+  - **Instant Live Hair Color Recolor (`#ticket-0016`):** Instant 1-frame live hair recoloring across all `322` hair color presets, persisting cleanly across wardrobe compositing.
+  - **Gym Workout Cooldown Bypass (`GH #90`):** Added **`No Gym Workout Cooldown`** (`[Persistent]`) and **`Clear All Workout Cooldowns`** under **`Player -> Body & Stats`**.
+  - **Prevent Shop & Safehouse Lockdown (`GH #32`):** Added **`Prevent Shop & Safehouse Lockdown`** (`[Persistent]`) under **`Weapons -> Combat Mods`** to suppress disturbance/witness auto-lockdowns with lossless vanilla restoration.
+  - **Remove All Weapons (Incl. Purchased & Trunk):** Sweeps all player and personal-vehicle trunk inventories cleanly while preserving phone, fists, and protected tools.
+  - **Karma Lock Fix:** Fixed Karma Lock jumping to `Irredeemable` on fresh saves and cleared legacy native lock mode `3`.
+- **Universal DX12 Stability, Controller Heap-Crash Fix (`GH #60`) & OptiScaler Coexistence:**
+  - Eliminated `controller_support = true` `0xC0000374` (`STATUS_HEAP_CORRUPTION`) crashes by fixing XInput ordinal `#4`/`#2` ABI mismatches, removing synchronous `HidD_GetAttributes` calls on overlapped handles, adding LFH-safe `OVERLAPPED` TTL/event cleanup, and removing dynamic `kernel32` file I/O hooking across DirectX 12 runners.
+  - Rebuilt `DllMain` to be strictly zero-alloc/zero-TLS with deferred loader-lock IAT hooking for `mods\` & `version.dll` modes, added the **`MENYOO_DX12_DISABLE_LATE_ATTACH=1`** escape hatch, and hardened `version.dll` / `mods\` coexistence with OptiScaler via `WARP` + `System32\d3d12.dll` late-attach probing and inner-swapchain unwrapping.
+- **8/8 Language Packs (`5,276 × 8 = 42,208` Entries, 100% Parity):** Synced all 8 languages (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) with zero untranslated strings and zero layout overlaps.
+
+---
+
 ## [4.0.1] — 2026-12-11 — Complete Phone Banking & Cash Caps Overhaul (`GH #89`/`#79`/`#82`/`#90`), Official EU Frankfurt Relay, Universal `version.dll` Proxy Coexistence, 5-Row `Online` Hub, Co-Op Seat/Radio Sync & Community Fixes
 
 - **Complete Phone Banking & Cash Caps Overhaul (`GH #89`, `#79`, `#82`, `#90`):**

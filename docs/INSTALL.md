@@ -2,7 +2,7 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v4.0.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v4.1.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
    - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
    - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
@@ -110,6 +110,6 @@ if menyoo_dx12::has_overlay_to_draw() {
 }
 ```
 
-Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). Both are enabled automatically in proxy and `mods\` mode; set `MENYOO_DX12=0` to disable temporarily.
+Set `MENYOO_DX12=1` (and `MENYOO_DX12_LIVE_HOOKS=1` for hooks). Both are enabled automatically in proxy, `version.dll`, and `mods\` modes; set `MENYOO_DX12=0` to disable temporarily, or `MENYOO_DX12_DISABLE_LATE_ATTACH=1` to bypass background late-attach probing on unusual setups.
 
 After updating your DirectX 12 runner, re-run **`Install-Menyoo.cmd`** (runner auto-updaters often replace or clear `dxgi.dll`), and verify third-party mods are enabled in your runner's settings if loading from a `mods\` folder. Having trouble? Check **Session & Game Info -> Trainer Attach / RVA Trainer Map** in-game, inspect `menyooStuff\menyoo_proxy.log`, and see [Troubleshooting Guide](TROUBLESHOOTING.md) and [Known Issues](KNOWN_ISSUES.md).
