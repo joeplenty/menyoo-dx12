@@ -54,7 +54,8 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
    - File missing -> `dxgi.dll` is in the wrong folder (must sit next to your Windows DirectX 12 `.exe`, NOT raw game-data files or a `*launcher.exe` GUI wrapper).
    - `SwapChain Present active` -> Menyoo loaded cleanly; press **`F7`** (`Fn+F7` on laptops) or change `open_key` under `[settings]` in `menyooStuff\menyooConfig.ini`.
    - Need advanced memory/attach diagnostics in-game? Set `developer_mode = true` under `[general]` in `menyooStuff\menyooConfig.ini` to reveal **Settings -> Developer Tools**.
-5. **Generic `"Wildlife"` / `"Loaded NPC"` Labels:** Copy `menyooStuff\names.json` from the Release `.zip` into your runner's `menyooStuff\` folder and press **`Ctrl + F7`** to reload live (check `names_total` / `names_peds` in `menyoo_proxy.log`).
+5. **`F7` Open-Key Conflict (e.g., Runner Binds `F7` to First-Person):** If your DirectX 12 runner already binds `F7` to First-Person or another shortcut, edit `menyooStuff\menyooConfig.ini` and set `open_key = F8` (or `F4`, `F9`, `Insert`) under `[settings]` — existing `open_key` values are always preserved across reinstalls and `Update-Menyoo.cmd` updates — or open Menyoo on controller with **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** and rebind under **`Settings -> Menu Open Key`**.
+6. **Generic `"Wildlife"` / `"Loaded NPC"` Labels:** Copy `menyooStuff\names.json` from the Release `.zip` into your runner's `menyooStuff\` folder and press **`Ctrl + F7`** to reload live (check `names_total` / `names_peds` in `menyoo_proxy.log`).
 
 ## 6. Linux, SteamOS & Proton (Issue `#5`)
 

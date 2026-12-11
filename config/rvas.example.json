@@ -341,7 +341,9 @@
     "g_meta_pool_base": "0x0",
     "g_lens_flare_en_a": "0x0",
     "g_lens_flare_en_b": "0x0",
-    "g_lens_flare_intensity": "0x0"
+    "g_lens_flare_intensity": "0x0",
+    "veh_mod_preset_store": "0x0",
+    "veh_mod_kit_store": "0x0"
   },
   "offsets": {
     "entity_draw_handler": "0x0",
@@ -1440,7 +1442,18 @@
     "can_ped_fire_weapon": "0x0",
     "set_ped_health_cannot_die": "0x0",
     "set_ped_health_threshold": "0x0",
-    "get_entity_protected_comp": "0x0"
+    "get_entity_protected_comp": "0x0",
+    "is_pos_in_damage_restrict_zone": "0x0",
+    "get_ped_min_health_floor": "0x0",
+    "has_ped_injured_health_threshold": "0x0",
+    "clamp_ped_new_health": "0x0",
+    "can_ped_be_incapacitated": "0x0",
+    "ped_zone_player_dmg_block": "0x0",
+    "can_attacker_damage_victim": "0x0",
+    "veh_mod_comp_set_kit_hash": "0x0",
+    "veh_mod_comp_set_preset_hash": "0x0",
+    "veh_mod_kit_collect_items": "0x0",
+    "get_player_ignore_pool_entry": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {

@@ -2,6 +2,29 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.7.1] — Phone Bank Duplicate-Container Rescue (`#79`/`#82`), `#32` Club Lethal Player Gunfire, `#51` Police / Emergency Multi-Kit Saved Builds, Co-Op Anti-Flicker & Alt-Tab Public Lobby Keepalive, Controller Manual Shift (`Hold LB+RB`) & Native First-Person FOV (`#77`)
+
+- **Phone Bank Unlock Fix & 1-Click Broken-Save Rescue (`#79`, `#82`, `#ticket-0008`):**
+  - Fixed **Unlock Bank & Workshops** creating empty duplicate Checking and Savings containers across shared persistent inventories (which caused phone banking to show `$0 / Limit $0K / Goal $0K / Max Balance Reached`).
+  - Upgraded both **Unlock Bank & Workshops** and **Repair Overflowed Cash Caps** with automatic duplicate-container deduplication and native Tier-1 Checking & Savings slot restoration whenever capacity is `$0` (1-click rescue for already-broken saves).
+- **`#32` Club / Protected-Zone Bullet & Player-Attacker Kill Fix (`#ticket-0013`):**
+  - Added 7 active-only reversible detours bypassing club bullet-drop zones, non-lethal injury and health floors, and the player-attacker combat gate while **Hurt Protected NPCs** is enabled — allowing player gunfire to eliminate club NPCs cleanly (`150 -> 0`) and restoring 100% vanilla behavior immediately when toggled OFF.
+- **`#51` Saved Police / Emergency Multi-Kit Vehicle Builds + Legacy Corrupt JSON Guard:**
+  - Added full model-owned multi-kit and preset resolution (raising the engine item-collection limit from `2,048` to `32,768`) so saved police and tactical emergency builds restore 100% intact with roof lightbars, bullbars, visor lights, spotlights, and liveries while continuing to reject foreign-vehicle mods from legacy corrupted saves.
+- **Online Co-Op Anti-Flicker Overhaul, Host-Authoritative World Policy & Alt-Tab Public Lobby Keepalive:**
+  - Eliminated remote-vehicle driving flicker and parked micro-jitter via truncation-matched negative-coordinate sector packing, exact vehicle visibility bit checks, post-matrix physics sync commits, extended smooth-lerp matrix cooldown (`0..6 m`), a stationary parked-vehicle hysteresis deadzone, and a `180 ms` driver-exit grace window.
+  - Added **Host-Authoritative Room World Policy**: the Host's **`Sync World`** and **`Empty World`** toggles automatically propagate to all connected clients (displaying clear `Host: On` / `Host: Off` badges and restoring each client's local preferences on disconnect), paired with adaptive right-side status pill sizing (`0` awkward `...` truncation).
+  - Added a zero-CPU background UDP relay keepalive thread so solo and active Hosted Public Lobbies stay listed and connected even while Alt-Tabbed or paused in the Pause Map.
+- **Controller Manual Shift (`Hold LB+RB 1s`), Native First-Person FOV & Gamepad FP Toggle (`#77`, `#81`):**
+  - Added **`Controller Hold LB+RB Toggle`** under **`Vehicle -> Driving Aids`** with a minimal bottom-center hold progress bar (`LB+RB` / `L1+R1`, `0.00 ms` idle tax) switching seamlessly between **`MANUAL SHIFT [LB/RB]`** (`LB` downshift / `RB` upshift) and **`AUTO / WEAPONS`**.
+  - Added a dedicated **`Native First-Person FOV`** slider (`Default` / `45°..115°`, auto-suspending during cutscenes and open phone use) and **`Gamepad First-Person Toggle`** (`D-Pad Down + RS`).
+- **`Ignored by Everyone` Fix, `StartupPreset` Persistence, `F7` Rebind Tip & `4,937 × 8` Localization Parity:**
+  - Rebuilt **`Ignored by Everyone`** using the native player-ignore pool entry plus nearby NPC AI flags (removing the flag that hid safe and world interaction prompts) with clean OFF restoration.
+  - Persisted **Multi-Dismemberment**, dismemberment filter mode, corpse carry, **No Recoil / Perfect Accuracy**, **Weapons Anywhere**, and **Hurt Protected NPCs** inside `StartupPreset`.
+  - Added the universal `F7` open-key rebind tip (`open_key = F8` or controller `RB + D-Pad Down -> Settings -> Menu Open Key`) to `Install-Menyoo.cmd` and `docs/TROUBLESHOOTING.md`, and synced all **8/8** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) to **`4,937` keys × 8 = `39,496` entries** (100% parity).
+
+---
+
 ## [3.7.0] — Full 12-Module Mega Polish: Cash Cap Overflow Rescue, `#74` On-Foot Waypoint Teleport Fix, `#51` Saved Vehicles Isolation & Motorcycle Swatches, `#32` Throwable Detonate & Protected NPCs, `#75` NPC Face/Eye Preservation, `#49` Vignette & Lens Flare, `#73` Custom 3rd-Person Camera, Co-Op Anti-Flicker & DualSense Bluetooth Fix
 
 - **Cash Cap Overflow Fix & Save Rescue (`#ticket-0008`, `#ticket-0011`):**

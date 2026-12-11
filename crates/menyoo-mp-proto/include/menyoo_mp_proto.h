@@ -109,6 +109,8 @@ extern "C" {
 #define MYCP_FLAG_FRIENDLY_FIRE (1u << 4)
 #define MYCP_FLAG_STORY_COOP    (1u << 5)
 #define MYCP_FLAG_FAIR_PLAY_NO_GODMODE (1u << 6)
+#define MYCP_FLAG_EMPTY_WORLD   (1u << 7)
+#define MYCP_FLAG_WORLD_POLICY_AUTH (1u << 8)
 
 /* Locomotion & combat action flags */
 #define MYCP_ACT_WALK           (1u << 0)
@@ -259,6 +261,9 @@ extern "C" {
 #define MYRL_ROOM_FLAG_PUBLIC        (1u << 0)
 #define MYRL_ROOM_FLAG_FAIR_PLAY     (1u << 1)
 #define MYRL_ROOM_FLAG_FRIENDLY_FIRE (1u << 2)
+#define MYRL_ROOM_FLAG_SYNC_WORLD    (1u << 3)
+#define MYRL_ROOM_FLAG_EMPTY_WORLD   (1u << 4)
+#define MYRL_ROOM_FLAG_WORLD_POLICY_AUTH (1u << 5)
 
 #define MYRL_MAX_PUBLIC_ROOMS       16u
 #define MYRL_MAX_LOBBY_PLAYERS      16u

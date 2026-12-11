@@ -10,6 +10,9 @@ title Menyoo DX12 - Universal Installer
         exit /b 1
     ) else (
         echo.
+        echo   Tip: If your DirectX 12 runner binds F7 to First-Person, set open_key = F8 in
+        echo        menyooStuff\menyooConfig.ini or press RB + D-Pad Down -^> Settings -^> Menu Open Key.
+        echo.
         if not defined MENYOO_NO_PAUSE pause
         exit /b 0
     )
