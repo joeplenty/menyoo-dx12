@@ -2,6 +2,29 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [3.7.2] — 2026-12-10 — Official Public US Relay Server, `0xC0000374` Heap-Corruption & FSR3-FG Crash Fix, OptiScaler Co-Existence, `GH #84` Updater Fix, In-Car Waypoint Teleport, Phone Fitness Sync, Closet Hair Lock, Wardrobe Preview Cam & `GH #81` QoL Pack
+
+- **Official Built-In Public Multiplayer Relay (`147.224.15.4:27019` + Alt STUN `:27020`) & Co-Op Overhaul:**
+  - **Zero-Config Public Relay Live Out of the Box:** 1-click **`Host Room`**, **`Join by Code`**, **`Public Lobbies`**, and real Cone/Symmetric NAT detection now work immediately on **`Auto`** with zero port forwarding and zero external tunnel tools.
+  - **Custom Relays & DNS Reliability:** Added automatic `:27019` defaulting for bare hostnames (e.g., `play.example.com`), dual-stack IPv4/IPv6 DNS family matching, actionable connection failure messages (`DNS lookup failed`, `UDP timed out`, `Room code not found`), and **Recent Custom Relays** (up to 5 saved endpoints with 1-click switching).
+  - **Story Mission Co-Op Assist & Smoothness:** Prioritized armed, hostile, and mission NPCs (`<= 100 m`) during Host world sync with synced Client-to-Host NPC damage and weapon/HP/death mirroring (`MYCP` C99 header parity preserved), added automatic join-time distance coaching (`Peers Far Away` shortcut when `> 150 m` apart), and smoothed on-foot peer locomotion and heading blending.
+  - **Native Static Linux Relay Binary:** Fixed Linux dual-stack same-port `IPV6_V6ONLY` binding and shipped a zero-dependency static-PIE `menyoo-relay-linux-x86_64` ELF binary auto-downloaded by `scripts/deploy-relay-ubuntu.sh` (zero Rust toolchain, zero Wine on Linux VPSes).
+- **Critical Stability & Frame-Generation Heap-Corruption Fix (`0xC0000374`):**
+  - Eliminated all 4 heap-corruption vectors under AMD/NVIDIA Frame Generation and long sessions: added zero-IRP NT kernel device verification before `HidD_GetAttributes` (preventing IOCTLs on unrelated non-HID handles during `ERROR_IO_PENDING`), fixed stale `fence_event` command-allocator resets after shader/streaming hitches, eliminated lock-gap idle GPU cache UAF races under multi-threaded Frame Generation, raised GPU surface retirement delay (`5 -> 16` frames) with deferred pipeline/scratch retirement, and preserved Win32 `GetLastError()` across all proxy hooks.
+- **OptiScaler Side-by-Side Co-Existence (`dxgi.dll` + `OptiScaler.dll`):**
+  - Added multi-proxy PE fingerprinting, crash-safe misnamed-OptiScaler detection, deadlock-free companion auto-loading of `OptiScaler.dll` / `OptiScaler.asi`, and downstream `dxgi-original.dll` / `plugins\dxgi.dll` support.
+  - Upgraded `scripts/install.ps1` and `Uninstall-Menyoo.cmd` to auto-rename existing OptiScaler `dxgi.dll -> OptiScaler.dll` (and auto-heal legacy `dxgi_chain.dll` / `dxgi_optiscaler.dll` on update) with full restore on uninstall, plus documented all 3 verified OptiScaler coexistence modes.
+- **`Update-Menyoo.cmd` Integrity Fix (`GH #84`):**
+  - Restored pure-MIT `menyooStuff\names.json` inside the Release `.zip` so existing `v3.6.x`/`v3.7.0`/`v3.7.1` updaters upgrade cleanly with zero errors, and updated `v3.7.2+` integrity checks to validate `dxgi.dll` (`> 1 MB`) + `menyooStuff\languages\en-US.json` (treating loose `names.json` as optional).
+- **Trainer & QoL Fixes (All Live 4K Verified):**
+  - **In-Car Waypoint Teleport Fix (`#bugs`):** Fixed cross-map waypoint teleports ejecting or sky-dropping players seated in vehicles while preserving `#74` on-foot rooftop escape.
+  - **Wardrobe Hair/Makeup Filter & Closet Grooming Lock (`#ticket-0016`):** Fixed `Hair Color`, `Makeup`, `Eye Color`, `Face Paint`, and `Tattoos` showing `0 Found` under `Female`/`Male` gender filters with live dynamic `(N)` slot counts, and added **`Lock Custom Hair in Closets`** + **`Snapshot Current Hair & Grooming`** so closets and outfit scripts never reset custom hair/grooming.
+  - **Phone Fitness / Gym App Live Sync (`GH #83`):** Fixed **Max All Gym Stats** and **Body Sculpt** sliders to trigger native physique/workout stat observers so Phone Fitness levels update cleanly for both protagonists.
+  - **Front-Facing Wardrobe & Model Preview Camera (`#suggestions`):** Added **`Front-Facing Preview Camera`** with `-180°..+180°` orbit slider that automatically restores gameplay camera on submenu exit or menu close.
+  - **`GH #81` QoL Pack, `#51` Wheel Paint & `#32` Club NPC Reactions:** Added **`Strip NPCs Gender Filter`** (`All` / `Female` / `Male`), **`Disable Hunger & Tiredness`**, **`Hide Long Arms on Back`**, and **`All-Weapons Drive-By`**; preserved stock black wheel paint across Saved Vehicle save/respawn (`GH #51`); enabled nearby club NPC reaction flags while **`Hurt Protected NPCs`** is ON (`GH #32`); and synced all **8/8** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) to **`4,999` keys × 8 = `39,992` entries** (`0` untranslated, `0` layout overlaps).
+
+---
+
 ## [3.7.1] — Phone Bank Duplicate-Container Rescue (`#79`/`#82`), `#32` Club Lethal Player Gunfire, `#51` Police / Emergency Multi-Kit Saved Builds, Co-Op Anti-Flicker & Alt-Tab Public Lobby Keepalive, Controller Manual Shift (`Hold LB+RB`) & Native First-Person FOV (`#77`)
 
 - **Phone Bank Unlock Fix & 1-Click Broken-Save Rescue (`#79`, `#82`, `#ticket-0008`):**

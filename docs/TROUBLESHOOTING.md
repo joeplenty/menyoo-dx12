@@ -2,19 +2,26 @@
 
 This guide covers common setup, mod-coexistence, controller, and Co-Op networking fixes across all Windows DirectX 12 games and runners.
 
-## 1. ReShade, OptiScaler & DLSS 5 Coexistence
+## 1. OptiScaler, ReShade & DLSS 5 Coexistence
 
-Menyoo DX12 works alongside ReShade, OptiScaler, DLSS 5, camera mods, and other `dxgi.dll` overlays using either of two clean methods:
+Menyoo DX12 works cleanly alongside OptiScaler, ReShade, DLSS 5, camera mods, and other `dxgi.dll` overlays:
 
-### Method A — Automatic `dxgi_chain.dll` Chaining (Any DX12 Runner)
-1. Install **ReShade** or **OptiScaler** first so its `dxgi.dll` sits next to your DirectX 12 `.exe`.
+### OptiScaler — All 3 Verified Coexistence Modes
+> **Important:** OptiScaler ONLY activates under its 9 supported filenames (`dxgi.dll`, `OptiScaler.dll`, `OptiScaler.asi`, `d3d12.dll`, `version.dll`, `winmm.dll`, `dbghelp.dll`, `winhttp.dll`, `wininet.dll`). **Never** rename OptiScaler to `dxgi_chain.dll` or `dxgi_optiscaler.dll` — OptiScaler refuses those names!
+
+1. **Recommended (Auto-Configured by `Install-Menyoo.cmd`):** Leave OptiScaler as `dxgi.dll`, then run **`Install-Menyoo.cmd`** (`[1]` Trainer, `[2]` Online Co-Op, or `[3]` Both). The installer detects OptiScaler automatically, renames it to **`OptiScaler.dll`** beside Menyoo's `dxgi.dll` (and auto-heals any legacy `dxgi_chain.dll` / `dxgi_optiscaler.dll` OptiScaler file on upgrade!), and Menyoo auto-loads `OptiScaler.dll` (or `OptiScaler.asi`) cleanly on startup. `Uninstall-Menyoo.cmd` restores `OptiScaler.dll` back to `dxgi.dll`. *(Even 3-way `Menyoo dxgi.dll + ReShade dxgi_chain.dll + OptiScaler.dll` works side by side!)*
+2. **Alternative System Proxy:** Keep Menyoo as `dxgi.dll` and rename OptiScaler to **`version.dll`**, **`d3d12.dll`**, **`winmm.dll`**, **`dbghelp.dll`**, **`winhttp.dll`**, or **`wininet.dll`**.
+3. **OptiScaler Primary (`dxgi.dll`):** Keep OptiScaler as `dxgi.dll` and place Menyoo as **`dxgi-original.dll`**, **`plugins\dxgi.dll`**, or **`mods\MenyooDX12.dll`** (with `menyooStuff\` in the runner root folder).
+
+### ReShade & Other `dxgi.dll` Mods — Automatic `dxgi_chain.dll` Chaining
+1. Install **ReShade** (or your camera/other `dxgi.dll` mod) first so its `dxgi.dll` sits next to your DirectX 12 `.exe`.
 2. Run **`Install-Menyoo.cmd`** -> **`[1]`** (Trainer), **`[2]`** (Online Co-Op), or **`[3]`** (Both) and select that same `.exe` folder.
-3. The installer detects ReShade / OptiScaler automatically, preserves it as **`dxgi_chain.dll`**, and places Menyoo as `dxgi.dll`. Menyoo chain-loads `dxgi_chain.dll` on startup, and `Uninstall-Menyoo.cmd` restores your original `dxgi.dll`.
-4. **Installed ReShade / OptiScaler *after* Menyoo?** Rename ReShade/OptiScaler's `dxgi.dll` to **`dxgi_chain.dll`**, or simply re-run **`Install-Menyoo.cmd`** and let the installer chain it for you.
+3. The installer detects ReShade automatically, preserves it as **`dxgi_chain.dll`**, and places Menyoo as `dxgi.dll`. Menyoo chain-loads `dxgi_chain.dll` on startup, and `Uninstall-Menyoo.cmd` restores your original `dxgi.dll`.
+4. **Installed ReShade *after* Menyoo?** Rename ReShade's `dxgi.dll` to **`dxgi_chain.dll`**, or simply re-run **`Install-Menyoo.cmd`** and let the installer chain it for you.
 
-### Method B — `mods\` Folder Mode (Zero `dxgi.dll` Touching)
+### `mods\` Folder Mode (Zero `dxgi.dll` Touching)
 If your DirectX 12 runner supports loading native `.dll` mods from a `mods\` folder:
-1. Leave ReShade, OptiScaler, or DLSS 5 untouched as `dxgi.dll`.
+1. Leave OptiScaler, ReShade, or DLSS 5 untouched as `dxgi.dll`.
 2. Copy and rename Menyoo's `dxgi.dll` to **`mods\menyoo.dll`** (or **`mods\MenyooDX12.dll`**).
 3. Place **`menyooStuff\`** either inside `mods\` or in the parent runner folder.
 4. Confirm third-party mods are enabled in your runner's settings. Menyoo hooks DXGI automatically (including mid-game late-attach discovery) without replacing `dxgi.dll`.

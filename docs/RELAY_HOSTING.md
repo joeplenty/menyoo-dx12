@@ -26,6 +26,7 @@ sudo bash scripts/deploy-relay-ubuntu.sh --region sa --binary ./menyoo-relay
 
 ### What `deploy-relay-ubuntu.sh` Configures Automatically
 
+- **Zero Rust / Zero Wine on `x86_64`:** Automatically downloads the prebuilt static-PIE `menyoo-relay-linux-x86_64` ELF directly from official GitHub Releases (verified `\x7fELF` + `--help` self-test), falling back to a Rust source build only on `aarch64`, offline hosts, or when `--source-build` is passed.
 - **Zero Secrets:** No API keys, accounts, or private credentials are required or written to disk.
 - **Unprivileged Service Account:** Creates a locked-down system user `menyoo` (`/usr/sbin/nologin`, no home directory).
 - **Hardened `systemd` Unit (`/etc/systemd/system/menyoo-relay.service`):**

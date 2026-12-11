@@ -6,11 +6,11 @@ The networking protocol (`crates/menyoo-mp-proto`, including the C99 cross-play 
 
 ## Ways to Connect
 
-### 1. Built-In Multi-Region Relays & Automatic UDP NAT Hole-Punching (Easiest — Zero Port Forwarding)
-- **Zero External Tunnels Needed:** Built-in regional relays (**`Auto (Best Ping)`**, **`US-East`**, **`EU-Central`**, **`SA`**, **`AP-East`**, **`Custom`**) automatically ping in parallel (`<= 400 ms`), classify your NAT via UDP STUN, and start gameplay immediately over zero-copy relay while simultaneously upgrading to direct peer-to-peer UDP (with instant zero-drop relay fallback if direct UDP ever drops).
-- **Host in 1 Click:** Click **`Create Room (Generates Code)`** and share the 6-character code (e.g. `K7M-9P2`) — or toggle **Public** so friends can join directly from **`Browse Public Lobbies`**.
-- **Cross-Region Auto-Lookup:** Friends in another region simply enter your 6-character code (or click **`Paste IP:Port / Room Code from Clipboard`**) — Menyoo automatically locates your room across regions in `< 450 ms`.
-- **Self-Hosted VPS or Windows Relay:** Want your own dedicated relay? Deploy on Ubuntu 24.04 in 1 command with `sudo bash scripts/deploy-relay-ubuntu.sh --region us-east`, or run `relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom` on Windows (or **`Start / Stop Built-in Local Relay :27019`** inside Menyoo). See [Relay Hosting Guide](RELAY_HOSTING.md).
+### 1. Built-In Official Public Relay & Automatic UDP NAT Hole-Punching (Easiest — Zero Port Forwarding)
+- **Official Public Relay Ready Out of the Box (`147.224.15.4:27019` + Alt STUN `:27020`):** Leave **Region** on **`Auto (Best Ping)`** for instant 1-click **`Create Room`**, **`Join by Code`**, **`Browse Public Lobbies`**, and real Cone/Symmetric NAT detection — zero port forwarding and zero third-party tunnel apps needed!
+- **Custom & Community Relays:** Enter bare hostnames (e.g. `play.example.com`, auto-defaulting to `:27019`) or `host:port`, with dual-stack IPv4/IPv6 DNS matching and a 1-click **Recent Custom Relays** list (up to 5 saved endpoints in `Online -> Direct LAN & Relay`).
+- **Join-Time Distance Coaching & Story Mission Assist:** When joining friends `> 150 m` away, Menyoo shows their exact distance and a 1-click `Teleport to Friend` shortcut; Host proximity sync prioritizes armed, hostile, and mission NPCs (`<= 100 m`) with synced Client-to-Host damage so friends can fight mission enemies together!
+- **Self-Hosted VPS or Windows Relay:** Want your own dedicated relay? Deploy on Ubuntu 24.04 in 1 command with `sudo bash scripts/deploy-relay-ubuntu.sh --region us-east` (auto-downloads the zero-dependency static `menyoo-relay-linux-x86_64` ELF!), or run `relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom` on Windows (or **`Start / Stop Built-in Local Relay :27019`** inside Menyoo). See [Relay Hosting Guide](RELAY_HOSTING.md).
 
 ### 2. Direct LAN / VPN Host (No Room Code)
 - **Custom Display Name:** Edit **`Display Name`** directly on the top-level **`Online`** menu (right below `Region`, persisted automatically to `menyooConfig.ini`) so friends see your custom name instead of `Player`.

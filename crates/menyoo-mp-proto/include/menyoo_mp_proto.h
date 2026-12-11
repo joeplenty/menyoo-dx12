@@ -158,15 +158,25 @@ extern "C" {
 #define MYCP_DOOR_MASK_ALL          0x3Fu
 
 /* Event kinds (PKT_EVENT = 4) */
-#define MYCP_EVT_WEAPON_SHOT        1u
-#define MYCP_EVT_EXPLOSION          2u
-#define MYCP_EVT_QUICK_CHAT         3u
-#define MYCP_EVT_TELEPORT_INVITE    4u
-#define MYCP_EVT_DAMAGE_HIT         5u
-#define MYCP_EVT_EMOTE_TRIGGER      6u
-#define MYCP_EVT_SUMMON_ALL         7u
-#define MYCP_EVT_QCHAT_MAX_SENDER   12u
-#define MYCP_EVT_QCHAT_MAX_TEXT     48u
+#define MYCP_EVT_WEAPON_SHOT           1u
+#define MYCP_EVT_EXPLOSION             2u
+#define MYCP_EVT_QUICK_CHAT            3u
+#define MYCP_EVT_TELEPORT_INVITE       4u
+#define MYCP_EVT_DAMAGE_HIT            5u
+#define MYCP_EVT_EMOTE_TRIGGER         6u
+#define MYCP_EVT_SUMMON_ALL            7u
+#define MYCP_EVT_WORLD_NPC_DAMAGE      8u
+#define MYCP_EVT_WORLD_NPC_COMBAT_STATE 9u
+#define MYCP_EVT_QCHAT_MAX_SENDER      12u
+#define MYCP_EVT_QCHAT_MAX_TEXT        48u
+
+/* World sync NPC priority & combat flags (Wave 9 Story Mission Co-Op Assist) */
+#define MYCP_WS_PED_FLAG_MISSION       (1u << 0)
+#define MYCP_WS_PED_FLAG_HOSTILE       (1u << 1)
+#define MYCP_WS_PED_FLAG_IN_COMBAT     (1u << 2)
+#define MYCP_WS_PED_FLAG_ARMED         (1u << 3)
+#define MYCP_WS_PED_FLAG_DEAD          (1u << 4)
+#define MYCP_WORLD_SYNC_MAX_DIST_M     100.0f
 
 /* World sync caps (PKT_WORLD_SYNC = 5; 12 + 36 * 32 = 1164 <= 1200 B) */
 #define MYCP_WORLD_SYNC_MAX_VEHS    12u
@@ -490,6 +500,18 @@ typedef struct mycp_event_t {
         struct {
             float pos[3];
         } summon_all;
+        struct {
+            uint32_t net_ent_id;
+            float    damage;
+            uint32_t weapon_hash;
+            bool     lethal;
+        } world_npc_damage;
+        struct {
+            uint32_t net_ent_id;
+            uint32_t weapon_hash;
+            uint8_t  health_pct;
+            uint8_t  flags;
+        } world_npc_combat_state;
     } data;
 } mycp_event_t;
 
@@ -1172,6 +1194,29 @@ static inline size_t mycp_event_encode(const mycp_event_t *evt, uint8_t *out_buf
             mycp_put_f32_le(out_buf + 12u + i * 4u, evt->data.summon_all.pos[i]);
         }
         break;
+    case MYCP_EVT_WORLD_NPC_DAMAGE: {
+        float dmg = evt->data.world_npc_damage.damage;
+        if (!mycp_f32_is_finite(dmg) || dmg < 0.0f) dmg = 0.0f;
+        if (dmg > 10000.0f) dmg = 10000.0f;
+        plen = 13u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.world_npc_damage.net_ent_id);
+        mycp_put_f32_le(out_buf + 16, dmg);
+        mycp_put_u32_le(out_buf + 20, evt->data.world_npc_damage.weapon_hash);
+        out_buf[24] = evt->data.world_npc_damage.lethal ? 1u : 0u;
+        break;
+    }
+    case MYCP_EVT_WORLD_NPC_COMBAT_STATE: {
+        uint8_t hp = evt->data.world_npc_combat_state.health_pct;
+        if (hp > 100u) hp = 100u;
+        plen = 10u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.world_npc_combat_state.net_ent_id);
+        mycp_put_u32_le(out_buf + 16, evt->data.world_npc_combat_state.weapon_hash);
+        out_buf[20] = hp;
+        out_buf[21] = evt->data.world_npc_combat_state.flags;
+        break;
+    }
     default:
         return 0u;
     }
@@ -1255,6 +1300,26 @@ static inline bool mycp_event_decode(const uint8_t *buf, size_t len, mycp_event_
             out_evt->data.summon_all.pos[i] = mycp_get_f32_le(buf + 12u + i * 4u);
         }
         return mycp_is_valid_pos3(out_evt->data.summon_all.pos);
+    case MYCP_EVT_WORLD_NPC_DAMAGE:
+        if (plen < 13u) return false;
+        out_evt->data.world_npc_damage.net_ent_id = mycp_get_u32_le(buf + 12);
+        out_evt->data.world_npc_damage.damage = mycp_get_f32_le(buf + 16);
+        out_evt->data.world_npc_damage.weapon_hash = mycp_get_u32_le(buf + 20);
+        out_evt->data.world_npc_damage.lethal = (buf[24] != 0u);
+        return out_evt->data.world_npc_damage.net_ent_id != 0u
+            && mycp_f32_is_finite(out_evt->data.world_npc_damage.damage)
+            && out_evt->data.world_npc_damage.damage >= 0.0f
+            && out_evt->data.world_npc_damage.damage <= 10000.0f;
+    case MYCP_EVT_WORLD_NPC_COMBAT_STATE: {
+        uint8_t hp;
+        if (plen < 10u) return false;
+        out_evt->data.world_npc_combat_state.net_ent_id = mycp_get_u32_le(buf + 12);
+        out_evt->data.world_npc_combat_state.weapon_hash = mycp_get_u32_le(buf + 16);
+        hp = buf[20];
+        out_evt->data.world_npc_combat_state.health_pct = hp > 100u ? 100u : hp;
+        out_evt->data.world_npc_combat_state.flags = buf[21];
+        return out_evt->data.world_npc_combat_state.net_ent_id != 0u;
+    }
     default:
         return false;
     }
@@ -1263,6 +1328,35 @@ static inline bool mycp_event_decode(const uint8_t *buf, size_t len, mycp_event_
 /* =========================================================================
  * MYCP v3 Packet 5: PKT_WORLD_SYNC (<= 12 Vehs + <= 32 Peds, <= 36 Total)
  * ========================================================================= */
+
+/* Priority score for Host PKT_WORLD_SYNC NPC selection (<= 100 m), 1:1 parity with Rust. */
+static inline int32_t mycp_score_world_sync_ped_priority(
+    float dist_m,
+    uint8_t flags,
+    uint32_t weapon_hash,
+    uint8_t health_pct
+) {
+    int32_t score;
+    bool is_dead;
+    if (!mycp_f32_is_finite(dist_m) || dist_m < 0.0f || dist_m > MYCP_WORLD_SYNC_MAX_DIST_M) {
+        return -1000000;
+    }
+    score = (int32_t)((MYCP_WORLD_SYNC_MAX_DIST_M - dist_m) * 10.0f);
+    is_dead = ((flags & MYCP_WS_PED_FLAG_DEAD) != 0u) || (health_pct == 0u);
+    if (!is_dead) {
+        if ((flags & MYCP_WS_PED_FLAG_MISSION) != 0u) score += 10000;
+        if ((flags & MYCP_WS_PED_FLAG_HOSTILE) != 0u) score += 6000;
+        if ((flags & MYCP_WS_PED_FLAG_IN_COMBAT) != 0u) score += 5000;
+        if (((flags & MYCP_WS_PED_FLAG_ARMED) != 0u) || (weapon_hash != 0u)) score += 3000;
+    } else if ((flags & MYCP_WS_PED_FLAG_MISSION) != 0u) {
+        score += 1500;
+    } else if ((flags & (MYCP_WS_PED_FLAG_HOSTILE | MYCP_WS_PED_FLAG_IN_COMBAT)) != 0u) {
+        score += 400;
+    } else {
+        score -= 2000;
+    }
+    return score;
+}
 
 static inline size_t mycp_world_sync_encode(
     uint32_t host_peer_id,

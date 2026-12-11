@@ -37,7 +37,9 @@ MAX_PPS_PER_IP="1200"
 METRICS_INTERVAL_SECS="60"
 REPO_URL="https://github.com/joeplenty/menyoo-dx12.git"
 REPO_REF="main"
+RELEASE_BIN_URL="https://github.com/joeplenty/menyoo-dx12/releases/latest/download/menyoo-relay-linux-x86_64"
 PREBUILT_BINARY=""
+SOURCE_BUILD="0"
 SSH_PORT=""
 SKIP_UFW="0"
 UNINSTALL="0"
@@ -79,11 +81,13 @@ Options:
   --empty-room-timeout-secs <S>    Empty room retention timeout in seconds (default: 300)
   --max-pps-per-ip <N>             Per-endpoint UDP packets/sec limit, 0=off (default: 1200)
   --metrics-interval-secs <S>      Journald metrics interval in seconds, 0=off (default: 60)
-  --repo <url>                     Git repository URL for source build
+  --repo <url>                     Git repository URL for source build fallback
                                    (default: https://github.com/joeplenty/menyoo-dx12.git)
-  --ref <branch|tag|sha>           Git ref to build (default: main)
+  --ref <branch|tag|sha>           Git ref for source build fallback (default: main)
+  --release-url <url>              Override prebuilt static Linux x86_64 ELF download URL
+  --source-build                   Force compiling from source instead of downloading prebuilt ELF
   --binary <path>                  Install an already-compiled Linux x86_64/arm64 binary
-                                   instead of installing Rust and building from source
+                                   directly (zero download, zero Rust toolchain)
   --ssh-port <port>                Override SSH TCP port kept open in UFW (default: auto-detect)
   --skip-ufw                       Do not modify UFW firewall rules
   --uninstall                      Stop service and cleanly remove binary, unit, sysctl, and UFW rule
@@ -153,6 +157,11 @@ parse_args() {
             --ref)
                 [[ $# -ge 2 ]] || die "--ref requires a value"
                 REPO_REF="$2"; shift 2 ;;
+            --release-url)
+                [[ $# -ge 2 ]] || die "--release-url requires a value"
+                RELEASE_BIN_URL="$2"; shift 2 ;;
+            --source-build)
+                SOURCE_BUILD="1"; shift ;;
             --binary)
                 [[ $# -ge 2 ]] || die "--binary requires a value"
                 PREBUILT_BINARY="$2"; shift 2 ;;
@@ -297,11 +306,14 @@ install_base_packages() {
     export DEBIAN_FRONTEND=noninteractive
     log_info "Installing required Ubuntu packages..."
     apt-get update -qq
-    local pkgs=(ca-certificates curl ufw iproute2)
-    if [[ -z "$PREBUILT_BINARY" ]]; then
-        pkgs+=(git build-essential pkg-config)
-    fi
-    apt-get install -y -qq --no-install-recommends "${pkgs[@]}"
+    apt-get install -y -qq --no-install-recommends ca-certificates curl ufw iproute2
+}
+
+install_build_packages() {
+    export DEBIAN_FRONTEND=noninteractive
+    log_info "Installing source-build packages (git, build-essential, pkg-config)..."
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends git build-essential pkg-config
 }
 
 ensure_rust_toolchain() {
@@ -336,23 +348,64 @@ ensure_rust_toolchain() {
 
 build_or_install_binary() {
     local staged_bin=""
+    local host_arch
+    host_arch="$(uname -m 2>/dev/null || echo unknown)"
+
     if [[ -n "$PREBUILT_BINARY" ]]; then
         [[ -f "$PREBUILT_BINARY" ]] || die "Prebuilt binary not found: ${PREBUILT_BINARY}"
         staged_bin="$PREBUILT_BINARY"
         log_info "Installing prebuilt binary from ${PREBUILT_BINARY}"
-    else
-        ensure_rust_toolchain
-        local src_dir="${BUILD_ROOT}/src"
+    elif [[ "$SOURCE_BUILD" != "1" && "$host_arch" == "x86_64" ]]; then
         mkdir -p "$BUILD_ROOT"
-        if [[ -d "${src_dir}/.git" ]]; then
-            log_info "Updating repository in ${src_dir} (ref: ${REPO_REF})..."
-            git -C "$src_dir" fetch --depth 1 origin "$REPO_REF"
-            git -C "$src_dir" checkout --force FETCH_HEAD
+        local dl_bin="${BUILD_ROOT}/menyoo-relay-linux-x86_64"
+        log_info "Downloading zero-dependency static Linux x86_64 binary from official GitHub Releases..."
+        if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 15 -o "${dl_bin}.tmp" "$RELEASE_BIN_URL"; then
+            chmod 0755 "${dl_bin}.tmp"
+            if head -c 4 "${dl_bin}.tmp" 2>/dev/null | grep -q $'\x7fELF' && "${dl_bin}.tmp" --help >/dev/null 2>&1; then
+                mv -f "${dl_bin}.tmp" "$dl_bin"
+                staged_bin="$dl_bin"
+                log_ok "Verified native static-PIE Linux x86_64 ELF (zero Rust, zero Wine required)."
+            else
+                rm -f "${dl_bin}.tmp"
+                log_warn "Downloaded release file failed ELF/--help verification; falling back to source build."
+            fi
         else
-            rm -rf "$src_dir"
-            log_info "Cloning ${REPO_URL} (ref: ${REPO_REF})..."
-            git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$src_dir" \
-                || { git clone --depth 1 "$REPO_URL" "$src_dir" && git -C "$src_dir" fetch --depth 1 origin "$REPO_REF" && git -C "$src_dir" checkout --force FETCH_HEAD; }
+            rm -f "${dl_bin}.tmp"
+            log_warn "Could not download prebuilt binary (${RELEASE_BIN_URL}); falling back to source build."
+        fi
+    elif [[ "$SOURCE_BUILD" != "1" ]]; then
+        log_info "Host architecture is '${host_arch}' (prebuilt ELF targets x86_64); using Rust source build (or pass --binary <path>)."
+    fi
+
+    if [[ -z "$staged_bin" ]]; then
+        local script_dir local_repo=""
+        script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+        if [[ -f "${script_dir}/../crates/menyoo-relay/Cargo.toml" ]]; then
+            local_repo="$(cd "${script_dir}/.." && pwd)"
+        elif [[ -f "${script_dir}/crates/menyoo-relay/Cargo.toml" ]]; then
+            local_repo="$script_dir"
+        fi
+
+        install_build_packages
+        ensure_rust_toolchain
+
+        local src_dir=""
+        if [[ -n "$local_repo" ]]; then
+            src_dir="$local_repo"
+            log_info "Building from local checkout: ${src_dir}"
+        else
+            src_dir="${BUILD_ROOT}/src"
+            mkdir -p "$BUILD_ROOT"
+            if [[ -d "${src_dir}/.git" ]]; then
+                log_info "Updating repository in ${src_dir} (ref: ${REPO_REF})..."
+                git -C "$src_dir" fetch --depth 1 origin "$REPO_REF"
+                git -C "$src_dir" checkout --force FETCH_HEAD
+            else
+                rm -rf "$src_dir"
+                log_info "Cloning ${REPO_URL} (ref: ${REPO_REF})..."
+                git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$src_dir" \
+                    || { git clone --depth 1 "$REPO_URL" "$src_dir" && git -C "$src_dir" fetch --depth 1 origin "$REPO_REF" && git -C "$src_dir" checkout --force FETCH_HEAD; }
+            fi
         fi
 
         local jobs
