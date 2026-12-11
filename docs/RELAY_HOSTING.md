@@ -27,6 +27,7 @@ sudo bash scripts/deploy-relay-ubuntu.sh --region sa --binary ./menyoo-relay
 ### What `deploy-relay-ubuntu.sh` Configures Automatically
 
 - **Zero Rust / Zero Wine on `x86_64`:** Automatically downloads the prebuilt static-PIE `menyoo-relay-linux-x86_64` ELF directly from official GitHub Releases (verified `\x7fELF` + `--help` self-test), falling back to a Rust source build only on `aarch64`, offline hosts, or when `--source-build` is passed.
+- **Built-In Application-Level DDoS & Griefing Guards:** Throttles unauthenticated control/STUN/listing traffic per source IP (`--max-unauth-pps-per-ip`, default `25` pps/IP — never affects authenticated gameplay packets) and caps concurrent rooms per IP (`--max-rooms-per-ip`, default `4`) to block lobby-slot exhaustion.
 - **Zero Secrets:** No API keys, accounts, or private credentials are required or written to disk.
 - **Unprivileged Service Account:** Creates a locked-down system user `menyoo` (`/usr/sbin/nologin`, no home directory).
 - **Hardened `systemd` Unit (`/etc/systemd/system/menyoo-relay.service`):**
@@ -75,8 +76,8 @@ Every Release `.zip` also bundles `relay\menyoo-relay.exe`:
 # IPv4 default (UDP 27019)
 .\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom
 
-# Dual-stack IPv4 + IPv6 with optional secondary STUN port
-.\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --bind-v6 [::]:27019 --stun-port 27020 --region custom
+# Dual-stack IPv4 + IPv6 with secondary STUN port and DDoS/abuse caps
+.\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --bind-v6 [::]:27019 --stun-port 27020 --max-unauth-pps-per-ip 25 --max-rooms-per-ip 4 --region custom
 ```
 
 Forward **UDP `27019`** (and optional `--stun-port`) in your router/firewall when hosting from a home PC.

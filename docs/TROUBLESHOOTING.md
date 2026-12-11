@@ -46,11 +46,10 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
 - When `controller_support = false`, Menyoo skips installing all XInput/HID controller hooks and polling threads completely (`controller_support=false (keyboard-only)` appears in `menyooStuff\menyoo_proxy.log`).
 - **Keep Triggers / Sticks Active While Menu Is Open:** Enable **Settings -> Controls -> Controller Passthrough While Open** (`controller_passthrough_while_open = true`) to keep driving/aiming controls passing through while navigating the menu with D-Pad / A / B.
 
-## 4. Co-Op Quick-Join, Multi-Region Relays & Firewall
+## 4. Co-Op Quick-Join, Zero-Config Hosting & Firewall
 
-- **Zero External Tunnels Needed:** Neither the Host nor joining friends need external tunnel tools or router port forwarding. Open **`Main Menu -> Online`** with **Region** set to **`Auto (Best Ping)`** (or pick `US-East`, `EU-Central`, `SA`, `AP-East`, or a self-hosted `Custom` relay), click **`Create Room (Generates Code)`**, and share the 6-character code (or set the lobby to **Public**). Automatic UDP STUN hole-punching upgrades sessions to direct P2P with instant relay fallback.
-- **1-Click Clipboard Join:** Copy `"<ROOM-CODE>"` or `"<ip>:<port> <ROOM-CODE>"` from chat, then click **`Paste IP:Port / Room Code from Clipboard`** inside **Online** — Menyoo parses the fields automatically, searches across regions if needed, and displays live connection status (`Connecting...`, `Timeout`, or `Room not found`).
-- **Windows Firewall:** Run **`Install-Menyoo.cmd`** -> **`[5]`** to allow UDP **`7788`** (direct gameplay), **`27016`** (LAN discovery), and **`27019`** (relay / STUN). If connections time out, verify your antivirus or router firewall allows outbound UDP on port **`27019`** (or your custom relay port). See [Multiplayer Guide](MULTIPLAYER.md) and [Relay Hosting Guide](RELAY_HOSTING.md).
+- **Zero External Tunnels Needed:** Open **`Main Menu -> Online`** and click **`Host Session`** — Menyoo automatically runs the 4-tier waterfall (Official Public Relay `147.224.15.4:27019` + Alt STUN `:27020`, UPnP IGD, NAT-PMP, Global IPv6, and per-NIC `MYCB` v2 LAN beacons) and copies your 6-character invite code automatically. Friends click **`Join by Code`** (with instant clipboard auto-peek) or join in 1 click from **`Public & LAN Lobbies`**.
+- **Windows Defender Firewall:** `Install-Menyoo.cmd` automatically configures the **`Menyoo DX12 Co-Op UDP`** inbound rule (`UDP 7788,27016-27020`, `Private` & `Domain` profiles) in `Online` / `Both` modes when elevated (or run **`Install-Menyoo.cmd`** -> **`[5]`** anytime; removed automatically on uninstall). If connections time out, verify your antivirus or router firewall allows outbound UDP on port **`27019`** (or your custom relay port). See [Multiplayer Guide](MULTIPLAYER.md) and [Relay Hosting Guide](RELAY_HOSTING.md).
 
 ## 5. Menu Doesn't Open, Missing `dxgi.dll` or Missing Catalog Names
 
@@ -64,9 +63,9 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
 5. **`F7` Open-Key Conflict (e.g., Runner Binds `F7` to First-Person):** If your DirectX 12 runner already binds `F7` to First-Person or another shortcut, edit `menyooStuff\menyooConfig.ini` and set `open_key = F8` (or `F4`, `F9`, `Insert`) under `[settings]` — existing `open_key` values are always preserved across reinstalls and `Update-Menyoo.cmd` updates — or open Menyoo on controller with **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** and rebind under **`Settings -> Menu Open Key`**.
 6. **Generic `"Wildlife"` / `"Loaded NPC"` Labels:** Copy `menyooStuff\names.json` from the Release `.zip` into your runner's `menyooStuff\` folder and press **`Ctrl + F7`** to reload live (check `names_total` / `names_peds` in `menyoo_proxy.log`).
 
-## 6. Linux, SteamOS & Proton (Issue `#5`)
+## 6. Linux, SteamOS, Proton & CrossOver / WinMac (Issues `#5`, `#76`)
 
-Menyoo DX12 Release `.zip` archives use strictly POSIX forward-slash (`/`) paths so `unzip` extracts nested folders cleanly on Linux and Steam Deck / SteamOS without literal backslash filenames.
+Menyoo DX12 Release `.zip` archives use strictly POSIX forward-slash (`/`) paths so `unzip` extracts nested folders cleanly on Linux, Steam Deck / SteamOS, and macOS CrossOver / Wine without literal backslash filenames, and automatically detects Wine (`wine=true` in `menyoo_proxy.log`) with safe NT HID PDO fallbacks and self-handle `System32\dxgi.dll` guards.
 
 1. Extract the Release `.zip` with `unzip Menyoo-DX12-*-Windows-x64.zip`.
 2. Copy **`dxgi.dll`** and the **`menyooStuff/`** directory into the exact folder containing your Windows DirectX 12 `.exe` (not the raw game-data folder).

@@ -140,6 +140,7 @@ extern "C" {
 #define MYCP_VEH_FLAG_HANDBRAKE     (1u << 4)
 #define MYCP_VEH_FLAG_BRAKE_LIGHTS  (1u << 5)
 #define MYCP_VEH_FLAG_ENGINE_ON     (1u << 6)
+#define MYCP_VEH_FLAG_REVERSE_GEAR  (1u << 7)
 #define MYCP_VEH_FLAG_DOOR_FL       (1u << 8)
 #define MYCP_VEH_FLAG_DOOR_FR       (1u << 9)
 #define MYCP_VEH_FLAG_DOOR_RL       (1u << 10)
@@ -156,6 +157,8 @@ extern "C" {
 #define MYCP_DOOR_BIT_HOOD          (1u << 4)
 #define MYCP_DOOR_BIT_TRUNK         (1u << 5)
 #define MYCP_DOOR_MASK_ALL          0x3Fu
+#define MYCP_VEH_ORIENT_DEADBAND_RAD 0.08f
+#define MYCP_VEH_ORIENT_DEADBAND_DEG 4.6f
 
 /* Event kinds (PKT_EVENT = 4) */
 #define MYCP_EVT_WEAPON_SHOT           1u
@@ -167,15 +170,19 @@ extern "C" {
 #define MYCP_EVT_SUMMON_ALL            7u
 #define MYCP_EVT_WORLD_NPC_DAMAGE      8u
 #define MYCP_EVT_WORLD_NPC_COMBAT_STATE 9u
+#define MYCP_EVT_CUTSCENE_START        10u
+#define MYCP_EVT_CUTSCENE_SYNC         11u
+#define MYCP_EVT_CUTSCENE_END          12u
 #define MYCP_EVT_QCHAT_MAX_SENDER      12u
 #define MYCP_EVT_QCHAT_MAX_TEXT        48u
 
-/* World sync NPC priority & combat flags (Wave 9 Story Mission Co-Op Assist) */
+/* World sync NPC priority & combat flags (Wave 9 + Stage 2 v4.0.0 Mission Entity Priority) */
 #define MYCP_WS_PED_FLAG_MISSION       (1u << 0)
 #define MYCP_WS_PED_FLAG_HOSTILE       (1u << 1)
 #define MYCP_WS_PED_FLAG_IN_COMBAT     (1u << 2)
 #define MYCP_WS_PED_FLAG_ARMED         (1u << 3)
 #define MYCP_WS_PED_FLAG_DEAD          (1u << 4)
+#define MYCP_WORLD_ENT_FLAG_MISSION    (1u << 7)
 #define MYCP_WORLD_SYNC_MAX_DIST_M     100.0f
 
 /* World sync caps (PKT_WORLD_SYNC = 5; 12 + 36 * 32 = 1164 <= 1200 B) */
@@ -512,6 +519,20 @@ typedef struct mycp_event_t {
             uint8_t  health_pct;
             uint8_t  flags;
         } world_npc_combat_state;
+        struct {
+            uint32_t scene_hash;
+            uint32_t playback_list_hash;
+            uint32_t time_ms;
+            float    origin[3];
+            float    yaw_deg;
+        } cutscene_start;
+        struct {
+            uint32_t scene_hash;
+            uint32_t time_ms;
+        } cutscene_sync;
+        struct {
+            uint32_t scene_hash;
+        } cutscene_end;
     } data;
 } mycp_event_t;
 
@@ -757,6 +778,63 @@ static inline bool mycp_f32_is_finite(float f) {
     uint32_t bits = 0u;
     memcpy(&bits, &f, sizeof(bits));
     return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+static inline int8_t mycp_pack_veh_throttle_brake(
+    float throttle,
+    float brake,
+    uint16_t *inout_veh_flags
+) {
+    uint16_t flags = inout_veh_flags ? (*inout_veh_flags & (uint16_t)~MYCP_VEH_FLAG_REVERSE_GEAR) : 0u;
+    float t = mycp_f32_is_finite(throttle) ? (throttle < -1.0f ? -1.0f : (throttle > 1.0f ? 1.0f : throttle)) : 0.0f;
+    float b = mycp_f32_is_finite(brake) ? (brake < 0.0f ? 0.0f : (brake > 1.0f ? 1.0f : brake)) : 0.0f;
+    int8_t out = 0;
+    if (t < -0.05f && b <= 0.25f) {
+        int q = (int)(t * 127.0f);
+        if (q < -127) q = -127;
+        if (q > -1) q = -1;
+        flags |= MYCP_VEH_FLAG_REVERSE_GEAR;
+        out = (int8_t)q;
+    } else if (b > 0.05f) {
+        int q = (int)(-b * 127.0f);
+        if (q < -127) q = -127;
+        if (q > -1) q = -1;
+        flags |= MYCP_VEH_FLAG_BRAKE_LIGHTS;
+        out = (int8_t)q;
+    } else if (t > 0.05f) {
+        int q = (int)(t * 127.0f);
+        if (q < 1) q = 1;
+        if (q > 127) q = 127;
+        out = (int8_t)q;
+    }
+    if (inout_veh_flags) *inout_veh_flags = flags;
+    return out;
+}
+
+static inline void mycp_unpack_veh_throttle_brake(
+    int8_t packed,
+    uint16_t veh_flags,
+    float *out_throttle,
+    float *out_brake
+) {
+    float t = 0.0f;
+    float b = 0.0f;
+    if (packed > 0) {
+        t = (float)packed / 127.0f;
+        if (t > 1.0f) t = 1.0f;
+    } else if (packed < 0) {
+        float mag = (float)(-(int)packed) / 127.0f;
+        if (mag > 1.0f) mag = 1.0f;
+        if ((veh_flags & MYCP_VEH_FLAG_REVERSE_GEAR) != 0u) {
+            t = -mag;
+        } else {
+            b = mag;
+        }
+    } else if ((veh_flags & MYCP_VEH_FLAG_BRAKE_LIGHTS) != 0u) {
+        b = 0.35f;
+    }
+    if (out_throttle) *out_throttle = t;
+    if (out_brake) *out_brake = b;
 }
 
 static inline float mycp_f32_abs(float f) {
@@ -1217,6 +1295,32 @@ static inline size_t mycp_event_encode(const mycp_event_t *evt, uint8_t *out_buf
         out_buf[21] = evt->data.world_npc_combat_state.flags;
         break;
     }
+    case MYCP_EVT_CUTSCENE_START: {
+        float yaw = mycp_f32_is_finite(evt->data.cutscene_start.yaw_deg)
+            ? evt->data.cutscene_start.yaw_deg
+            : 0.0f;
+        plen = 28u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.cutscene_start.scene_hash);
+        mycp_put_u32_le(out_buf + 16, evt->data.cutscene_start.playback_list_hash);
+        mycp_put_u32_le(out_buf + 20, evt->data.cutscene_start.time_ms);
+        mycp_put_f32_le(out_buf + 24, evt->data.cutscene_start.origin[0]);
+        mycp_put_f32_le(out_buf + 28, evt->data.cutscene_start.origin[1]);
+        mycp_put_f32_le(out_buf + 32, evt->data.cutscene_start.origin[2]);
+        mycp_put_f32_le(out_buf + 36, yaw);
+        break;
+    }
+    case MYCP_EVT_CUTSCENE_SYNC:
+        plen = 8u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.cutscene_sync.scene_hash);
+        mycp_put_u32_le(out_buf + 16, evt->data.cutscene_sync.time_ms);
+        break;
+    case MYCP_EVT_CUTSCENE_END:
+        plen = 4u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.cutscene_end.scene_hash);
+        break;
     default:
         return 0u;
     }
@@ -1320,6 +1424,27 @@ static inline bool mycp_event_decode(const uint8_t *buf, size_t len, mycp_event_
         out_evt->data.world_npc_combat_state.flags = buf[21];
         return out_evt->data.world_npc_combat_state.net_ent_id != 0u;
     }
+    case MYCP_EVT_CUTSCENE_START:
+        if (plen < 28u) return false;
+        out_evt->data.cutscene_start.scene_hash = mycp_get_u32_le(buf + 12);
+        out_evt->data.cutscene_start.playback_list_hash = mycp_get_u32_le(buf + 16);
+        out_evt->data.cutscene_start.time_ms = mycp_get_u32_le(buf + 20);
+        out_evt->data.cutscene_start.origin[0] = mycp_get_f32_le(buf + 24);
+        out_evt->data.cutscene_start.origin[1] = mycp_get_f32_le(buf + 28);
+        out_evt->data.cutscene_start.origin[2] = mycp_get_f32_le(buf + 32);
+        out_evt->data.cutscene_start.yaw_deg = mycp_get_f32_le(buf + 36);
+        return out_evt->data.cutscene_start.scene_hash != 0u
+            && mycp_is_valid_pos3(out_evt->data.cutscene_start.origin)
+            && mycp_f32_is_finite(out_evt->data.cutscene_start.yaw_deg);
+    case MYCP_EVT_CUTSCENE_SYNC:
+        if (plen < 8u) return false;
+        out_evt->data.cutscene_sync.scene_hash = mycp_get_u32_le(buf + 12);
+        out_evt->data.cutscene_sync.time_ms = mycp_get_u32_le(buf + 16);
+        return out_evt->data.cutscene_sync.scene_hash != 0u;
+    case MYCP_EVT_CUTSCENE_END:
+        if (plen < 4u) return false;
+        out_evt->data.cutscene_end.scene_hash = mycp_get_u32_le(buf + 12);
+        return out_evt->data.cutscene_end.scene_hash != 0u;
     default:
         return false;
     }
@@ -1456,6 +1581,118 @@ static inline bool mycp_world_sync_decode(
             if (out_vehs && wv < max_vehs) out_vehs[wv++] = e;
         } else {
             if (out_peds && wp < max_peds) out_peds[wp++] = e;
+        }
+    }
+    *out_veh_count = wv;
+    *out_ped_count = wp;
+    return true;
+}
+
+/* Optional Stage 2 per-entity flags trailer encoder (backward-compatible <= 1200 B MTU). */
+static inline size_t mycp_world_sync_encode_with_flags(
+    uint32_t host_peer_id,
+    const mycp_world_entry_wire_t *vehs,
+    const uint8_t *veh_flags,
+    size_t veh_count,
+    const mycp_world_entry_wire_t *peds,
+    const uint8_t *ped_flags,
+    size_t ped_count,
+    uint8_t *out_buf,
+    size_t out_cap
+) {
+    size_t base_len = mycp_world_sync_encode(
+        host_peer_id, vehs, veh_count, peds, ped_count, out_buf, out_cap
+    );
+    size_t vc;
+    size_t pc;
+    size_t total;
+    size_t i;
+    bool any_flag = false;
+    if (base_len == 0u) return 0u;
+    vc = (size_t)out_buf[6];
+    pc = (size_t)out_buf[7];
+    total = vc + pc;
+    for (i = 0u; i < vc; ++i) {
+        if (veh_flags && veh_flags[i] != 0u) any_flag = true;
+    }
+    for (i = 0u; i < pc; ++i) {
+        if (ped_flags && ped_flags[i] != 0u) any_flag = true;
+    }
+    if (!any_flag) return base_len;
+    if (out_cap < base_len + total || base_len + total > MYCP_MAX_UDP_PAYLOAD) return 0u;
+    for (i = 0u; i < vc; ++i) {
+        out_buf[base_len + i] = veh_flags ? veh_flags[i] : 0u;
+    }
+    for (i = 0u; i < pc; ++i) {
+        out_buf[base_len + vc + i] = ped_flags ? ped_flags[i] : 0u;
+    }
+    return base_len + total;
+}
+
+/* Optional Stage 2 per-entity flags trailer decoder (defaults to 0 for legacy pre-v4.0.0 packets). */
+static inline bool mycp_world_sync_decode_with_flags(
+    const uint8_t *buf,
+    size_t len,
+    uint32_t *out_host_peer_id,
+    mycp_world_entry_wire_t *out_vehs,
+    uint8_t *out_veh_flags,
+    size_t max_vehs,
+    size_t *out_veh_count,
+    mycp_world_entry_wire_t *out_peds,
+    uint8_t *out_ped_flags,
+    size_t max_peds,
+    size_t *out_ped_count
+) {
+    size_t vc;
+    size_t pc;
+    size_t total;
+    size_t base_len;
+    bool has_trailer;
+    size_t i;
+    size_t wv = 0u;
+    size_t wp = 0u;
+    if (!buf || !out_host_peer_id || !out_veh_count || !out_ped_count) return false;
+    if (len < 12u || len > MYCP_MAX_UDP_PAYLOAD) return false;
+    if (buf[0] != MYCP_MAGIC_0 || buf[1] != MYCP_MAGIC_1 || buf[2] != MYCP_MAGIC_2 || buf[3] != MYCP_MAGIC_3) {
+        return false;
+    }
+    if (buf[4] != MYCP_PROTO_VER || buf[5] != MYCP_PKT_WORLD_SYNC) return false;
+    vc = (size_t)buf[6];
+    if (vc > MYCP_WORLD_SYNC_MAX_VEHS) vc = MYCP_WORLD_SYNC_MAX_VEHS;
+    pc = (size_t)buf[7];
+    if (pc > MYCP_WORLD_SYNC_MAX_PEDS) pc = MYCP_WORLD_SYNC_MAX_PEDS;
+    if (pc > MYCP_WORLD_SYNC_MAX_TOTAL - vc) pc = MYCP_WORLD_SYNC_MAX_TOTAL - vc;
+    total = vc + pc;
+    base_len = 12u + total * MYCP_WORLD_ENTRY_SIZE;
+    if (len < base_len) return false;
+    has_trailer = (total > 0u) && (len >= base_len + total);
+    *out_host_peer_id = mycp_get_u32_le(buf + 8);
+    for (i = 0u; i < total; ++i) {
+        size_t off = 12u + i * MYCP_WORLD_ENTRY_SIZE;
+        mycp_world_entry_wire_t e;
+        uint8_t fl = has_trailer ? buf[base_len + i] : 0u;
+        e.net_id = mycp_get_u32_le(buf + off);
+        e.model_hash = mycp_get_u64_le(buf + off + 4u);
+        e.pos[0] = mycp_get_f32_le(buf + off + 12u);
+        e.pos[1] = mycp_get_f32_le(buf + off + 16u);
+        e.pos[2] = mycp_get_f32_le(buf + off + 20u);
+        e.heading_q = (int16_t)mycp_get_u16_le(buf + off + 24u);
+        e.vel_q[0] = (int16_t)mycp_get_u16_le(buf + off + 26u);
+        e.vel_q[1] = (int16_t)mycp_get_u16_le(buf + off + 28u);
+        e.vel_q[2] = (int16_t)mycp_get_u16_le(buf + off + 30u);
+        if (!mycp_is_valid_pos3(e.pos) || e.model_hash == 0u) continue;
+        if (i < vc) {
+            if (out_vehs && wv < max_vehs) {
+                out_vehs[wv] = e;
+                if (out_veh_flags) out_veh_flags[wv] = fl;
+                wv++;
+            }
+        } else {
+            if (out_peds && wp < max_peds) {
+                out_peds[wp] = e;
+                if (out_ped_flags) out_ped_flags[wp] = fl;
+                wp++;
+            }
         }
     }
     *out_veh_count = wv;

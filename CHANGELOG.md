@@ -2,6 +2,36 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.0.0] — 2026-12-10 — Complete Multiplayer & 1:1 Story Co-Op Overhaul, Zero-Config Local Hosting, 6-Row Co-Op UI, Pre-Collision Custom 3P Camera (`GH #86`), Live Gym Phone App Sync (`GH #83`), NTFS Hot-Swap Updater (`GH #88`) & Wine/Proton/Overlay Hardening
+
+- **Zero-Flicker Multiplayer Physics, Clone Ped Lockdown & Lock-Free HUD Overhaul:**
+  - Upgraded remote vehicle sync to real wall-clock `dt_s`, atomic world-space PD angular-velocity tracking (`0.08 rad` deadband, eliminating 30 FPS / 120+ FPS matrix-pop flicker), separate reverse-gear vs. brake decoding, parked-vehicle settle guards, recycled-pointer cache eviction, and automatic **boat & guest-vehicle deduplication** (boarding a friend's craft binds to the live handle instead of spawning a duplicate!).
+  - Upgraded world-sync NPCs/traffic to smooth dead-reckoning between 10 Hz packets with preserved slope pitch/roll, a `2.5 s` wall-clock TTL (stopping high-FPS cyclic despawn blinks), dead-corpse skip guards, and a single-pass `O(N)` vehicle cache.
+  - Hardened remote on-foot peers with 34 verified ped config flags + per-tick ped reset flags (preventing local AI from steering/dodging/fighting remote players), interior-gated portal tracker refreshes, seated-ped position lock, and `>= 200 ms` `LEAD` retask debounce.
+  - Replaced per-Present mutex `try_lock()` calls with a single **lock-free atomic HUD snapshot** rendering a crisp single-line top-center session pill (`HOST · K7M-9P2 · 3/8 · Direct 18ms`, `0` nametag/minimap/pill blinks, `0.00 ms` offline), paired with distance-tiered TX pacing (`40 / 30 / 15 / 4 Hz`).
+- **1:1 Story Mode Co-Op Engine (`MYCP` v3 + C99 Header Parity):**
+  - Added active mission-entity enumeration from the script handler entity pool (`WORLD_ENT_FLAG_MISSION` priority) so Host reliably syncs mission enemies and mission vehicles.
+  - Added live **deuteragonist partner takeover** binding Guest #1 directly onto the live AI partner character outside cutscenes (zero duplicate partners!) while cleanly releasing control back during cutscenes.
+  - Added pure-C++ **`fwAnimScene` native lockstep cutscene sync** so Clients automatically play the Host's active in-engine cutscene in sync.
+- **1-Click Zero-Config Local Hosting & DDoS-Hardened Official Relay:**
+  - Built a zero-Tokio pure-`std` 4-tier hosting waterfall combining the built-in Official Public Relay (`147.224.15.4:27019` + Alt STUN `:27020`), **UPnP IGD** (`800 ms`, auto-cleanup on exit), **NAT-PMP (RFC 6886)**, **RFC 5389 STUN**, **Global IPv6 Direct**, and **per-NIC `MYCB` v2 LAN/VPN/IPv6 multicast beacons** (advertising each adapter's own local IPv4 so Radmin/ZeroTier/Tailscale never hide home Wi-Fi lobbies, `#ticket-0017`).
+  - Added automatic Windows Defender Firewall inbound rule **`Menyoo DX12 Co-Op UDP`** (`UDP 7788,27016-27020`, `Private` & `Domain` profiles) in `Online` and `Both` installs (strictly skipped in `Trainer` mode; graceful non-elevated no-op; removed cleanly on uninstall).
+  - Hardened `menyoo-relay` with application-level DDoS & abuse guards: per-IP unauthenticated control/STUN/listing rate limit (`--max-unauth-pps-per-ip`, default `25` pps/IP) and per-IP active room cap (`--max-rooms-per-ip`, default `4`).
+- **Ultra-Simple 6-Row `Online Co-Op` UI & `5,223 × 8 = 41,784` Language Parity:**
+  - Collapsed 17 cluttered root rows into 6 clear rows (**`Host Session`**, **`Join by Code`** with instant clipboard auto-peek, unified **`Public & LAN Lobbies`**, **`Players & Teleport (N)`** with a compact per-player action drawer, single top-level **`Session Mode`** slider for `1:1 Shared World` / `Empty World` / `Story Co-Op`, and **`Session Options & Advanced >`**), removed all `[EXPERIMENTAL]` & socket jargon, and synced all **8/8** language packs (`en-US`, `es-ES`, `fr-FR`, `it-IT`, `pt-BR`, `ru-RU`, `tr-TR`, `zh-CN`) to **`5,223` keys × 8 = `41,784` entries** (`0` untranslated, `0` layout overlaps).
+- **Major Bug Fixes & Community Requests (All Live 4K Verified):**
+  - **Live Gym / Workout Phone App Sync (`GH #83`):** Switched stat writes to synchronous engine writers + fitness Event `0x94` + synchronous stat queue drain for both protagonists and uncapped `PedAttribute::m_MaxRank` against the experience table — **Max All Gym Stats**, **Max All RPG Attributes**, and Gym sliders now update Phone Fitness & Menu Muscle/Cardio levels live!
+  - **Custom 3rd-Person Camera Pre-Collision & `Persistent & Startup` (`GH #86`):** Added a native pre-collision orbit hook (eliminating indoor wall clipping automatically!), smooth `~0.25 s` auto-pause blending on R3 weapon scopes, aiming/lock-on reticle, ATMs/scripted cams, open phone & cutscenes, moved **`Third-Person FOV`** directly inside **`Custom 3rd-Person Camera`**, and added **`Settings -> Persistent & Startup`** (`[Persistent]` startup toggle pins!).
+  - **Vehicle Spawner Internal Model Search (`GH #85`):** Search now matches both display names AND raw lowercase internal model names (e.g., typing `police` finds every police model).
+  - **Friendly-Fire-Safe Bodyguards (`GH #87`):** Hardened bodyguard combat/config flags, relationship grouping, and a fast friendly-fire guard so recruited bodyguards stay loyal even if accidentally shot by the player.
+  - **Club & Protected NPC Panic / Reactions (`GH #32`):** Cleared `SET_BLOCKING_OF_NON_TEMPORARY_EVENTS` (plus override and secondary global gates) on nearby NPCs (`<= 35 m`) while **Hurt Protected NPCs** is enabled, with clean restoration when toggled OFF.
+  - **Manual Transmission `LB` / `L1` Gun-Draw Fix (`GH #77`):** Masks `LB` / `L1` from game-facing XInput, SDL, DualSense, and DualShock 4 reads while shifting inside a vehicle with the menu closed so downshifting never draws a weapon.
+  - **Lifted Vehicle Waypoint Teleport Clearance (`GH #74`):** Raised vehicle ground-Z teleport clearance (`+1.35 m` with zeroed linear and angular velocity) so lifted pickups settle cleanly onto asphalt with zero ground clipping.
+  - **Wine / Proton / CrossOver (`GH #76`) & DXGI Hook Recursion Hardening (`GH #70`):** Added automatic Wine detection (`wine=true` in `menyoo_proxy.log`), safe NT HID PDO fallbacks, `System32\dxgi.dll` self-handle guards, and hop-1 TLS mutual-recursion breakers across all 9 DXGI hooks (Steam Overlay & Frame-Generation safe).
+  - **NTFS Hot-Swap Auto-Updater (`GH #88`) & AppData Runner Auto-Detect (`#ticket-0018`):** `Update-Menyoo.cmd` and `Install-Menyoo.cmd` now seamlessly hot-swap locked/in-use `dxgi.dll` binaries (`.old.<timestamp>` + friendly restart note, zero raw PowerShell stack traces), and auto-discover DirectX 12 runners under `%LOCALAPPDATA%` (including `%LOCALAPPDATA%\Programs\`) and `%APPDATA%`.
+
+---
+
 ## [3.7.2] — 2026-12-10 — Official Public US Relay Server, `0xC0000374` Heap-Corruption & FSR3-FG Crash Fix, OptiScaler Co-Existence, `GH #84` Updater Fix, In-Car Waypoint Teleport, Phone Fitness Sync, Closet Hair Lock, Wardrobe Preview Cam & `GH #81` QoL Pack
 
 - **Official Built-In Public Multiplayer Relay (`147.224.15.4:27019` + Alt STUN `:27020`) & Co-Op Overhaul:**

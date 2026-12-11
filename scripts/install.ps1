@@ -31,7 +31,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v3.7.2"
+$SCRIPT_VERSION = "v4.0.0"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -44,13 +44,19 @@ function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
         if ($item.PSIsContainer) {
             Copy-TreeLiteral $item.FullName $dstPath
         } else {
-            if (Test-Path -LiteralPath $dstPath -PathType Leaf) {
-                try {
-                    $fi = Get-Item -LiteralPath $dstPath -Force -ErrorAction SilentlyContinue
-                    if ($fi -and $fi.IsReadOnly) { $fi.IsReadOnly = $false }
-                } catch {}
+            if ($item.Extension -match '^(?i)\.(dll|exe)$') {
+                if (-not (Copy-FileSafeHotSwap $item.FullName $dstPath $DstDir)) {
+                    exit 1
+                }
+            } else {
+                if (Test-Path -LiteralPath $dstPath -PathType Leaf) {
+                    try {
+                        $fi = Get-Item -LiteralPath $dstPath -Force -ErrorAction SilentlyContinue
+                        if ($fi -and $fi.IsReadOnly) { $fi.IsReadOnly = $false }
+                    } catch {}
+                }
+                Copy-Item -LiteralPath $item.FullName -Destination $dstPath -Force
             }
-            Copy-Item -LiteralPath $item.FullName -Destination $dstPath -Force
         }
     }
 }
@@ -66,41 +72,115 @@ function Unblock-MenyooFiles([string]$RootDir) {
     } catch {}
 }
 
-function Copy-ProxyDllSafe([string]$SrcDll, [string]$DstDll, [string]$TargetDir) {
-    if (Test-Path -LiteralPath $DstDll -PathType Leaf) {
+function Copy-FileSafeHotSwap([string]$SrcPath, [string]$DstPath, [string]$TargetDir = "") {
+    if (-not $SrcPath -or (-not $DstPath)) { return $false }
+    $destDir = if ($TargetDir) { $TargetDir } else { Split-Path -Parent $DstPath }
+    $leaf = Split-Path -Leaf $DstPath
+
+    # 1. Best-effort cleanup of stale *.old* leftovers from previous hot-swap updates.
+    if ($destDir -and (Test-Path -LiteralPath $destDir -PathType Container)) {
+        foreach ($stale in @(Get-ChildItem -LiteralPath $destDir -Filter "$leaf.old*" -File -Force -ErrorAction SilentlyContinue)) {
+            try {
+                if ($stale.IsReadOnly) { $stale.IsReadOnly = $false }
+                Remove-Item -LiteralPath $stale.FullName -Force -ErrorAction SilentlyContinue
+            } catch {}
+        }
+    }
+
+    if (Test-Path -LiteralPath $DstPath -PathType Leaf) {
         try {
-            $fi = Get-Item -LiteralPath $DstDll -Force -ErrorAction SilentlyContinue
+            $fi = Get-Item -LiteralPath $DstPath -Force -ErrorAction SilentlyContinue
             if ($fi -and $fi.IsReadOnly) {
                 $fi.IsReadOnly = $false
-                Write-Host "[Repair] Cleared Read-Only attribute on existing $DstDll" -ForegroundColor Yellow
+                Write-Host "[Repair] Cleared Read-Only attribute on existing $DstPath" -ForegroundColor Yellow
             }
         } catch {}
     }
+
+    # 2. Fast path: standard Copy-Item -Force.
     try {
-        Copy-Item -LiteralPath $SrcDll -Destination $DstDll -Force -ErrorAction Stop
+        Copy-Item -LiteralPath $SrcPath -Destination $DstPath -Force -ErrorAction Stop
+        return $true
     } catch {
-        $lockers = @()
+        $copyErr = $_
+        $isLockErr = ($copyErr.Exception -is [System.IO.IOException]) -or
+                     ($copyErr.Exception -is [System.UnauthorizedAccessException])
+
+        # 3. NTFS hot-swap for locked/in-use mapped binaries (Windows allows renaming mapped DLLs/EXEs in-place!).
+        if ($isLockErr -and (Test-Path -LiteralPath $DstPath -PathType Leaf)) {
+            $stamp = (Get-Date).ToString("yyyyMMdd_HHmmss") + "_" + $PID
+            $oldDst = "$DstPath.old.$stamp"
+            $suffix = 0
+            while (Test-Path -LiteralPath $oldDst) {
+                $suffix++
+                $oldDst = "$DstPath.old.${stamp}_$suffix"
+            }
+            $moved = $false
+            try {
+                Move-Item -LiteralPath $DstPath -Destination $oldDst -Force -ErrorAction Stop
+                $moved = $true
+                Copy-Item -LiteralPath $SrcPath -Destination $DstPath -Force -ErrorAction Stop
+                $oldLeaf = Split-Path -Leaf $oldDst
+                Write-Host "[Note] Replaced in-use $leaf via hot-swap (old copy moved to $oldLeaf -- restart your launcher/game to load the update)." -ForegroundColor Yellow
+                return $true
+            } catch {
+                if ($moved -and (-not (Test-Path -LiteralPath $DstPath -PathType Leaf)) -and (Test-Path -LiteralPath $oldDst -PathType Leaf)) {
+                    try { Move-Item -LiteralPath $oldDst -Destination $DstPath -Force -ErrorAction SilentlyContinue } catch {}
+                }
+            }
+        }
+
+        # 4. Exclusive non-delete lock or permission failure: report cleanly without a raw PowerShell stack trace!
+        $lockers = New-Object System.Collections.Generic.List[string]
+        $seenLockers = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
         try {
-            $normDir = $TargetDir.TrimEnd('\') + '\'
+            $checkDirs = New-Object System.Collections.Generic.List[string]
+            if ($destDir) {
+                $normDir = $destDir.TrimEnd('\') + '\'
+                $checkDirs.Add($normDir)
+                if ((Split-Path -Leaf $destDir) -ieq "bin") {
+                    $parentDir = Split-Path -Parent $destDir
+                    if ($parentDir -and $parentDir.Length -gt 3) {
+                        $checkDirs.Add(($parentDir.TrimEnd('\') + '\'))
+                    }
+                }
+            }
             foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
-                if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($normDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    $lockers += ("{0} (PID {1})" -f $p.Name, $p.ProcessId)
+                if (-not $p.ExecutablePath) { continue }
+                foreach ($cd in $checkDirs) {
+                    if ($p.ExecutablePath.StartsWith($cd, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $lbl = "{0} (PID {1})" -f $p.Name, $p.ProcessId
+                        if ($seenLockers.Add($lbl)) { $lockers.Add($lbl) }
+                        break
+                    }
                 }
             }
         } catch {}
+
         Write-Host ""
-        Write-Host "  [!] FAILED TO WRITE '$DstDll' (file is locked or access denied)!" -ForegroundColor Red
+        Write-Host "  [!] Could not update '$DstPath' -- the file is exclusively locked by another app or access was denied." -ForegroundColor Red
         if ($lockers.Count -gt 0) {
-            Write-Host ("      Running process locking this folder: {0}" -f ($lockers -join ", ")) -ForegroundColor Yellow
+            Write-Host ("      Running app(s) inside this folder: {0}" -f ($lockers -join ", ")) -ForegroundColor Yellow
+            Write-Host ("      Please close {0} completely (check Task Manager if needed), then re-run Install-Menyoo.cmd / Update-Menyoo.cmd." -f ($lockers -join ", ")) -ForegroundColor Yellow
+        } else {
+            Write-Host "      Please close your running launcher/game completely (check Task Manager if needed), then re-run Install-Menyoo.cmd / Update-Menyoo.cmd." -ForegroundColor Yellow
         }
-        Write-Host "      Close your running game/runner completely (check Task Manager) and re-run Install-Menyoo.cmd." -ForegroundColor Yellow
-        Write-Host "      (If installed under Program Files, right-click Install-Menyoo.cmd -> Run as Administrator.)" -ForegroundColor Yellow
+        Write-Host "      (If installed under Program Files, right-click Install-Menyoo.cmd / Update-Menyoo.cmd -> Run as Administrator.)" -ForegroundColor DarkGray
         Write-Host ""
-        throw "Could not copy dxgi.dll to '$DstDll': $($_.Exception.Message)"
+        return $false
     }
 }
 
-$COOP_FW_RULE_NAME = "Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)"
+function Copy-ProxyDllSafe([string]$SrcDll, [string]$DstDll, [string]$TargetDir) {
+    if (-not (Copy-FileSafeHotSwap $SrcDll $DstDll $TargetDir)) {
+        exit 1
+    }
+}
+
+$COOP_FW_RULE_NAME = "Menyoo DX12 Co-Op UDP"
+$LEGACY_COOP_FW_RULE_NAME = "Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)"
+$COOP_FW_UDP_PORTS = "7788,27016-27020"
+$COOP_FW_PROFILES = "private,domain"
 
 function Test-IsAdministrator {
     try {
@@ -112,59 +192,126 @@ function Test-IsAdministrator {
     }
 }
 
-function Test-CoopFirewallRuleExists {
+function Test-FirewallRuleExists([string]$RuleName) {
+    if (-not $RuleName) { return $false }
+    $prevEap = $ErrorActionPreference
     try {
-        $null = & netsh advfirewall firewall show rule name="$COOP_FW_RULE_NAME" 2>$null
+        $ErrorActionPreference = 'Continue'
+        $null = & netsh advfirewall firewall show rule name="$RuleName" 2>$null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
+    } finally {
+        $ErrorActionPreference = $prevEap
     }
 }
 
-function Invoke-CoopFirewallRule([switch]$Remove) {
+function Test-CoopFirewallRuleExists([switch]$IncludeLegacy) {
+    if (Test-FirewallRuleExists $COOP_FW_RULE_NAME) { return $true }
+    if ($IncludeLegacy -and (Test-FirewallRuleExists $LEGACY_COOP_FW_RULE_NAME)) { return $true }
+    return $false
+}
+
+function Invoke-CoopFirewallRule([switch]$Remove, [switch]$NoElevate) {
     if (-not (Test-IsAdministrator)) {
+        if ($NoElevate) {
+            if ($Remove) {
+                Write-Host "  [Firewall] Not elevated -- skipped removing '$COOP_FW_RULE_NAME' (re-run as Administrator or run scripts\install.ps1 -RemoveCoopFirewall to remove it)." -ForegroundColor Yellow
+            } else {
+                Write-Host "  [Firewall] Not elevated -- skipped adding '$COOP_FW_RULE_NAME' (UDP $COOP_FW_UDP_PORTS; Private/Domain). Run Install-Menyoo.cmd -> [5] as Admin if LAN peers cannot connect." -ForegroundColor Yellow
+            }
+            return $false
+        }
         $flag = if ($Remove) { "-RemoveCoopFirewall" } else { "-AllowCoopFirewall" }
         Write-Host ""
         if ($Remove) {
             Write-Host "  [Firewall] Requesting Administrator permission to remove '$COOP_FW_RULE_NAME'..." -ForegroundColor Yellow
         } else {
-            Write-Host "  [Firewall] Requesting Administrator permission to allow Co-Op UDP ports 7788, 27016 & 27019..." -ForegroundColor Cyan
+            Write-Host "  [Firewall] Requesting Administrator permission to allow Co-Op UDP ports $COOP_FW_UDP_PORTS (Private/Domain)..." -ForegroundColor Cyan
         }
         try {
             $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", $flag)
             $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
             if ($proc.ExitCode -eq 0) {
                 if ($Remove) {
-                    Write-Host "  [Firewall] Removed Windows Firewall rule '$COOP_FW_RULE_NAME'." -ForegroundColor Green
+                    Write-Host "  [Firewall] Removed Windows Defender Firewall rule '$COOP_FW_RULE_NAME'." -ForegroundColor Green
                 } else {
-                    Write-Host "  [Firewall] Allowed Inbound & Outbound UDP 7788, 27016, 27019 ('$COOP_FW_RULE_NAME')!" -ForegroundColor Green
+                    Write-Host "  [Firewall] Allowed Inbound UDP $COOP_FW_UDP_PORTS on Private/Domain ('$COOP_FW_RULE_NAME')!" -ForegroundColor Green
                 }
+                return $true
             } else {
                 Write-Host "  [Firewall] Elevated netsh exited with code $($proc.ExitCode)." -ForegroundColor Yellow
+                return $false
             }
         } catch {
             Write-Host "  [Firewall] Elevation cancelled or unavailable ($($_.Exception.Message))." -ForegroundColor Yellow
+            return $false
         }
-        return
     }
 
-    # Remove any prior rules with the same exact name so re-running stays idempotent (zero duplicates).
-    $null = & netsh advfirewall firewall delete rule name="$COOP_FW_RULE_NAME" 2>$null
-    if ($Remove) {
-        Write-Host "[Firewall] Removed Windows Firewall rule '$COOP_FW_RULE_NAME'." -ForegroundColor Green
-        return
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        # Remove any prior current/legacy rules so re-running stays idempotent (zero duplicates).
+        $null = & netsh advfirewall firewall delete rule name="$COOP_FW_RULE_NAME" 2>$null
+        $null = & netsh advfirewall firewall delete rule name="$LEGACY_COOP_FW_RULE_NAME" 2>$null
+        if ($Remove) {
+            Write-Host "[Firewall] Removed Windows Defender Firewall rule '$COOP_FW_RULE_NAME'." -ForegroundColor Green
+            return $true
+        }
+
+        $null = & netsh advfirewall firewall add rule name="$COOP_FW_RULE_NAME" dir=in action=allow protocol=UDP localport=$COOP_FW_UDP_PORTS profile=$COOP_FW_PROFILES enable=yes 2>$null
+        $rcIn = $LASTEXITCODE
+        if ($rcIn -ne 0) {
+            if ($NoElevate) {
+                Write-Host "  [Firewall] Note: Could not configure '$COOP_FW_RULE_NAME' automatically (netsh exit $rcIn) -- run Install-Menyoo.cmd -> [5] as Admin if LAN discovery is blocked." -ForegroundColor Yellow
+                return $false
+            }
+            throw "netsh advfirewall failed (in=$rcIn)"
+        }
+        Write-Host "[Firewall] Added Windows Defender Firewall inbound rule '$COOP_FW_RULE_NAME' (UDP $COOP_FW_UDP_PORTS; Private/Domain)." -ForegroundColor Green
+        return $true
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Ensure-CoopLanFirewallForInstall([string]$ModeKey, [bool]$AllowPrompt = $false) {
+    $normMode = if ($ModeKey) { $ModeKey.Trim().ToLowerInvariant() } else { "" }
+    if ($normMode -ne "both" -and $normMode -ne "online") {
+        # NEVER touch Windows Defender Firewall in Trainer-Only mode.
+        return "skipped-trainer"
     }
 
-    $null = & netsh advfirewall firewall add rule name="$COOP_FW_RULE_NAME" dir=in action=allow protocol=UDP localport=7788,27016,27019 enable=yes
-    $rcIn = $LASTEXITCODE
-    $null = & netsh advfirewall firewall add rule name="$COOP_FW_RULE_NAME" dir=out action=allow protocol=UDP localport=7788,27016,27019 enable=yes
-    $rcOutLocal = $LASTEXITCODE
-    $null = & netsh advfirewall firewall add rule name="$COOP_FW_RULE_NAME" dir=out action=allow protocol=UDP remoteport=7788,27016,27019 enable=yes
-    $rcOutRemote = $LASTEXITCODE
-    if ($rcIn -ne 0 -or $rcOutLocal -ne 0 -or $rcOutRemote -ne 0) {
-        throw "netsh advfirewall failed (in=$rcIn, outLocal=$rcOutLocal, outRemote=$rcOutRemote)"
+    if (Test-FirewallRuleExists $COOP_FW_RULE_NAME) {
+        Write-Host "[Firewall] Windows Defender Firewall rule '$COOP_FW_RULE_NAME' (UDP $COOP_FW_UDP_PORTS; Private/Domain) is already configured." -ForegroundColor Green
+        return "already-present"
     }
-    Write-Host "[Firewall] Added Inbound & Outbound UDP 7788, 27016, 27019 rules '$COOP_FW_RULE_NAME'." -ForegroundColor Green
+
+    if (Test-IsAdministrator) {
+        if (Invoke-CoopFirewallRule -NoElevate) {
+            return "applied"
+        }
+        return "skipped-error"
+    }
+
+    # Not elevated: NEVER prompt UAC unexpectedly or fail install.
+    if ($AllowPrompt) {
+        Write-Host ""
+        Write-Host "  [Firewall] LAN Co-Op inbound rule '$COOP_FW_RULE_NAME' (UDP $COOP_FW_UDP_PORTS; Private/Domain) requires Administrator." -ForegroundColor Yellow
+        $fwAns = (Read-Host "  Add Windows Defender Firewall rule for LAN Co-Op now (prompts UAC)? [y/N]").Trim()
+        if ($fwAns -ieq "Y" -or $fwAns -ieq "YES") {
+            if (Invoke-CoopFirewallRule) {
+                return "applied-elevated"
+            }
+            return "declined-uac"
+        }
+        Write-Host "  [Firewall] Skipped (not elevated; run Install-Menyoo.cmd -> [5] anytime if LAN peers cannot see your lobby)." -ForegroundColor DarkGray
+        return "skipped-not-elevated"
+    }
+
+    Write-Host "[Firewall] Skipped LAN inbound rule '$COOP_FW_RULE_NAME' (not elevated; run Install-Menyoo.cmd -> [5] as Admin if LAN peers cannot connect)." -ForegroundColor Yellow
+    return "skipped-not-elevated"
 }
 
 function Show-Banner {
@@ -258,7 +405,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v3.7.2-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v4.0.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -267,7 +414,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v3.7.2-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v4.0.0-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -757,13 +904,38 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
     return @($found)
 }
 
+function Test-FileLockedExclusively([string]$Path) {
+    if (-not $Path -or (-not (Test-Path -LiteralPath $Path -PathType Leaf))) { return $false }
+    try {
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        $fs.Dispose()
+        return $false
+    } catch [System.IO.IOException] {
+        return $true
+    } catch {
+        return $false
+    }
+}
+
 function Test-IsMenyooProxyDll([string]$DllPath) {
     if (-not $DllPath -or (-not (Test-Path -LiteralPath $DllPath -PathType Leaf))) { return $false }
     try {
         $fi = Get-Item -LiteralPath $DllPath -ErrorAction Stop
         if ($fi.Length -gt 20MB -or $fi.Length -lt 4KB) { return $false }
-        $bytes = [System.IO.File]::ReadAllBytes($DllPath)
-        $txt = [System.Text.Encoding]::ASCII.GetString($bytes)
+        $fs = [System.IO.File]::Open($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            $len = [int]$fs.Length
+            $bytes = New-Object byte[] $len
+            $offset = 0
+            while ($offset -lt $len) {
+                $n = $fs.Read($bytes, $offset, ($len - $offset))
+                if ($n -le 0) { break }
+                $offset += $n
+            }
+        } finally {
+            $fs.Dispose()
+        }
+        $txt = [System.Text.Encoding]::ASCII.GetString($bytes, 0, $offset)
         return ($txt.IndexOf("MenyooDX12ProxyMarker", [System.StringComparison]::Ordinal) -ge 0) -or
                ($txt.IndexOf("menyoo_proxy.log", [System.StringComparison]::Ordinal) -ge 0)
     } catch {
@@ -1893,7 +2065,8 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $preservedThirdPartyTarget = ""
     $preservedOptiScaler = $false
     $activeThirdPartyHash = ""
-    if ((Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
+    $dstLockedForRead = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (Test-FileLockedExclusively $dstDll)
+    if ((Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not $dstLockedForRead) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
         $modKb = 0
         try {
             $fi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
@@ -2034,12 +2207,15 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $updaterCmd = Join-Path $Dir "Update-Menyoo.cmd"
     Write-UpdateMenyooCmd $updaterCmd
 
+    $fwStatus = Ensure-CoopLanFirewallForInstall $effectiveMode $AllowRedirect
+
     $uninst = Join-Path $Dir "Uninstall-Menyoo.cmd"
     @"
 @echo off
 title Menyoo DX12 - Uninstaller
 echo Removing Menyoo DX12 (dxgi.dll, menyooStuff, Update-Menyoo.cmd, Uninstall-Menyoo.cmd)...
 if exist "%~dp0dxgi.dll" del /f /q "%~dp0dxgi.dll"
+if exist "%~dp0dxgi.dll.old.*" del /f /q "%~dp0dxgi.dll.old.*" >nul 2>&1
 if exist "%~dp0Update-Menyoo.cmd" del /f /q "%~dp0Update-Menyoo.cmd"
 if exist "%~dp0menyooStuff\.menyoo_renamed_optiscaler_from_dxgi" (
     if exist "%~dp0OptiScaler.dll" if not exist "%~dp0dxgi.dll" (
@@ -2085,9 +2261,22 @@ for %%B in ("%~dp0*.ps1.menyoo.bak") do (
     )
 )
 if exist "%~dp0menyooStuff" rmdir /s /q "%~dp0menyooStuff"
+netsh advfirewall firewall show rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
+if not errorlevel 1 (
+    netsh advfirewall firewall delete rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
+    if not errorlevel 1 (
+        echo Removed Windows Defender Firewall rule "Menyoo DX12 Co-Op UDP".
+    ) else (
+        echo Note: Re-run Uninstall-Menyoo.cmd as Administrator to remove optional firewall rule "Menyoo DX12 Co-Op UDP".
+    )
+)
+netsh advfirewall firewall show rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
+if not errorlevel 1 (
+    netsh advfirewall firewall delete rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
+)
 echo Done! Menyoo DX12 removed cleanly (your game files and saves were not touched).
-pause
-del /f /q "%~f0" >nul 2>&1
+if not defined MENYOO_NO_PAUSE pause
+(goto) 2>nul & del /f /q "%~f0" >nul 2>&1
 "@ | Set-Content -LiteralPath $uninst -Encoding ASCII
 
     Write-Host ""
@@ -2113,6 +2302,9 @@ del /f /q "%~f0" >nul 2>&1
         Write-Host "  RVA Database         : Built-in embedded (${embVer}inside dxgi.dll -- ready to play!)" -ForegroundColor Green
     }
     Write-Host "  Install Mode         : $(Get-MenyooInstallModeLabel $effectiveMode)" -ForegroundColor Cyan
+    if (($effectiveMode -eq "both" -or $effectiveMode -eq "online") -and ($fwStatus -in @("applied", "applied-elevated", "already-present"))) {
+        Write-Host "  LAN Firewall Rule    : $COOP_FW_RULE_NAME (UDP $COOP_FW_UDP_PORTS; Private/Domain -- OK)" -ForegroundColor Green
+    }
     if ($chaosInstalled) {
         Write-Host "  Optional Addon       : Chaos & Fun Pack (menyooStuff\plugins\menyoo_chaos_pack.dll)" -ForegroundColor Cyan
     }
@@ -2204,9 +2396,18 @@ function Find-InstalledMenyooDirs {
     $scanRoot = {
         param([string]$Root)
         if (-not $Root -or (-not (Test-Path -LiteralPath $Root -PathType Container))) { return }
-        foreach ($sub in @("", "engine", "bin", "bin\x64", "Binaries\Win64", "app", "runtime", "target\release", "target\diagfast", "target\diag")) {
+        foreach ($sub in @("", "engine", "bin", "bin\x64", "Binaries\Win64", "app", "runtime", "runner", "current", "latest", "release", "target\release", "target\diagfast", "target\diag")) {
             $d = if ($sub) { Join-Path $Root $sub } else { $Root }
             & $tryAdd $d
+        }
+        foreach ($verContainer in @("builds", "versions", "runtime", "releases", "runners", "engines", "apps")) {
+            $vcDir = Join-Path $Root $verContainer
+            if (Test-Path -LiteralPath $vcDir -PathType Container) {
+                foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
+                    & $tryAdd $verSub.FullName
+                    & $tryAdd (Join-Path $verSub.FullName "bin")
+                }
+            }
         }
         $targetDir = Join-Path $Root "target"
         if (Test-Path -LiteralPath $targetDir -PathType Container) {
@@ -2228,23 +2429,33 @@ function Find-InstalledMenyooDirs {
         }
     }
 
-    # 2. Auto-detect installed engine/launcher folders under %LOCALAPPDATA% (e.g. desktop GUI launchers / companion engines).
+    # 2. Auto-detect installed engine/launcher folders under %LOCALAPPDATA% (including Programs\) and %APPDATA%.
+    $skipAppRx = '^(Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|Code|Discord|Spotify|Slack|Teams|OneDrive|Antigravity|Cursor|Claude|Windsurf|Python|Git|Common|Docker|Ollama|MenyooDX12)'
     if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
-        foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue)) {
-            if ($appDir.Name -match '^(Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn)$') { continue }
+        foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 80)) {
+            if ($appDir.Name -match $skipAppRx) { continue }
             & $scanRoot $appDir.FullName
+        }
+        $localProgs = Join-Path $env:LOCALAPPDATA "Programs"
+        if (Test-Path -LiteralPath $localProgs -PathType Container) {
+            foreach ($pDir in @(Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 35)) {
+                if ($pDir.Name -match $skipAppRx) { continue }
+                & $scanRoot $pDir.FullName
+            }
         }
     }
 
-    # 3. Inspect %APPDATA%\*\config.json & settings.json for companion engine install directories.
+    # 3. Scan %APPDATA% runner folders and inspect config.json / settings.json for companion engine install directories.
     if ($env:APPDATA -and (Test-Path -LiteralPath $env:APPDATA -PathType Container)) {
-        foreach ($appDir in @(Get-ChildItem -LiteralPath $env:APPDATA -Directory -ErrorAction SilentlyContinue)) {
+        foreach ($appDir in @(Get-ChildItem -LiteralPath $env:APPDATA -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 60)) {
+            if ($appDir.Name -match $skipAppRx) { continue }
+            & $scanRoot $appDir.FullName
             foreach ($cfgName in @("config.json", "settings.json")) {
                 $cfgFile = Join-Path $appDir.FullName $cfgName
                 if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
                     try {
                         $cj = Get-Content -LiteralPath $cfgFile -Raw -ErrorAction Stop | ConvertFrom-Json
-                        foreach ($prop in @("installDir", "install_dir", "workspace", "engineDir", "engine_dir")) {
+                        foreach ($prop in @("installDir", "install_dir", "workspace", "engineDir", "engine_dir", "runnerDir", "runner_dir", "binDir", "bin_dir")) {
                             $pv = $cj.$prop
                             if ($pv -is [string] -and $pv.Trim() -and (Test-Path -LiteralPath $pv.Trim() -PathType Container)) {
                                 & $scanRoot $pv.Trim()
@@ -2259,7 +2470,7 @@ function Find-InstalledMenyooDirs {
     return @($found)
 }
 
-function Uninstall-FromGameFolder([string]$Dir) {
+function Uninstall-FromGameFolder([string]$Dir, [bool]$AllowPrompt = $false) {
     $Dir = $Dir.Trim().Trim('"')
     if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) {
         throw "Folder not found: '$Dir'"
@@ -2294,6 +2505,9 @@ function Uninstall-FromGameFolder([string]$Dir) {
         } else {
             Write-Host "[Uninstall] Skipped $dstDll (does not look like Menyoo DX12 proxy -- left untouched)" -ForegroundColor Yellow
         }
+    }
+    foreach ($oldSwap in @(Get-ChildItem -LiteralPath $Dir -Filter "dxgi.dll.old*" -File -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $oldSwap.FullName -Force -ErrorAction SilentlyContinue } catch {}
     }
     $chainMark  = Join-Path $stuff ".menyoo_chained_from_ultrawide"
     $thirdPartyChainMark = Join-Path $stuff ".menyoo_chained_from_thirdparty_dxgi"
@@ -2344,8 +2558,19 @@ function Uninstall-FromGameFolder([string]$Dir) {
         $removedAny = $true
     }
     Unregister-InstalledMenyooDir $Dir
-    if (Test-CoopFirewallRuleExists) {
-        Invoke-CoopFirewallRule -Remove
+    if (Test-CoopFirewallRuleExists -IncludeLegacy) {
+        if (Test-IsAdministrator) {
+            $null = Invoke-CoopFirewallRule -Remove -NoElevate
+        } elseif ($AllowPrompt) {
+            $rmFw = (Read-Host "  Remove Windows Defender Firewall rule '$COOP_FW_RULE_NAME' (prompts UAC)? [y/N]").Trim()
+            if ($rmFw -ieq "Y" -or $rmFw -ieq "YES") {
+                $null = Invoke-CoopFirewallRule -Remove
+            } else {
+                Write-Host "  [Firewall] Left firewall rule untouched (run scripts\install.ps1 -RemoveCoopFirewall as Admin anytime)." -ForegroundColor DarkGray
+            }
+        } else {
+            $null = Invoke-CoopFirewallRule -Remove -NoElevate
+        }
     }
     if ($removedAny) {
         Write-Host "[Uninstall] Cleanly removed Menyoo DX12 from $Dir (game files and saves untouched)." -ForegroundColor Cyan
@@ -2368,15 +2593,15 @@ function Invoke-InteractiveUninstall {
         Write-Host ""
         $pick = (Read-Host "  Press Enter for [1], enter a number, [A]ll, or [B]rowse").Trim()
         if (-not $pick) {
-            Uninstall-FromGameFolder $detected[0]
+            Uninstall-FromGameFolder $detected[0] $true
             return
         } elseif ($pick -ieq "A") {
-            foreach ($d in $detected) { Uninstall-FromGameFolder $d }
+            foreach ($d in $detected) { Uninstall-FromGameFolder $d $true }
             return
         } elseif ($pick -match '^\d+$') {
             $idx = [int]$pick - 1
             if ($idx -ge 0 -and $idx -lt $detected.Count) {
-                Uninstall-FromGameFolder $detected[$idx]
+                Uninstall-FromGameFolder $detected[$idx] $true
                 return
             }
         }
@@ -2385,7 +2610,7 @@ function Invoke-InteractiveUninstall {
     }
     $picked = Pick-FolderDialog "Pick the folder to uninstall Menyoo DX12 from"
     if (-not $picked) { $picked = Read-Host "Paste the game/runner folder path" }
-    Uninstall-FromGameFolder $picked
+    Uninstall-FromGameFolder $picked $true
 }
 
 function Find-AutoDetectedDx12Targets {
@@ -2402,11 +2627,17 @@ function Find-AutoDetectedDx12Targets {
         if ($norm.StartsWith("$RepoRoot\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ((-not $IsUpgradeHint) -and ($norm -match '^[A-Za-z]:\\(Windows|ProgramData|\$Recycle\.Bin|System Volume Information)(\\|$)')) { return }
         if ($seen.Contains($norm)) { return }
-        $dxExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+        $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -notmatch $skipExeRx) -and ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup)\.exe$') } |
             Sort-Object LastWriteTime -Descending |
-            Select-Object -First 6 |
-            Where-Object { Test-ExeImportsDx12 $_.FullName })
+            Select-Object -First 6)
+        $dxExes = @($candExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+        if ($dxExes.Count -eq 0 -and $candExes.Count -gt 0) {
+            if ((Test-Path -LiteralPath (Join-Path $norm "D3D12\D3D12Core.dll") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $norm "D3D12Core.dll") -PathType Leaf)) {
+                $dxExes = $candExes
+            }
+        }
         if ($dxExes.Count -gt 0) {
             [void]$seen.Add($norm)
             $installed = $IsUpgradeHint -or (Test-HasMenyooInstall $norm)
@@ -2498,25 +2729,69 @@ function Find-AutoDetectedDx12Targets {
         }
     }
 
-    # 6. Companion engine folders configured under %LOCALAPPDATA% (including versioned builds\*, versions\*, runtime\*).
+    # 6. Companion runner folders under %LOCALAPPDATA% (including Programs\) and %APPDATA% (depth-bounded, fast PE/Agility scan).
+    $skipProgramsRx = '^(Microsoft|Python|Git|Common|Ollama|Cursor|Claude|Windsurf|Antigravity|Docker|Nodejs|WindowsApps|Opera|BraveSoftware|Google|Mozilla|Discord|Spotify|Slack|Teams|OneDrive|VS\s*Code)'
+    $scanAppDataAppDir = {
+        param([string]$AppRoot)
+        if (-not $AppRoot -or (-not (Test-Path -LiteralPath $AppRoot -PathType Container))) { return }
+        foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "runner", "current", "latest", "release", "resources", "target\release")) {
+            $d = if ($sub) { Join-Path $AppRoot $sub } else { $AppRoot }
+            & $tryCandidate $d $false
+        }
+        foreach ($verContainer in @("builds", "versions", "runtime", "releases", "runners", "engines", "apps", "resources", "data")) {
+            $vcDir = Join-Path $AppRoot $verContainer
+            if (Test-Path -LiteralPath $vcDir -PathType Container) {
+                foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
+                    & $tryCandidate $verSub.FullName $false
+                    & $tryCandidate (Join-Path $verSub.FullName "bin") $false
+                }
+            }
+        }
+        foreach ($sqDir in @(Get-ChildItem -LiteralPath $AppRoot -Filter "app-*" -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)) {
+            & $tryCandidate $sqDir.FullName $false
+            & $tryCandidate (Join-Path $sqDir.FullName "bin") $false
+        }
+        foreach ($cfgName in @("config.json", "settings.json")) {
+            $cfgFile = Join-Path $AppRoot $cfgName
+            if (Test-Path -LiteralPath $cfgFile -PathType Leaf) {
+                try {
+                    $cj = Get-Content -LiteralPath $cfgFile -Raw -ErrorAction Stop | ConvertFrom-Json
+                    foreach ($prop in @("installDir", "install_dir", "workspace", "engineDir", "engine_dir", "runnerDir", "runner_dir", "binDir", "bin_dir")) {
+                        $pv = $cj.$prop
+                        if ($pv -is [string] -and $pv.Trim() -and (Test-Path -LiteralPath $pv.Trim() -PathType Container)) {
+                            & $tryCandidate $pv.Trim() $false
+                            & $tryCandidate (Join-Path $pv.Trim() "bin") $false
+                        }
+                    }
+                } catch {}
+            }
+        }
+    }
+
     if ($env:LOCALAPPDATA -and (Test-Path -LiteralPath $env:LOCALAPPDATA -PathType Container)) {
         foreach ($appDir in @(Get-ChildItem -LiteralPath $env:LOCALAPPDATA -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -notmatch $skipDirRx } |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 80)) {
-            foreach ($sub in @("", "bin", "bin\x64", "engine", "Binaries\Win64", "app", "runtime", "target\release")) {
-                $d = if ($sub) { Join-Path $appDir.FullName $sub } else { $appDir.FullName }
-                & $tryCandidate $d $false
+            & $scanAppDataAppDir $appDir.FullName
+        }
+        $localProgs = Join-Path $env:LOCALAPPDATA "Programs"
+        if (Test-Path -LiteralPath $localProgs -PathType Container) {
+            foreach ($pDir in @(Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch $skipProgramsRx } |
+                Sort-Object LastWriteTime -Descending |
+                Select-Object -First 35)) {
+                & $scanAppDataAppDir $pDir.FullName
             }
-            foreach ($verContainer in @("builds", "versions", "runtime")) {
-                $vcDir = Join-Path $appDir.FullName $verContainer
-                if (Test-Path -LiteralPath $vcDir -PathType Container) {
-                    foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
-                        & $tryCandidate $verSub.FullName $false
-                        & $tryCandidate (Join-Path $verSub.FullName "bin") $false
-                    }
-                }
-            }
+        }
+    }
+
+    if ($env:APPDATA -and (Test-Path -LiteralPath $env:APPDATA -PathType Container)) {
+        foreach ($appDir in @(Get-ChildItem -LiteralPath $env:APPDATA -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch $skipDirRx -and $_.Name -notmatch '^(Code|Spotify|Slack|Teams|Zoom|Notion|Obsidian|roaming|npm-cache|Python|uv|pip)' } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 60)) {
+            & $scanAppDataAppDir $appDir.FullName
         }
     }
 
@@ -2654,7 +2929,9 @@ function Sync-OptionalChaosPack([string]$PkgRoot, [string]$StuffDir, [bool]$Inst
     if (-not (Test-Path -LiteralPath $pluginsDir -PathType Container)) {
         New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
     }
-    Copy-Item -LiteralPath $src -Destination $dst -Force
+    if (-not (Copy-FileSafeHotSwap $src $dst $pluginsDir)) {
+        return $false
+    }
     try { Unblock-File -LiteralPath $dst -ErrorAction SilentlyContinue } catch {}
     Write-Host "[Addon] Installed optional Chaos & Fun Pack: $dst" -ForegroundColor Green
     return $true
@@ -2742,7 +3019,14 @@ function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [stri
     foreach ($fName in @("dxgi.dll", "menyoo-preview.exe", "Install-Menyoo.cmd", "Uninstall-Menyoo.cmd", "Update-Menyoo.cmd", "README.md", "README.txt", "CHANGELOG.md", "LICENSE")) {
         $srcF = Join-Path $PkgRoot $fName
         if (Test-Path -LiteralPath $srcF -PathType Leaf) {
-            Copy-Item -LiteralPath $srcF -Destination (Join-Path $DestRoot $fName) -Force
+            $dstF = Join-Path $DestRoot $fName
+            if ($fName -match '^(?i).*\.(dll|exe)$') {
+                if (-not (Copy-FileSafeHotSwap $srcF $dstF $DestRoot)) {
+                    exit 1
+                }
+            } else {
+                Copy-Item -LiteralPath $srcF -Destination $dstF -Force
+            }
         }
     }
     foreach ($dName in @("bins", "addons", "relay", "docs", "scripts", "config", "examples")) {
@@ -2791,6 +3075,7 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
     Register-InstalledMenyooDir $RunnerDir
     Repair-LegacyMisnamedOptiScaler $RunnerDir $stuff
     Protect-LauncherMenuPs1Dxgi $RunnerDir $stuff
+    $null = Ensure-CoopLanFirewallForInstall $effectiveMode $false
     Unblock-MenyooFiles $stuff
 
     Write-Host "[Update] Updated $RunnerDir to $ReleaseTag [Mode: $(Get-MenyooInstallModeLabel $effectiveMode)] (100% of user config, saves, outfits, loadouts, plugins, scripts & chained DLLs preserved!)." -ForegroundColor Green
@@ -3039,12 +3324,12 @@ function Invoke-InteractiveInstall([string]$InstallMode = "both") {
 Show-Banner
 
 if ($AllowCoopFirewall) {
-    Invoke-CoopFirewallRule
+    $null = Invoke-CoopFirewallRule
     exit 0
 }
 
 if ($RemoveCoopFirewall) {
-    Invoke-CoopFirewallRule -Remove
+    $null = Invoke-CoopFirewallRule -Remove
     exit 0
 }
 
@@ -3070,7 +3355,7 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
     Write-Host ""
     Write-Host "  Maintenance & Utilities:" -ForegroundColor White
     Write-Host "   [4] Uninstall             (Auto-detect or pick folder -- restores backups)" -ForegroundColor Yellow
-    Write-Host "   [5] Allow Co-Op Firewall  (Open UDP 7788, 27016 & 27019 in Windows Firewall)" -ForegroundColor Magenta
+    Write-Host "   [5] Allow Co-Op Firewall  (Open UDP 7788, 27016-27020 in Windows Firewall)" -ForegroundColor Magenta
     Write-Host "   [U] Check & Update        (1-Click Auto-Updater -- preserves mode & saves)" -ForegroundColor White
     Write-Host "   [P] Desktop UI Preview    (Preview menu on desktop ONLY -- NOT for gameplay)" -ForegroundColor DarkGray
     Write-Host ""
@@ -3093,7 +3378,7 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
             exit 0
         }
         "5" {
-            Invoke-CoopFirewallRule
+            $null = Invoke-CoopFirewallRule
             exit 0
         }
         "U" {

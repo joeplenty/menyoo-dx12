@@ -6,20 +6,19 @@ The networking protocol (`crates/menyoo-mp-proto`, including the C99 cross-play 
 
 ## Ways to Connect
 
-### 1. Built-In Official Public Relay & Automatic UDP NAT Hole-Punching (Easiest — Zero Port Forwarding)
-- **Official Public Relay Ready Out of the Box (`147.224.15.4:27019` + Alt STUN `:27020`):** Leave **Region** on **`Auto (Best Ping)`** for instant 1-click **`Create Room`**, **`Join by Code`**, **`Browse Public Lobbies`**, and real Cone/Symmetric NAT detection — zero port forwarding and zero third-party tunnel apps needed!
-- **Custom & Community Relays:** Enter bare hostnames (e.g. `play.example.com`, auto-defaulting to `:27019`) or `host:port`, with dual-stack IPv4/IPv6 DNS matching and a 1-click **Recent Custom Relays** list (up to 5 saved endpoints in `Online -> Direct LAN & Relay`).
-- **Join-Time Distance Coaching & Story Mission Assist:** When joining friends `> 150 m` away, Menyoo shows their exact distance and a 1-click `Teleport to Friend` shortcut; Host proximity sync prioritizes armed, hostile, and mission NPCs (`<= 100 m`) with synced Client-to-Host damage so friends can fight mission enemies together!
-- **Self-Hosted VPS or Windows Relay:** Want your own dedicated relay? Deploy on Ubuntu 24.04 in 1 command with `sudo bash scripts/deploy-relay-ubuntu.sh --region us-east` (auto-downloads the zero-dependency static `menyoo-relay-linux-x86_64` ELF!), or run `relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom` on Windows (or **`Start / Stop Built-in Local Relay :27019`** inside Menyoo). See [Relay Hosting Guide](RELAY_HOSTING.md).
+### 1. Ultra-Simple 6-Row Menu & 1-Click Zero-Config Hosting (Easiest — Zero Port Forwarding)
+- **6 Clean Root Rows (`Main Menu -> Online`):** **`Host Session`** (non-blocking 4-tier waterfall auto-copying your invite code), **`Join by Code`** (smart clipboard peek + unified 6-char code / `host:port CODE` / direct `IP:Port` prompt), **`Public & LAN Lobbies`** (live unified browser showing nearby `[LAN]` and `[PUBLIC]` rooms together), **`Players & Teleport (N)`** (1 compact row per player opening a clean action drawer), **`Session Mode`** (`1:1 Shared World` / `Empty World` / `Story Co-Op`), and **`Session Options & Advanced >`**.
+- **Built-In Official Public Relay (`147.224.15.4:27019` + Alt STUN `:27020`) & 4-Tier Waterfall:** Clicking **`Host Session`** automatically registers on the official relay with zero-Tokio pure-`std` **UPnP IGD**, **NAT-PMP (RFC 6886)**, **RFC 5389 STUN**, **Global IPv6 Direct**, and **per-NIC `MYCB` v2 LAN/VPN/IPv6 multicast beacons** (advertising each adapter's own local IP so virtual VPN adapters never hide home Wi-Fi lobbies!).
+- **Custom & Community Relays:** Enter bare hostnames (e.g. `play.example.com`, auto-defaulting to `:27019`) or `host:port`, with dual-stack IPv4/IPv6 DNS matching and a 1-click **Recent Custom Relays** list (up to 5 saved endpoints under `Session Options & Advanced -> Advanced Network & Relay`).
+- **Self-Hosted VPS or Windows Relay:** Deploy on Ubuntu 24.04 in 1 command with `sudo bash scripts/deploy-relay-ubuntu.sh --region us-east` (auto-downloads the zero-dependency static `menyoo-relay-linux-x86_64` ELF with built-in DDoS/griefing guards `--max-unauth-pps-per-ip` & `--max-rooms-per-ip`), or run `relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom` on Windows. See [Relay Hosting Guide](RELAY_HOSTING.md).
 
 ### 2. Direct LAN / VPN Host (No Room Code)
-- **Custom Display Name:** Edit **`Display Name`** directly on the top-level **`Online`** menu (right below `Region`, persisted automatically to `menyooConfig.ini`) so friends see your custom name instead of `Player`.
-- **LAN (Same Wi-Fi / Ethernet):** Host clicks **`Direct LAN / VPN Host (No Room Code)`** (`Host Lobby`). Friends join from **`Nearby LAN Hosts`** (auto-discovered on UDP `27016`) or by entering the host's local IP.
-- **Radmin VPN, ZeroTier, Hamachi, or Tailscale:** Connect everyone to the same virtual LAN; Host starts a lobby and friends connect directly using the host's virtual IP (`<ip>:7788` or custom port for direct join, or `<ip>:27019` as a Custom relay). Automatic IPv4 virtual-NIC detection, dual-stack socket draining, NAT port-drift rebinding, and a 30-second join streaming grace prevent mid-join disconnects.
+- **Automatic Per-NIC LAN & VPN Discovery:** Every hosted session emits `MYCB` v2 beacons across every active IPv4 subnet (Wi-Fi, Ethernet, Radmin, ZeroTier) plus IPv6 multicast `ff02::1:27016`. Friends simply open **`Public & LAN Lobbies`** and click your `[LAN]` lobby in 1 click — zero IP typing needed!
+- **Radmin VPN, ZeroTier, Hamachi, or Tailscale:** Connect everyone to the same virtual LAN and join directly from **`Public & LAN Lobbies`** or **`Join by Code`** (`<ip>:7788` for direct join, or `<ip>:27019` as a Custom relay). Automatic per-NIC IPv4 advertising, dual-stack socket draining, NAT port-drift rebinding, and a 30-second join streaming grace prevent mid-join disconnects.
 
-### 3. Direct Internet / Port Forwarding
-- Forward **UDP `7788`** (gameplay), **UDP `27016`** (optional discovery), and **UDP `27019`** (self-hosted relay), or connect directly over IPv6 `[addr]:7788`.
-- **Windows Firewall:** Run **`Install-Menyoo.cmd`** and press **`[5]`** to allow UDP `7788`, `27016`, and `27019` (removed automatically on uninstall).
+### 3. Direct Internet / Port Forwarding & Firewall
+- Forward **UDP `7788`** (gameplay), **UDP `27016–27018`** (LAN/P2P discovery), and **UDP `27019–27020`** (self-hosted relay / Alt STUN), or connect directly over Global IPv6 `[addr]:7788` (or let built-in UPnP IGD / NAT-PMP map it automatically!).
+- **Windows Defender Firewall:** `Install-Menyoo.cmd` automatically configures the **`Menyoo DX12 Co-Op UDP`** inbound rule (`UDP 7788,27016-27020`, `Private` & `Domain` profiles) in `Online` / `Both` modes when elevated (or run **`Install-Menyoo.cmd`** -> **`[5]`** anytime; removed automatically on uninstall).
 
 ## Relay Server CLI
 
@@ -27,8 +26,8 @@ The networking protocol (`crates/menyoo-mp-proto`, including the C99 cross-play 
 # Windows (default UDP port 27019)
 .\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --region custom
 
-# Dual-stack IPv4 + IPv6 with optional secondary STUN port
-.\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --bind-v6 [::]:27019 --stun-port 27020 --region custom
+# Dual-stack IPv4 + IPv6 with secondary STUN port and DDoS/abuse caps
+.\relay\menyoo-relay.exe --bind 0.0.0.0:27019 --bind-v6 [::]:27019 --stun-port 27020 --max-unauth-pps-per-ip 25 --max-rooms-per-ip 4 --region custom
 ```
 
 For Ubuntu 24.04 systemd + UFW VPS deployment, see [Relay Hosting Guide](RELAY_HOSTING.md).
@@ -37,11 +36,11 @@ For Ubuntu 24.04 systemd + UFW VPS deployment, see [Relay Hosting Guide](RELAY_H
 
 - **Public Lobbies Browser (`Browse Public Lobbies`):** Mark lobbies **Public** or **Private**, set a custom lobby name, configure **`2–16` max players** (default `8`), and refresh or join open rooms in 1 click.
 - **Fair Play & Host Moderation:** Toggle **`Fair Play (Disable God Mode in Lobby)`** to enforce fair PvP automatically (your local toggles restore cleanly when leaving the lobby), track per-player **`K/D`** and **`RTT ms`** on the live scoreboard, and moderate lobbies with **`Kick`** and **`Ban IP`**.
-- **Free-Roam Multiplayer HUD (Multi-Rect 4K GPU Accelerated, Toggleable in `[coop]`):**
-  - **Top-Center Session Bar:** Shows `PUBLIC/PRIVATE N/M • Lobby Name • FAIR PLAY • Players • RTT ms`.
+- **Free-Roam Multiplayer HUD (Lock-Free Atomic Snapshot + Multi-Rect 4K GPU Accelerated, Toggleable in `[coop]`):**
+  - **Single-Line Top-Center Session Pill:** Renders `HOST · K7M-9P2 · 3/8 · Direct 18ms` (with live transport tier badge: `LAN`, `IPv6`, `Direct`, or `Relay`) from a lock-free atomic HUD snapshot (`0` 1-frame nametag/minimap/pill blinks, `0.00 ms` offline).
   - **Minimap Player Blips:** Renders colored player circles, vehicle diamonds, and host rings accurately inside the bottom-left minimap.
   - **Live Killfeed:** Top-right killfeed pills displaying weapon and headshot kills cleanly.
-- **Story Mode Co-Op (`Online -> Story Mode Co-Op`):** Syncs host mission objectives, wanted level, and shared mission-enemy damage, pauses forced warps/PvP during cutscenes so story scripts stay stable, and adds **`Vote Skip Cutscene`**.
+- **1:1 Story Mode Co-Op Engine (`Session Mode -> Story Co-Op`):** Enumerates active mission-owned enemies and mission vehicles directly from the script entity handler pool (`WORLD_ENT_FLAG_MISSION` priority), seamlessly binds Guest #1 onto the live deuteragonist partner character outside cutscenes (automatically yielding control back during cutscenes — zero duplicate partners!), and plays native in-engine cutscenes in lockstep (`MYCP` v3 + C99 header parity), alongside shared mission-enemy damage and **`Vote Skip Cutscene`**.
 - **PvP & Quick Actions:** Toggle **`Friendly Fire`** for live weapon damage and ragdolls between players; use **`Auto-Teleport to Host on Join`**, **`Summon All Friends Here`**, and **`Teleport to Friend`**. Walk up to any friend's car and press your normal enter-vehicle button (**`F`** / **`Y`** / **`Triangle`**) to ride passenger and press it again to step out — zero menu toggles needed!
 - **Party Modes (`Online -> Party Modes`):** **`Chaos Together (Synced)`**, **`Waypoint Street Race`**, **`Car Sumo / Infected Tag`**, and **`Sync Spooner Stunt Map to Friends`**.
 - **Chat & Compass:** Press **`T`** anytime while connected for live text chat. Screen-edge arrows point toward friends, mission objectives, and race finishes.
@@ -49,7 +48,7 @@ For Ubuntu 24.04 systemd + UFW VPS deployment, see [Relay Hosting Guide](RELAY_H
 
 ## Stability, High-Latency Desync & Performance
 
-- **High-Latency Desync & `#52` Fixes:** Live RTT measurement (`RLY_PING` / `RLY_PONG`) feeds an adaptive jitter buffer (`55–260 ms`), Cubic Hermite spline interpolation, damped extrapolation (`<= 180 ms`), and smooth spring-damper convergence (`<= 12 m`). Remote players animate walking and running natively up to `12 m` (eliminating statue sliding), stay visible with periodic physics/portal tracker refreshes and outfit guards (eliminating invisible peers), and seat-warp reliably with stationary vehicle hold (eliminating vehicle-inside-ped clipping).
+- **Zero-Flicker Physics, Clone Lockdown & Adaptive Bandwidth:** Real wall-clock `dt_s` drives smooth world-space PD angular-velocity tracking (`0.08 rad` deadband) and reverse-vs-brake decoding for remote vehicles (with automatic boat & guest-vehicle deduplication so boarding a friend's craft never spawns a duplicate!), smooth dead-reckoning world-sync with `2.5 s` wall-clock TTL and an `O(N)` vehicle cache, 34 config flags + per-tick reset flags keeping local AI from fighting remote players, distance-tiered TX pacing (`40 / 30 / 15 / 4 Hz`), and a lock-free atomic HUD snapshot (`0` blinks).
 - **Crash-Hardened 60 Hz Sync:** Live-pool guards protect every remote vehicle, player, seat, damage, and ragdoll update, paired with a 250 m streaming bubble and safe player-detach before removing ride-along vehicles.
 - **Smooth Remote Players & Visible Peer Vehicles:** Remote characters and vehicles use immediate join state bursts, guaranteed-resident streaming fallback models with seamless hot-upgrade once custom models finish loading, stale-entity auto-recovery, unlocked doors with non-jackable friend drivers, backward-compatible door/hood/trunk open-state sync (preserved even after a friend parks and exits), and seamless natural **`F`** / **`Y`** / **`Triangle`** passenger entry and exit.
 - **Reliable PvP & Unkillable God Mode:** Host **`Friendly Fire`** state syncs cleanly to clients with reliable deduplicated hit packets and death/respawn state sync, while enabling **God Mode** blocks incoming PvP hits and lethal bypasses cleanly (unless **Fair Play** disables God Mode in that lobby).
@@ -63,5 +62,5 @@ For Ubuntu 24.04 systemd + UFW VPS deployment, see [Relay Hosting Guide](RELAY_H
 | :--- | :--- |
 | Player position, stance (stand/crouch/prone), aiming, ragdoll, skins & outfits | **Independent:** Wanted Level / Stars, Cash / Bank, Weapons / Ammo Loadout & Personal Vehicles (in Free-Roam) |
 | Live vehicles (HD LOD0 models, steering, lights, sirens, doors, paint, mods, multi-seat passengers) | Breakable props, interior doors & local weather particles |
-| Shared proximity traffic, nearby NPCs, time of day & weather (ON by default) | Automatic cutscene triggers on clients |
+| Shared proximity traffic, nearby NPCs, mission entities, live partner takeover, native lockstep cutscenes, time of day & weather | Breakable props, interior doors & local weather particles |
 | PvP weapon fire & damage (`Friendly Fire`), `T` chat, compass, street races, Chaos Together, Infected Tag & shared Spooner maps | Built-in voice chat (use Discord alongside `T` chat) |
