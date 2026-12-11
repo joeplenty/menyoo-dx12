@@ -6,12 +6,13 @@ This guide covers common setup, mod-coexistence, controller, and Co-Op networkin
 
 Menyoo DX12 works cleanly alongside OptiScaler, ReShade, DLSS 5, camera mods, and other `dxgi.dll` overlays:
 
-### OptiScaler — All 3 Verified Coexistence Modes
-> **Important:** OptiScaler ONLY activates under its 9 supported filenames (`dxgi.dll`, `OptiScaler.dll`, `OptiScaler.asi`, `d3d12.dll`, `version.dll`, `winmm.dll`, `dbghelp.dll`, `winhttp.dll`, `wininet.dll`). **Never** rename OptiScaler to `dxgi_chain.dll` or `dxgi_optiscaler.dll` — OptiScaler refuses those names!
+### OptiScaler, Streamline FG, ReShade & DLSS 5 — All 4 Verified Coexistence Modes
+> **Important:** OptiScaler ONLY activates under its 9 supported filenames (`dxgi.dll`, `OptiScaler.dll`, `OptiScaler.asi`, `d3d12.dll`, `version.dll`, `winmm.dll`, `dbghelp.dll`, `winhttp.dll`, `wininet.dll`), and Streamline Frame Generation requires OptiScaler to stay named **`dxgi.dll`**. **Never** rename OptiScaler to `dxgi_chain.dll` or `dxgi_optiscaler.dll`!
 
-1. **Recommended (Auto-Configured by `Install-Menyoo.cmd`):** Leave OptiScaler as `dxgi.dll`, then run **`Install-Menyoo.cmd`** (`[1]` Trainer, `[2]` Online Co-Op, or `[3]` Both). The installer detects OptiScaler automatically, renames it to **`OptiScaler.dll`** beside Menyoo's `dxgi.dll` (and auto-heals any legacy `dxgi_chain.dll` / `dxgi_optiscaler.dll` OptiScaler file on upgrade!), and Menyoo auto-loads `OptiScaler.dll` (or `OptiScaler.asi`) cleanly on startup. `Uninstall-Menyoo.cmd` restores `OptiScaler.dll` back to `dxgi.dll`. *(Even 3-way `Menyoo dxgi.dll + ReShade dxgi_chain.dll + OptiScaler.dll` works side by side!)*
-2. **Alternative System Proxy:** Keep Menyoo as `dxgi.dll` and rename OptiScaler to **`version.dll`**, **`d3d12.dll`**, **`winmm.dll`**, **`dbghelp.dll`**, **`winhttp.dll`**, or **`wininet.dll`**.
-3. **OptiScaler Primary (`dxgi.dll`):** Keep OptiScaler as `dxgi.dll` and place Menyoo as **`dxgi-original.dll`**, **`plugins\dxgi.dll`**, or **`mods\MenyooDX12.dll`** (with `menyooStuff\` in the runner root folder).
+1. **Recommended — `version.dll` Proxy Mode (Zero `dxgi.dll` Touch — Best for OptiScaler + Streamline FG / ReShade / DLSS 5):** Leave OptiScaler, ReShade, or DLSS 5 untouched as `dxgi.dll`, then run **`Install-Menyoo.cmd`** and pick **`[1] Install Menyoo as 'version.dll'`** (or pass `-ProxyName version` on the CLI). Menyoo exports all 17 Windows `System32\version.dll` APIs and activates `mode=version-proxy`, auto-updates via NTFS hot-swap, and verifies its binary marker on uninstall so non-Menyoo `version.dll` and coexisting `dxgi.dll` files are never touched!
+2. **Side-by-Side `OptiScaler.dll` (Drop-In `dxgi.dll` Mode):** Pick **`[2] Install Menyoo as 'dxgi.dll'`** — the installer renames OptiScaler to **`OptiScaler.dll`** beside Menyoo's `dxgi.dll` (and auto-heals any legacy `dxgi_chain.dll` / `dxgi_optiscaler.dll` OptiScaler file on upgrade!), and Menyoo auto-loads `OptiScaler.dll` (or `OptiScaler.asi`) on startup. `Uninstall-Menyoo.cmd` restores `OptiScaler.dll` back to `dxgi.dll`. *(Even 3-way `Menyoo dxgi.dll + ReShade dxgi_chain.dll + OptiScaler.dll` works side by side!)*
+3. **Alternative System Proxy:** Keep Menyoo as `dxgi.dll` and rename OptiScaler to **`d3d12.dll`**, **`winmm.dll`**, **`dbghelp.dll`**, **`winhttp.dll`**, or **`wininet.dll`**.
+4. **OptiScaler Primary (`dxgi.dll`) + `mods\` Folder:** Keep OptiScaler as `dxgi.dll` and place Menyoo as **`mods\MenyooDX12.dll`**, **`dxgi-original.dll`**, or **`plugins\dxgi.dll`** (with `menyooStuff\` in the runner root folder).
 
 ### ReShade & Other `dxgi.dll` Mods — Automatic `dxgi_chain.dll` Chaining
 1. Install **ReShade** (or your camera/other `dxgi.dll` mod) first so its `dxgi.dll` sits next to your DirectX 12 `.exe`.
@@ -48,7 +49,7 @@ If a third-party XInput/HID controller causes startup crashes, hot-plug freezes,
 
 ## 4. Co-Op Quick-Join, Zero-Config Hosting & Firewall
 
-- **Zero External Tunnels Needed:** Open **`Main Menu -> Online`** and click **`Host Session`** — Menyoo automatically runs the 4-tier waterfall (Official Public Relay `147.224.15.4:27019` + Alt STUN `:27020`, UPnP IGD, NAT-PMP, Global IPv6, and per-NIC `MYCB` v2 LAN beacons) and copies your 6-character invite code automatically. Friends click **`Join by Code`** (with instant clipboard auto-peek) or join in 1 click from **`Public & LAN Lobbies`**.
+- **Zero External Tunnels Needed:** Open **`Main Menu -> Online`** and click **`Host Session`** — Menyoo automatically runs the 4-tier waterfall (Official Public Relays **US-West `147.224.15.4:27019`** & **EU-Central Frankfurt `130.61.47.123:27019`**, both with Alt STUN `:27020`, picking the lowest-ping region automatically, plus UPnP IGD, NAT-PMP, Global IPv6, and per-NIC `MYCB` v2 LAN beacons) and copies your 6-character invite code automatically. Friends click **`Join by Code`** (with instant clipboard auto-peek) or join in 1 click from **`Public & LAN Lobbies`**.
 - **Windows Defender Firewall:** `Install-Menyoo.cmd` automatically configures the **`Menyoo DX12 Co-Op UDP`** inbound rule (`UDP 7788,27016-27020`, `Private` & `Domain` profiles) in `Online` / `Both` modes when elevated (or run **`Install-Menyoo.cmd`** -> **`[5]`** anytime; removed automatically on uninstall). If connections time out, verify your antivirus or router firewall allows outbound UDP on port **`27019`** (or your custom relay port). See [Multiplayer Guide](MULTIPLAYER.md) and [Relay Hosting Guide](RELAY_HOSTING.md).
 
 ## 5. Menu Doesn't Open, Missing `dxgi.dll` or Missing Catalog Names

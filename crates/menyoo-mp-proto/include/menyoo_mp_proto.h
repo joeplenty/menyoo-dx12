@@ -173,6 +173,7 @@ extern "C" {
 #define MYCP_EVT_CUTSCENE_START        10u
 #define MYCP_EVT_CUTSCENE_SYNC         11u
 #define MYCP_EVT_CUTSCENE_END          12u
+#define MYCP_EVT_VEH_RADIO             13u
 #define MYCP_EVT_QCHAT_MAX_SENDER      12u
 #define MYCP_EVT_QCHAT_MAX_TEXT        48u
 
@@ -533,6 +534,10 @@ typedef struct mycp_event_t {
         struct {
             uint32_t scene_hash;
         } cutscene_end;
+        struct {
+            uint32_t station_hash;
+            uint32_t veh_net_id;
+        } veh_radio;
     } data;
 } mycp_event_t;
 
@@ -1321,6 +1326,12 @@ static inline size_t mycp_event_encode(const mycp_event_t *evt, uint8_t *out_buf
         if (out_cap < 12u + plen) return 0u;
         mycp_put_u32_le(out_buf + 12, evt->data.cutscene_end.scene_hash);
         break;
+    case MYCP_EVT_VEH_RADIO:
+        plen = 8u;
+        if (out_cap < 12u + plen) return 0u;
+        mycp_put_u32_le(out_buf + 12, evt->data.veh_radio.station_hash);
+        mycp_put_u32_le(out_buf + 16, evt->data.veh_radio.veh_net_id);
+        break;
     default:
         return 0u;
     }
@@ -1445,6 +1456,11 @@ static inline bool mycp_event_decode(const uint8_t *buf, size_t len, mycp_event_
         if (plen < 4u) return false;
         out_evt->data.cutscene_end.scene_hash = mycp_get_u32_le(buf + 12);
         return out_evt->data.cutscene_end.scene_hash != 0u;
+    case MYCP_EVT_VEH_RADIO:
+        if (plen < 8u) return false;
+        out_evt->data.veh_radio.station_hash = mycp_get_u32_le(buf + 12);
+        out_evt->data.veh_radio.veh_net_id = mycp_get_u32_le(buf + 16);
+        return true;
     default:
         return false;
     }

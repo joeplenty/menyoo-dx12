@@ -2,7 +2,7 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v4.0.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v4.0.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
    - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
    - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
@@ -17,8 +17,11 @@ To uninstall, run **`Uninstall-Menyoo.cmd`**. It removes `dxgi.dll`, `Update-Men
 
 ## 2. Multi-Launcher Compatibility
 
-Menyoo DX12 supports two install methods so it works across any DirectX 12 game or third-party launcher:
+Menyoo DX12 supports three install methods from the same universal binary so it works cleanly across any DirectX 12 game or third-party launcher:
 
+- **`version.dll` Coexistence Mode (Recommended Alongside OptiScaler + Streamline FG / ReShade / DLSS 5):**
+  - The same compiled Menyoo binary exports all 17 Windows `System32\version.dll` APIs and automatically activates `mode=version-proxy` when installed as **`version.dll`** — leaving OptiScaler, Streamline Frame Generation, ReShade, or DLSS 5 completely untouched as **`dxgi.dll`**!
+  - Whenever `Install-Menyoo.cmd` detects an existing third-party `dxgi.dll`, it recommends installing Menyoo as **`version.dll`** (or pass `-ProxyName version` on the CLI). `Update-Menyoo.cmd` hot-swaps `version.dll` in place, and `Uninstall-Menyoo.cmd` verifies Menyoo's binary marker before removal so non-Menyoo `version.dll` and coexisting `dxgi.dll` files are never touched.
 - **Drop-In `dxgi.dll` (via `Install-Menyoo.cmd`):**
   - Checks for prebuilt `dxgi.dll` immediately before scanning folders and auto-diagnoses 3 common setup issues: running directly inside an unextracted `.zip`, antivirus / Windows Defender quarantine (with exact 3-step Restore instructions), or downloading GitHub's `Code -> Download ZIP` source archive instead of the Release ZIP.
   - Uses pure generic PE `d3d12.dll`/`dxgi.dll` import and Agility SDK `D3D12Core.dll` scanning across all DirectX 12 runners: skips GUI wrapper launchers (`*launcher.exe`, `*setup.exe`), detects `\bin\` subfolders, redirects out of `D3D12\` Agility SDK subfolders up to the parent runner folder, auto-discovers DirectX 12 engine builds across `Desktop`, `Downloads`, `Documents`, `Games`, `LAUNCHERS`, `%LOCALAPPDATA%` (including `%LOCALAPPDATA%\Programs\`), `%APPDATA%`, and running DX12 processes, and blocks accidental installs into raw game-data folders (`MicrosoftGame.Config` / `*.rpf`).
@@ -27,7 +30,7 @@ Menyoo DX12 supports two install methods so it works across any DirectX 12 game 
   - Preserves any existing `dxgi.dll` automatically:
     - **OptiScaler:** Renamed safely to **`OptiScaler.dll`** (never `dxgi_chain.dll` or `dxgi_optiscaler.dll`, which OptiScaler refuses!) so Menyoo DX12 auto-loads `OptiScaler.dll` side by side on startup — and auto-heals any legacy misnamed `dxgi_chain.dll` / `dxgi_optiscaler.dll` OptiScaler file on upgrade! `Uninstall-Menyoo.cmd` restores `OptiScaler.dll` back to `dxgi.dll`.
     - **ReShade / Camera / Ultrawide / Other Mods:** Preserved as **`dxgi_chain.dll`** and chained automatically on startup, while checking your monitor aspect ratio so dormant `ultrawide\dxgi.dll` subfolders are **never** recommended for chaining on standard `16:9` displays (`#23` — avoids map misalignment).
-    - **All 3 Verified OptiScaler Coexistence Modes:** (1) *Recommended (auto-configured by installer):* Menyoo `dxgi.dll` + **`OptiScaler.dll`** (or **`OptiScaler.asi`**); (2) *Alternative system proxy:* Menyoo `dxgi.dll` + OptiScaler as `version.dll`, `d3d12.dll`, `winmm.dll`, `dbghelp.dll`, `winhttp.dll`, or `wininet.dll`; (3) *OptiScaler primary:* OptiScaler `dxgi.dll` + Menyoo as **`dxgi-original.dll`**, **`plugins\dxgi.dll`**, or **`mods\MenyooDX12.dll`**.
+    - **All 4 Verified OptiScaler / ReShade / DLSS Coexistence Modes:** (1) *Recommended (zero `dxgi.dll` touch — best for OptiScaler + Streamline FG):* Keep OptiScaler/ReShade/DLSS as `dxgi.dll` and install Menyoo as **`version.dll`** (offered automatically by `Install-Menyoo.cmd` or via `-ProxyName version`); (2) *Side-by-side `OptiScaler.dll`:* Menyoo `dxgi.dll` + **`OptiScaler.dll`** (or **`OptiScaler.asi`**); (3) *Alternative system proxy:* Menyoo `dxgi.dll` + OptiScaler as `d3d12.dll`, `winmm.dll`, `dbghelp.dll`, `winhttp.dll`, or `wininet.dll`; (4) *Mods folder:* Keep `dxgi.dll` untouched and place Menyoo as **`mods\MenyooDX12.dll`**, **`dxgi-original.dll`**, or **`plugins\dxgi.dll`**.
   - Guards launcher `.ps1` scripts in the target and parent folders that try to delete `dxgi.dll` on boot — preserving UTF-16 BOM or writing UTF-8 with BOM for Windows PowerShell 5.1 safety, auto-healing previously patched BOM-less scripts, running mandatory post-write AST verification with automatic `.menyoo.bak` rollback on error — and warns if a `.bat`/`.cmd` script deletes `dxgi.dll`.
 - **`mods\` Folder Mode (No `dxgi.dll` Needed — Great for ReShade / OptiScaler / DLSS 5):**
   - Copy and rename `dxgi.dll` to **`menyoo.dll`** (or **`MenyooDX12.dll`**) inside your runner's `mods\` folder.
@@ -48,8 +51,11 @@ Valid names include `F4`, `F5`, `F6`, `F7`, `F8`, `F9`, `F10`, `Insert`, or Wind
 ## 3. Command-Line Install (Optional)
 
 ```powershell
-# Install into a game or runner folder (-Mode: trainer | online | both; optional -WithChaosPack)
+# Install into a game or runner folder (-Mode: trainer | online | both; optional -ProxyName: dxgi | version | mods; optional -WithChaosPack)
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode both -GameDir "C:\Path\To\YourGame"
+
+# Install as version.dll alongside OptiScaler / Streamline FG / ReShade (leaves existing dxgi.dll untouched!)
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode both -ProxyName version -GameDir "C:\Path\To\YourGame"
 
 # Install Trainer with optional Chaos & Fun Pack addon
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Mode trainer -WithChaosPack -GameDir "C:\Path\To\YourGame"

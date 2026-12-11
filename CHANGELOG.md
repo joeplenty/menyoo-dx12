@@ -2,6 +2,29 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.0.1] — 2026-12-11 — Complete Phone Banking & Cash Caps Overhaul (`GH #89`/`#79`/`#82`/`#90`), Official EU Frankfurt Relay, Universal `version.dll` Proxy Coexistence, 5-Row `Online` Hub, Co-Op Seat/Radio Sync & Community Fixes
+
+- **Complete Phone Banking & Cash Caps Overhaul (`GH #89`, `#79`, `#82`, `#90`):**
+  - Fixed per-protagonist shared-inventory banking dedupe and container creation (parent-pointer grouping instead of destructive cross-protagonist skipping) so **both protagonists** cleanly receive independent Checking and Family Savings containers and Tier-1 caps — eliminating `$0 / Limit $0K / Goal $0K` and stuck `Limit $10K` / `Max Balance Reached` states!
+  - Fixed live account cap readouts to query the active protagonist's primary inventory directly (combining Checking + Wallet slots and preserving `Unlimited` caps cleanly).
+  - Added full patch, backup, and repair support for the engine's master capacity override table alongside the exact **24-leaf vanilla catalog** so `Repair Overflowed Cash Caps` heals poisoned saves back to exact vanilla chapter limits when `Unlock Cash Caps` is OFF (or the chosen custom cap `<= $25M` when ON).
+  - **Zero Unsolicited Auto-Uncap (`GH #90`):** Adding or setting cash now strictly respects vanilla caps whenever **`Unlock Cash Caps (Spendable)`** is OFF (never mutating bank caps on clean vanilla saves or cash edits!), and **`Reset All to Vanilla`** / toggling **`Unlock Cash Caps`** OFF cleanly restores exact vanilla limits and persists `keep_custom_cash_caps = false`.
+- **Official EU-Central (Frankfurt) Public Relay (`130.61.47.123:27019` + Alt STUN `:27020`):**
+  - Deployed a second DDoS-hardened official public relay in EU-Central (Frankfurt) alongside US-West (`147.224.15.4:27019` + `:27020`); **`Auto`** now probes both US and EU relays in parallel to pick the lowest-ping region automatically with seamless cross-region Room Code joining!
+- **Universal `version.dll` Proxy Coexistence Mode:**
+  - Exported all 17 standard Windows `System32\version.dll` APIs from the same compiled Menyoo binary with automatic `mode=version-proxy` late-attach DXGI/D3D12 hooking — keeping **OptiScaler + Streamline Frame Generation**, **ReShade**, and **DLSS** mods completely untouched as `dxgi.dll`!
+  - Upgraded `scripts/install.ps1` (`-ProxyName version`, interactive recommendation when third-party `dxgi.dll` is detected, `Find-InstalledMenyooDirs`, NTFS hot-swap `Update-Menyoo.cmd`, and binary-marker-verified `Uninstall-Menyoo.cmd` so non-Menyoo `version.dll` and coexisting `dxgi.dll` files are never touched).
+- **Co-Op Polish, Ultra-Clean 5-Row `Online` Hub & `5,239 × 8 = 41,912` Language Parity:**
+  - Streamlined the root `Online` menu to **5 clean rows** (`Host Session`, `Join by Code`, `Public & LAN Lobbies`, `Players & Teleport`, `Session Options`), retiring the redundant `Story Co-Op` toggle & submenu (everything syncs 1:1 automatically!).
+  - Fixed `Session Status` total-player count (`HOST · 2/8`), fixed duplicate protagonist clone conga-line & invisible remote player bugs, added conflict-free passenger seat alignment around Story NPCs, and added live **vehicle radio station sync** (`EVT_VEH_RADIO` + C99 header parity), with all **8/8** language packs updated to **`5,239` keys × 8 = `41,912` entries** (`0` untranslated).
+- **Community Bug Fixes (All Live 4K Verified):**
+  - **Motorcycles in Manual Transmission:** Added native motorcycle first-forward-gear handling (`M1..M6`) with clean gear clamping and restoration on exit/toggle OFF.
+  - **`GH #86` Custom 3rd-Person Camera Aim Support:** Custom 3rd-Person Camera now stays smoothly active during regular over-the-shoulder aiming while continuing to auto-pause smoothly on R3 weapon scopes, ATMs/scripted cameras, open phone, and cutscenes.
+  - **`GH #32` C4 Detonation & Gas Can Pour/Ignite:** Added protected-zone spatial-volume bit bypass so C4 detonation and Gas Can pour/ignite work cleanly inside protected zones when **`Weapons Anywhere`** is enabled.
+  - **`#ticket-0016` / `#ticket-0019` Head + Hair Closet, Barber & Item-Wheel Lock:** Expanded grooming lock across 16 head/face/hair categories (replace-mode head restoration + post-settle Saved Outfit face refresh) so closets, barber shops, and item-wheel gear never reset custom heads or hair.
+
+---
+
 ## [4.0.0] — 2026-12-10 — Complete Multiplayer & 1:1 Story Co-Op Overhaul, Zero-Config Local Hosting, 6-Row Co-Op UI, Pre-Collision Custom 3P Camera (`GH #86`), Live Gym Phone App Sync (`GH #83`), NTFS Hot-Swap Updater (`GH #88`) & Wine/Proton/Overlay Hardening
 
 - **Zero-Flicker Multiplayer Physics, Clone Ped Lockdown & Lock-Free HUD Overhaul:**

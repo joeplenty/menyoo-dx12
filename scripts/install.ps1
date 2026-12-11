@@ -19,6 +19,8 @@ param(
     [string]$InstallDir = "",
     [ValidateSet("", "trainer", "online", "both")]
     [string]$Mode = "",
+    [ValidateSet("", "dxgi", "version", "mods")]
+    [string]$ProxyName = "",
     [switch]$WithChaosPack,
     [switch]$Interactive,
     [switch]$Uninstall,
@@ -31,7 +33,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v4.0.0"
+$SCRIPT_VERSION = "v4.0.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -405,7 +407,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v4.0.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v4.0.1-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -414,7 +416,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v4.0.0-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v4.0.1-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -1239,12 +1241,13 @@ function Get-ThirdPartyDxgiKind([string]$DllPath, [string]$TargetDir) {
                 if ($parts.Count -gt 0) { $desc = ($parts -join " / ").Trim() }
                 if ($meta -match '(?i)reshade') { $kind = "ReShade" }
                 elseif (($meta -match '(?i)optiscaler') -or ($vi.OriginalFilename -ieq "OptiScaler.dll")) { $kind = "OptiScaler" }
+                elseif ($meta -match '(?i)streamline|dlss|sl\.interposer') { $kind = "Streamline / DLSS" }
                 elseif ($meta -match '(?i)ultrawide|aspect') { $kind = "Ultrawide" }
             }
         } catch {}
         if ($kind -eq "Third-Party") {
             try {
-                $fs = [System.IO.File]::Open($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                $fs = [System.IO.File]::Open($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
                 try {
                     $maxLen = [int][math]::Min($fs.Length, 262144)
                     $buf = New-Object byte[] $maxLen
@@ -1253,6 +1256,7 @@ function Get-ThirdPartyDxgiKind([string]$DllPath, [string]$TargetDir) {
                         $txt = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
                         if ($txt -match '(?i)ReShade(\.ini|64|FX|::)') { $kind = "ReShade" }
                         elseif ($txt -match '(?i)OptiScaler(\.ini|::|_)|nvngx_dlssg') { $kind = "OptiScaler" }
+                        elseif ($txt -match '(?i)sl\.interposer|Streamline|nvngx_dlss') { $kind = "Streamline / DLSS" }
                     }
                 } finally { $fs.Dispose() }
             } catch {}
@@ -1265,6 +1269,8 @@ function Get-ThirdPartyDxgiKind([string]$DllPath, [string]$TargetDir) {
         } elseif ((Test-Path -LiteralPath (Join-Path $TargetDir "OptiScaler.ini") -PathType Leaf) -or
                   (Test-Path -LiteralPath (Join-Path $TargetDir "nvngx.ini") -PathType Leaf)) {
             $kind = "OptiScaler"
+        } elseif (Test-Path -LiteralPath (Join-Path $TargetDir "sl.interposer.dll") -PathType Leaf) {
+            $kind = "Streamline / DLSS"
         }
     }
     if (-not $desc -and $kind -ne "Third-Party") { $desc = $kind }
@@ -2036,123 +2042,247 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
         throw "Could not find dxgi.dll."
     }
     $dstDll = Join-Path $Dir "dxgi.dll"
+    $verDll = Join-Path $Dir "version.dll"
+    $modsDir = Join-Path $Dir "mods"
+    $modsDll = Join-Path $modsDir "MenyooDX12.dll"
     $chainDll = Join-Path $Dir "dxgi_chain.dll"
     $optiDll = Join-Path $Dir "OptiScaler.dll"
     $origDll = Join-Path $Dir "dxgi_orig.dll"
     $stuff = Join-Path $Dir "menyooStuff"
     $marker = Join-Path $stuff ".menyoo_dxgi_installed"
+    $verMarker = Join-Path $stuff ".menyoo_version_installed"
+    $modsMarker = Join-Path $stuff ".menyoo_mods_installed"
     $thirdPartyChainMark = Join-Path $stuff ".menyoo_chained_from_thirdparty_dxgi"
     $optiRenamedMark = Join-Path $stuff ".menyoo_renamed_optiscaler_from_dxgi"
 
-    # Clean up any accidental self-backup / self-chain of an older Menyoo dxgi.dll from a prior manual install.
-    $bak = "$dstDll.bak"
-    if ((Test-Path -LiteralPath $bak) -and (Test-IsMenyooProxyDll $bak)) {
-        Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
-        Write-Host "[Upgrade] Removed stale Menyoo self-backup: $bak" -ForegroundColor Yellow
-    }
-    if ((Test-Path -LiteralPath $chainDll) -and (Test-IsMenyooProxyDll $chainDll)) {
-        Remove-Item -LiteralPath $chainDll -Force -ErrorAction SilentlyContinue
-        Write-Host "[Upgrade] Removed stale Menyoo self-chain DLL: $chainDll" -ForegroundColor Yellow
-    }
-    if ((Test-Path -LiteralPath $origDll) -and (Test-IsMenyooProxyDll $origDll)) {
-        Remove-Item -LiteralPath $origDll -Force -ErrorAction SilentlyContinue
-        Write-Host "[Upgrade] Removed stale Menyoo self-orig DLL: $origDll" -ForegroundColor Yellow
+    # Determine target proxy filename (`dxgi.dll`, `version.dll`, or `mods\MenyooDX12.dll`).
+    $existingProxyRel = Get-InstalledMenyooProxyRelPath $Dir
+    $targetProxyRel = switch ($ProxyName.Trim().ToLowerInvariant()) {
+        "version" { "version.dll" }
+        "mods"    { "mods\MenyooDX12.dll" }
+        "dxgi"    { "dxgi.dll" }
+        default   { if ($existingProxyRel) { $existingProxyRel } else { "dxgi.dll" } }
     }
 
-    # Preserve ANY non-Menyoo dxgi.dll safely so users NEVER lose another mod's dxgi.dll:
-    # - OptiScaler MUST be renamed to `OptiScaler.dll` (OptiScaler rejects `dxgi_chain.dll` / `dxgi_optiscaler.dll`!).
-    # - ReShade, camera, ultrawide, Special K, and other mods chain cleanly via `dxgi_chain.dll`.
+    $dstLockedForRead = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (Test-FileLockedExclusively $dstDll)
+    $hasThirdPartyDxgi = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not $dstLockedForRead) -and (-not (Test-IsMenyooProxyDll $dstDll))
+    $verLockedForRead = (Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-FileLockedExclusively $verDll)
+    $hasThirdPartyVersion = (Test-Path -LiteralPath $verDll -PathType Leaf) -and (-not $verLockedForRead) -and (-not (Test-IsMenyooProxyDll $verDll))
+
+    # When an existing third-party dxgi.dll (OptiScaler / ReShade / Streamline / DLSS / camera) is detected during
+    # interactive install (and user didn't force -ProxyName), offer `version.dll` coexistence as the recommended choice
+    # so OptiScaler + Streamline FG / ReShade / DLSS 5 keep `dxgi.dll` 100% untouched!
+    if ($hasThirdPartyDxgi -and (-not $ProxyName) -and (-not $existingProxyRel) -and $AllowRedirect) {
+        $preKb = 0
+        try {
+            $pfi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
+            if ($pfi) { $preKb = [math]::Round($pfi.Length / 1KB, 1) }
+        } catch {}
+        $preInfo = Get-ThirdPartyDxgiKind $dstDll $Dir
+        $preKind = $preInfo.Kind
+        $preTag  = if ($preInfo.Description) { "$($preInfo.Description) ($preKb KB)" } else { "$preKb KB third-party mod DLL" }
+        Write-Host ""
+        Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($preTag)!" -ForegroundColor Yellow
+        Write-Host "      Keeping $preKind as 'dxgi.dll' preserves Streamline Frame Generation, OptiScaler," -ForegroundColor Green
+        Write-Host "      ReShade, and DLSS 5 with ZERO dxgi.dll conflict." -ForegroundColor Green
+        Write-Host ""
+        if (-not $hasThirdPartyVersion) {
+            Write-Host "      Choose how to install Menyoo DX12 alongside ${preKind}:" -ForegroundColor Cyan
+            Write-Host "        [1] Install Menyoo as 'version.dll' (Recommended -- leaves dxgi.dll 100% untouched!)" -ForegroundColor Green
+            Write-Host "        [2] Install Menyoo as 'dxgi.dll' (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor White
+            Write-Host "        [3] Install into 'mods\MenyooDX12.dll' (leaves dxgi.dll 100% untouched; for runners with a mods\ folder)" -ForegroundColor White
+            Write-Host ""
+            $coexAns = (Read-Host "  Press Enter for [1] version.dll, or enter 1, 2, or 3").Trim()
+            if (-not $coexAns -or $coexAns -eq "1") {
+                $targetProxyRel = "version.dll"
+                Write-Host "  [Coexistence] Installing Menyoo as 'version.dll' (existing $preKind dxgi.dll left 100% untouched!)." -ForegroundColor Green
+            } elseif ($coexAns -eq "3") {
+                $targetProxyRel = "mods\MenyooDX12.dll"
+                Write-Host "  [Coexistence] Installing Menyoo into 'mods\MenyooDX12.dll' (existing $preKind dxgi.dll left 100% untouched!)." -ForegroundColor Green
+            } else {
+                $targetProxyRel = "dxgi.dll"
+            }
+        } else {
+            Write-Host "      Note: A third-party 'version.dll' is also present here (will NOT be overwritten)." -ForegroundColor Yellow
+            Write-Host "        [1] Install Menyoo as 'dxgi.dll' (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor Green
+            Write-Host "        [2] Install into 'mods\MenyooDX12.dll' (leaves dxgi.dll and version.dll 100% untouched)" -ForegroundColor White
+            Write-Host ""
+            $coexAns = (Read-Host "  Press Enter for [1] dxgi.dll, or enter 1 or 2").Trim()
+            if ($coexAns -eq "2") {
+                $targetProxyRel = "mods\MenyooDX12.dll"
+                Write-Host "  [Coexistence] Installing Menyoo into 'mods\MenyooDX12.dll' (existing dxgi.dll left 100% untouched!)." -ForegroundColor Green
+            } else {
+                $targetProxyRel = "dxgi.dll"
+            }
+        }
+        Write-Host ""
+    }
+
+    if (($targetProxyRel -ieq "version.dll") -and $hasThirdPartyVersion) {
+        Write-Host ""
+        Write-Host "  [!] Refusing to overwrite existing third-party '$verDll' (not a Menyoo DX12 proxy DLL)!" -ForegroundColor Red
+        Write-Host "      Re-run with -ProxyName dxgi or -ProxyName mods instead so your existing version.dll is preserved." -ForegroundColor Yellow
+        Write-Host ""
+        exit 1
+    }
+
     $preservedThirdPartyTarget = ""
     $preservedOptiScaler = $false
     $activeThirdPartyHash = ""
-    $dstLockedForRead = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (Test-FileLockedExclusively $dstDll)
-    if ((Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not $dstLockedForRead) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
-        $modKb = 0
-        try {
-            $fi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
-            if ($fi) { $modKb = [math]::Round($fi.Length / 1KB, 1) }
-            $activeThirdPartyHash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
-        } catch {}
-        $modInfo = Get-ThirdPartyDxgiKind $dstDll $Dir
-        $modDesc = $modInfo.Description
-        $modKind = $modInfo.Kind
-        $modTag = if ($modDesc) { "$modDesc ($modKb KB)" } else { "$modKb KB third-party mod DLL" }
+    $installedProxyPath = Join-Path $Dir $targetProxyRel
 
-        if ($modKind -eq "OptiScaler") {
-            if (Test-Path -LiteralPath $optiDll -PathType Leaf) {
-                $sameAsOpti = $false
-                try {
-                    $hOpti = (Get-FileHash -LiteralPath $optiDll -Algorithm SHA256).Hash
-                    $sameAsOpti = ($activeThirdPartyHash -and ($activeThirdPartyHash -ieq $hOpti))
-                } catch {}
-                if (-not $sameAsOpti) {
-                    Copy-Item -LiteralPath $optiDll -Destination "$optiDll.prev.bak" -Force -ErrorAction SilentlyContinue
+    if ($targetProxyRel -ieq "dxgi.dll") {
+        # Clean up any accidental self-backup / self-chain of an older Menyoo dxgi.dll from a prior manual install.
+        $bak = "$dstDll.bak"
+        if ((Test-Path -LiteralPath $bak) -and (Test-IsMenyooProxyDll $bak)) {
+            Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+            Write-Host "[Upgrade] Removed stale Menyoo self-backup: $bak" -ForegroundColor Yellow
+        }
+        if ((Test-Path -LiteralPath $chainDll) -and (Test-IsMenyooProxyDll $chainDll)) {
+            Remove-Item -LiteralPath $chainDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Upgrade] Removed stale Menyoo self-chain DLL: $chainDll" -ForegroundColor Yellow
+        }
+        if ((Test-Path -LiteralPath $origDll) -and (Test-IsMenyooProxyDll $origDll)) {
+            Remove-Item -LiteralPath $origDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Upgrade] Removed stale Menyoo self-orig DLL: $origDll" -ForegroundColor Yellow
+        }
+        # If switching back from a prior Menyoo version.dll or mods\ install, remove ONLY verified Menyoo copies so Menyoo never double-loads.
+        if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) {
+            Remove-Item -LiteralPath $verDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Switch] Removed previous Menyoo version.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+        if ((Test-Path -LiteralPath $modsDll -PathType Leaf) -and (Test-IsMenyooProxyDll $modsDll)) {
+            Remove-Item -LiteralPath $modsDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Switch] Removed previous Menyoo mods\MenyooDX12.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+
+        # Preserve ANY non-Menyoo dxgi.dll safely so users NEVER lose another mod's dxgi.dll:
+        # - OptiScaler MUST be renamed to `OptiScaler.dll` (OptiScaler rejects `dxgi_chain.dll` / `dxgi_optiscaler.dll`!).
+        # - ReShade, camera, ultrawide, Special K, and other mods chain cleanly via `dxgi_chain.dll`.
+        if ($hasThirdPartyDxgi) {
+            $modKb = 0
+            try {
+                $fi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
+                if ($fi) { $modKb = [math]::Round($fi.Length / 1KB, 1) }
+                $activeThirdPartyHash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
+            } catch {}
+            $modInfo = Get-ThirdPartyDxgiKind $dstDll $Dir
+            $modDesc = $modInfo.Description
+            $modKind = $modInfo.Kind
+            $modTag = if ($modDesc) { "$modDesc ($modKb KB)" } else { "$modKb KB third-party mod DLL" }
+
+            if ($modKind -eq "OptiScaler") {
+                if (Test-Path -LiteralPath $optiDll -PathType Leaf) {
+                    $sameAsOpti = $false
+                    try {
+                        $hOpti = (Get-FileHash -LiteralPath $optiDll -Algorithm SHA256).Hash
+                        $sameAsOpti = ($activeThirdPartyHash -and ($activeThirdPartyHash -ieq $hOpti))
+                    } catch {}
+                    if (-not $sameAsOpti) {
+                        Copy-Item -LiteralPath $optiDll -Destination "$optiDll.prev.bak" -Force -ErrorAction SilentlyContinue
+                        Copy-Item -LiteralPath $dstDll -Destination $optiDll -Force
+                    }
+                } else {
                     Copy-Item -LiteralPath $dstDll -Destination $optiDll -Force
                 }
-            } else {
-                Copy-Item -LiteralPath $dstDll -Destination $optiDll -Force
-            }
-            $preservedThirdPartyTarget = $optiDll
-            $preservedOptiScaler = $true
-        } elseif (-not (Test-Path -LiteralPath $chainDll -PathType Leaf)) {
-            Copy-Item -LiteralPath $dstDll -Destination $chainDll -Force
-            $preservedThirdPartyTarget = $chainDll
-        } else {
-            $sameAsChain = $false
-            try {
-                $hChain = (Get-FileHash -LiteralPath $chainDll -Algorithm SHA256).Hash
-                $sameAsChain = ($activeThirdPartyHash -and ($activeThirdPartyHash -ieq $hChain))
-            } catch {}
-            if ($sameAsChain) {
-                $preservedThirdPartyTarget = $chainDll
-            } elseif (Test-Path -LiteralPath $thirdPartyChainMark -PathType Leaf) {
-                # User upgraded their third-party mod's dxgi.dll after a previous Menyoo install:
-                # back up the older dxgi_chain.dll and promote the NEW dxgi.dll into dxgi_chain.dll!
-                Copy-Item -LiteralPath $chainDll -Destination "$chainDll.prev.bak" -Force -ErrorAction SilentlyContinue
+                $preservedThirdPartyTarget = $optiDll
+                $preservedOptiScaler = $true
+            } elseif (-not (Test-Path -LiteralPath $chainDll -PathType Leaf)) {
                 Copy-Item -LiteralPath $dstDll -Destination $chainDll -Force
                 $preservedThirdPartyTarget = $chainDll
             } else {
-                # User manually placed a separate dxgi_chain.dll; keep it intact and back up this dxgi.dll.
-                Copy-Item -LiteralPath $dstDll -Destination $bak -Force
-                $preservedThirdPartyTarget = $bak
+                $sameAsChain = $false
+                try {
+                    $hChain = (Get-FileHash -LiteralPath $chainDll -Algorithm SHA256).Hash
+                    $sameAsChain = ($activeThirdPartyHash -and ($activeThirdPartyHash -ieq $hChain))
+                } catch {}
+                if ($sameAsChain) {
+                    $preservedThirdPartyTarget = $chainDll
+                } elseif (Test-Path -LiteralPath $thirdPartyChainMark -PathType Leaf) {
+                    # User upgraded their third-party mod's dxgi.dll after a previous Menyoo install:
+                    # back up the older dxgi_chain.dll and promote the NEW dxgi.dll into dxgi_chain.dll!
+                    Copy-Item -LiteralPath $chainDll -Destination "$chainDll.prev.bak" -Force -ErrorAction SilentlyContinue
+                    Copy-Item -LiteralPath $dstDll -Destination $chainDll -Force
+                    $preservedThirdPartyTarget = $chainDll
+                } else {
+                    # User manually placed a separate dxgi_chain.dll; keep it intact and back up this dxgi.dll.
+                    Copy-Item -LiteralPath $dstDll -Destination $bak -Force
+                    $preservedThirdPartyTarget = $bak
+                }
             }
+            Write-Host ""
+            if ($modKind -eq "OptiScaler") {
+                Write-Host "  [!] OptiScaler DETECTED IN TARGET FOLDER ($modTag)!" -ForegroundColor Yellow
+                Write-Host "      Preserved OptiScaler safely as: OptiScaler.dll (NOT dxgi_chain.dll -- OptiScaler requires OptiScaler.dll!)" -ForegroundColor Green
+                Write-Host "      Menyoo DX12 auto-loads OptiScaler.dll side by side on startup so BOTH run together cleanly," -ForegroundColor Green
+                Write-Host "      and Uninstall-Menyoo.cmd restores OptiScaler.dll back to dxgi.dll automatically." -ForegroundColor Cyan
+                Write-Host "      Tip: For Streamline FG requiring OptiScaler as dxgi.dll, use -ProxyName version (or run interactively)." -ForegroundColor Cyan
+            } elseif ($modKind -eq "ReShade") {
+                Write-Host "  [!] ReShade DETECTED IN TARGET FOLDER ($modTag)!" -ForegroundColor Yellow
+                Write-Host "      Preserved ReShade safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
+                Write-Host "      Menyoo DX12 will chain-load ReShade automatically on startup so BOTH run together." -ForegroundColor Green
+                Write-Host "      Tip: You can also keep ReShade as dxgi.dll and install Menyoo via -ProxyName version or -ProxyName mods." -ForegroundColor Cyan
+            } else {
+                Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($modTag)!" -ForegroundColor Yellow
+                Write-Host "      Preserved safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
+                Write-Host "      Menyoo DX12 will automatically chain-load it on startup so BOTH mods work together" -ForegroundColor Green
+                Write-Host "      (e.g. camera / ultrawide / ReShade), and Uninstall restores your original dxgi.dll." -ForegroundColor Cyan
+                Write-Host "      Tip: You can also keep dxgi.dll untouched and install Menyoo via -ProxyName version or -ProxyName mods." -ForegroundColor Cyan
+            }
+            Write-Host ""
         }
-        Write-Host ""
-        if ($modKind -eq "OptiScaler") {
-            Write-Host "  [!] OptiScaler DETECTED IN TARGET FOLDER ($modTag)!" -ForegroundColor Yellow
-            Write-Host "      Preserved OptiScaler safely as: OptiScaler.dll (NOT dxgi_chain.dll -- OptiScaler requires OptiScaler.dll!)" -ForegroundColor Green
-            Write-Host "      Menyoo DX12 auto-loads OptiScaler.dll side by side on startup so BOTH run together cleanly," -ForegroundColor Green
-            Write-Host "      and Uninstall-Menyoo.cmd restores OptiScaler.dll back to dxgi.dll automatically." -ForegroundColor Cyan
-        } elseif ($modKind -eq "ReShade") {
-            Write-Host "  [!] ReShade DETECTED IN TARGET FOLDER ($modTag)!" -ForegroundColor Yellow
-            Write-Host "      Preserved ReShade safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
-            Write-Host "      Menyoo DX12 will chain-load ReShade automatically on startup so BOTH run together." -ForegroundColor Green
-            Write-Host "      Tip: If your DX12 runner supports a 'mods\' folder, you can also keep ReShade as dxgi.dll" -ForegroundColor Cyan
-            Write-Host "           and copy Menyoo's dxgi.dll into 'mods\menyoo.dll' (with menyooStuff\) instead." -ForegroundColor Cyan
+
+        Copy-ProxyDllSafe $srcDll $dstDll $Dir
+        try { Unblock-File -LiteralPath $dstDll -ErrorAction SilentlyContinue } catch {}
+        Stage-StuffDir $stuff
+        Set-Content -LiteralPath $marker -Value "menyoo-dx12-proxy" -Encoding ASCII
+        Remove-Item -LiteralPath $verMarker -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $modsMarker -Force -ErrorAction SilentlyContinue
+        if ($preservedOptiScaler) {
+            Set-Content -LiteralPath $optiRenamedMark -Value "dxgi.dll" -Encoding ASCII
+        } elseif ($preservedThirdPartyTarget -and ($preservedThirdPartyTarget -ieq $chainDll)) {
+            Set-Content -LiteralPath $thirdPartyChainMark -Value "dxgi.dll" -Encoding ASCII
+        }
+        Repair-LegacyMisnamedOptiScaler $Dir $stuff
+        Resolve-ConflictingUltrawideDxgi $Dir $stuff $AllowRedirect $activeThirdPartyHash
+    } else {
+        # Coexistence mode (`version.dll` or `mods\MenyooDX12.dll`): leave any third-party dxgi.dll 100% untouched!
+        if ((Test-Path -LiteralPath $dstDll -PathType Leaf) -and (Test-IsMenyooProxyDll $dstDll)) {
+            Remove-Item -LiteralPath $dstDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Switch] Removed previous Menyoo dxgi.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+        if (($targetProxyRel -ieq "version.dll") -and (Test-Path -LiteralPath $modsDll -PathType Leaf) -and (Test-IsMenyooProxyDll $modsDll)) {
+            Remove-Item -LiteralPath $modsDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Switch] Removed previous Menyoo mods\MenyooDX12.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+        if (($targetProxyRel -like "mods\*") -and (Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) {
+            Remove-Item -LiteralPath $verDll -Force -ErrorAction SilentlyContinue
+            Write-Host "[Switch] Removed previous Menyoo version.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+
+        $proxyParent = Split-Path -Parent $installedProxyPath
+        if ($proxyParent -and (-not (Test-Path -LiteralPath $proxyParent -PathType Container))) {
+            New-Item -ItemType Directory -Path $proxyParent -Force | Out-Null
+        }
+        Copy-ProxyDllSafe $srcDll $installedProxyPath $proxyParent
+        try { Unblock-File -LiteralPath $installedProxyPath -ErrorAction SilentlyContinue } catch {}
+        Stage-StuffDir $stuff
+        Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+        if ($targetProxyRel -ieq "version.dll") {
+            Set-Content -LiteralPath $verMarker -Value "menyoo-dx12-version-proxy" -Encoding ASCII
+            Remove-Item -LiteralPath $modsMarker -Force -ErrorAction SilentlyContinue
         } else {
-            Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($modTag)!" -ForegroundColor Yellow
-            Write-Host "      Preserved safely as: $(Split-Path -Leaf $preservedThirdPartyTarget) (NOT deleted or overwritten!)" -ForegroundColor Green
-            Write-Host "      Menyoo DX12 will automatically chain-load it on startup so BOTH mods work together" -ForegroundColor Green
-            Write-Host "      (e.g. camera / ultrawide / ReShade), and Uninstall restores your original dxgi.dll." -ForegroundColor Cyan
-            Write-Host "      Tip: If your DX12 runner supports a 'mods\' folder, Menyoo can also load as 'mods\menyoo.dll'." -ForegroundColor Cyan
+            Set-Content -LiteralPath $modsMarker -Value $targetProxyRel -Encoding ASCII
+            Remove-Item -LiteralPath $verMarker -Force -ErrorAction SilentlyContinue
         }
-        Write-Host ""
     }
 
-    Copy-ProxyDllSafe $srcDll $dstDll $Dir
-    try { Unblock-File -LiteralPath $dstDll -ErrorAction SilentlyContinue } catch {}
-    Stage-StuffDir $stuff
-    Set-Content -LiteralPath $marker -Value "menyoo-dx12-proxy" -Encoding ASCII
-    if ($preservedOptiScaler) {
-        Set-Content -LiteralPath $optiRenamedMark -Value "dxgi.dll" -Encoding ASCII
-    } elseif ($preservedThirdPartyTarget -and ($preservedThirdPartyTarget -ieq $chainDll)) {
-        Set-Content -LiteralPath $thirdPartyChainMark -Value "dxgi.dll" -Encoding ASCII
-    }
-    Repair-LegacyMisnamedOptiScaler $Dir $stuff
+    Write-MenyooProxyRelPathFile $stuff $targetProxyRel
     Register-InstalledMenyooDir $Dir
-    Resolve-ConflictingUltrawideDxgi $Dir $stuff $AllowRedirect $activeThirdPartyHash
-    Protect-LauncherMenuPs1Dxgi $Dir $stuff
-    Warn-LauncherBatchDxgiDelete $Dir
+    if ($targetProxyRel -ieq "dxgi.dll") {
+        Protect-LauncherMenuPs1Dxgi $Dir $stuff
+        Warn-LauncherBatchDxgiDelete $Dir
+    }
     try {
         if (Test-Path -LiteralPath $optiDll -PathType Leaf) {
             Unblock-File -LiteralPath $optiDll -ErrorAction SilentlyContinue
@@ -2210,82 +2340,17 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $fwStatus = Ensure-CoopLanFirewallForInstall $effectiveMode $AllowRedirect
 
     $uninst = Join-Path $Dir "Uninstall-Menyoo.cmd"
-    @"
-@echo off
-title Menyoo DX12 - Uninstaller
-echo Removing Menyoo DX12 (dxgi.dll, menyooStuff, Update-Menyoo.cmd, Uninstall-Menyoo.cmd)...
-if exist "%~dp0dxgi.dll" del /f /q "%~dp0dxgi.dll"
-if exist "%~dp0dxgi.dll.old.*" del /f /q "%~dp0dxgi.dll.old.*" >nul 2>&1
-if exist "%~dp0Update-Menyoo.cmd" del /f /q "%~dp0Update-Menyoo.cmd"
-if exist "%~dp0menyooStuff\.menyoo_renamed_optiscaler_from_dxgi" (
-    if exist "%~dp0OptiScaler.dll" if not exist "%~dp0dxgi.dll" (
-        ren "%~dp0OptiScaler.dll" "dxgi.dll"
-        echo Restored OptiScaler from OptiScaler.dll back to dxgi.dll.
-    )
-)
-if exist "%~dp0menyooStuff\.menyoo_chained_from_thirdparty_dxgi" (
-    if exist "%~dp0dxgi_chain.dll" if not exist "%~dp0dxgi.dll" (
-        ren "%~dp0dxgi_chain.dll" "dxgi.dll"
-        echo Restored previous third-party dxgi.dll from dxgi_chain.dll.
-    )
-)
-if exist "%~dp0dxgi.dll.bak" if not exist "%~dp0dxgi.dll" (
-    ren "%~dp0dxgi.dll.bak" "dxgi.dll"
-    echo Restored previous dxgi.dll from backup.
-)
-if exist "%~dp0menyooStuff\.menyoo_chained_from_ultrawide" (
-    if exist "%~dp0dxgi_chain.dll" if not exist "%~dp0ultrawide\dxgi.dll" (
-        if not exist "%~dp0ultrawide" mkdir "%~dp0ultrawide"
-        move /y "%~dp0dxgi_chain.dll" "%~dp0ultrawide\dxgi.dll" >nul
-        echo Restored ultrawide\dxgi.dll from dxgi_chain.dll.
-    )
-)
-if exist "%~dp0ultrawide\dxgi.dll.disabled" if not exist "%~dp0ultrawide\dxgi.dll" (
-    ren "%~dp0ultrawide\dxgi.dll.disabled" "dxgi.dll"
-    echo Restored ultrawide\dxgi.dll from disabled state.
-)
-if exist "%~dp0menyooStuff\.menyoo_patched_menu_ps1" (
-    for /f "usebackq delims=" %%P in ("%~dp0menyooStuff\.menyoo_patched_menu_ps1") do (
-        if exist "%%~fP.menyoo.bak" (
-            move /y "%%~fP.menyoo.bak" "%%~fP" >nul
-            echo Restored original %%~nxP from backup.
-        )
-    )
-)
-for %%B in ("%~dp0*.ps1.menyoo.bak") do (
-    if exist "%%~fB" (
-        for %%M in ("%%~dpnB") do (
-            move /y "%%~fB" "%%~dpnM" >nul
-            echo Restored original %%~nM from backup.
-        )
-    )
-)
-if exist "%~dp0menyooStuff" rmdir /s /q "%~dp0menyooStuff"
-netsh advfirewall firewall show rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
-if not errorlevel 1 (
-    netsh advfirewall firewall delete rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
-    if not errorlevel 1 (
-        echo Removed Windows Defender Firewall rule "Menyoo DX12 Co-Op UDP".
-    ) else (
-        echo Note: Re-run Uninstall-Menyoo.cmd as Administrator to remove optional firewall rule "Menyoo DX12 Co-Op UDP".
-    )
-)
-netsh advfirewall firewall show rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
-if not errorlevel 1 (
-    netsh advfirewall firewall delete rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
-)
-echo Done! Menyoo DX12 removed cleanly (your game files and saves were not touched).
-if not defined MENYOO_NO_PAUSE pause
-(goto) 2>nul & del /f /q "%~f0" >nul 2>&1
-"@ | Set-Content -LiteralPath $uninst -Encoding ASCII
+    Write-UninstallMenyooCmd $uninst
 
     Write-Host ""
     Write-Host "  Installed Menyoo DX12 successfully!" -ForegroundColor Cyan
     Write-Host "  Game / Runner folder : $Dir" -ForegroundColor White
-    Write-Host "  Proxy DLL            : $dstDll" -ForegroundColor White
+    Write-Host "  Proxy DLL            : $installedProxyPath" -ForegroundColor White
     Write-Host "  Config & Previews    : $stuff" -ForegroundColor White
     Write-Host "  Log (after launch)   : $stuff\menyoo_proxy.log" -ForegroundColor White
-    if (Test-Path -LiteralPath (Join-Path $Dir "dxgi_chain.dll") -PathType Leaf) {
+    if (($targetProxyRel -ne "dxgi.dll") -and $hasThirdPartyDxgi) {
+        Write-Host "  Coexisting dxgi.dll  : $dstDll (left 100% untouched!)" -ForegroundColor Green
+    } elseif (Test-Path -LiteralPath (Join-Path $Dir "dxgi_chain.dll") -PathType Leaf) {
         Write-Host "  Chained DXGI Mod     : $(Join-Path $Dir 'dxgi_chain.dll') (auto-chained)" -ForegroundColor Green
     } elseif (Test-Path -LiteralPath (Join-Path $Dir "dxgi_orig.dll") -PathType Leaf) {
         Write-Host "  Chained DXGI Mod     : $(Join-Path $Dir 'dxgi_orig.dll') (auto-chained)" -ForegroundColor Green
@@ -2364,6 +2429,157 @@ function Unregister-InstalledMenyooDir([string]$Dir) {
     } catch {}
 }
 
+function Get-InstalledMenyooProxyRelPath([string]$RunnerDir) {
+    if (-not $RunnerDir -or (-not (Test-Path -LiteralPath $RunnerDir -PathType Container))) { return "" }
+    $pf = Join-Path $RunnerDir "menyooStuff\install_proxy.txt"
+    if (Test-Path -LiteralPath $pf -PathType Leaf) {
+        try {
+            $raw = (Get-Content -LiteralPath $pf -Raw -ErrorAction Stop).Trim()
+            if ($raw -ieq "version.dll") {
+                $vp = Join-Path $RunnerDir "version.dll"
+                if ((-not (Test-Path -LiteralPath $vp -PathType Leaf)) -or (Test-FileLockedExclusively $vp) -or (Test-IsMenyooProxyDll $vp)) {
+                    return "version.dll"
+                }
+            } elseif ($raw -ieq "mods\MenyooDX12.dll" -or $raw -ieq "mods\menyoo.dll") {
+                return $raw
+            } elseif ($raw -ieq "dxgi.dll") {
+                return "dxgi.dll"
+            }
+        } catch {}
+    }
+    $verDll = Join-Path $RunnerDir "version.dll"
+    if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) { return "version.dll" }
+    foreach ($mRel in @("mods\MenyooDX12.dll", "mods\menyoo.dll")) {
+        $mp = Join-Path $RunnerDir $mRel
+        if ((Test-Path -LiteralPath $mp -PathType Leaf) -and (Test-IsMenyooProxyDll $mp)) { return $mRel }
+    }
+    $dxgiDll = Join-Path $RunnerDir "dxgi.dll"
+    if ((Test-Path -LiteralPath $dxgiDll -PathType Leaf) -and (Test-IsMenyooProxyDll $dxgiDll)) { return "dxgi.dll" }
+    return ""
+}
+
+function Write-MenyooProxyRelPathFile([string]$StuffDir, [string]$ProxyRelPath) {
+    if (-not $StuffDir -or (-not $ProxyRelPath)) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $StuffDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $StuffDir -Force | Out-Null
+        }
+        Set-Content -LiteralPath (Join-Path $StuffDir "install_proxy.txt") -Value $ProxyRelPath -Encoding ASCII
+    } catch {}
+}
+
+function Write-UninstallMenyooCmd([string]$DstPath) {
+    if (-not $DstPath) { return }
+    $cmdBody = @'
+@echo off
+title Menyoo DX12 - Uninstaller
+echo Removing Menyoo DX12 (proxy DLL, menyooStuff, Update-Menyoo.cmd, Uninstall-Menyoo.cmd)...
+if exist "%~dp0dxgi.dll" (
+    set "MENYOO_CHK_DLL=%~dp0dxgi.dll"
+    powershell -NoProfile -Command "try{$fs=[IO.File]::Open($env:MENYOO_CHK_DLL,'Open','Read',[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);try{$b=New-Object byte[] $fs.Length;$n=$fs.Read($b,0,$b.Length)}finally{$fs.Dispose()};$t=[Text.Encoding]::ASCII.GetString($b,0,$n);if($t.IndexOf('MenyooDX12ProxyMarker') -ge 0 -or $t.IndexOf('menyoo_proxy.log') -ge 0){exit 0}}catch{};exit 1" >nul 2>&1
+    if not errorlevel 1 (
+        del /f /q "%~dp0dxgi.dll"
+        echo Removed Menyoo dxgi.dll.
+    ) else (
+        echo Skipped dxgi.dll - non-Menyoo file left untouched.
+    )
+)
+if exist "%~dp0dxgi.dll.old.*" del /f /q "%~dp0dxgi.dll.old.*" >nul 2>&1
+if exist "%~dp0version.dll" (
+    set "MENYOO_CHK_DLL=%~dp0version.dll"
+    powershell -NoProfile -Command "try{$fs=[IO.File]::Open($env:MENYOO_CHK_DLL,'Open','Read',[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);try{$b=New-Object byte[] $fs.Length;$n=$fs.Read($b,0,$b.Length)}finally{$fs.Dispose()};$t=[Text.Encoding]::ASCII.GetString($b,0,$n);if($t.IndexOf('MenyooDX12ProxyMarker') -ge 0 -or $t.IndexOf('menyoo_proxy.log') -ge 0){exit 0}}catch{};exit 1" >nul 2>&1
+    if not errorlevel 1 (
+        del /f /q "%~dp0version.dll"
+        echo Removed Menyoo version.dll.
+    ) else (
+        echo Skipped version.dll - non-Menyoo file left untouched.
+    )
+)
+if exist "%~dp0version.dll.old.*" del /f /q "%~dp0version.dll.old.*" >nul 2>&1
+if exist "%~dp0mods\MenyooDX12.dll" (
+    set "MENYOO_CHK_DLL=%~dp0mods\MenyooDX12.dll"
+    powershell -NoProfile -Command "try{$fs=[IO.File]::Open($env:MENYOO_CHK_DLL,'Open','Read',[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);try{$b=New-Object byte[] $fs.Length;$n=$fs.Read($b,0,$b.Length)}finally{$fs.Dispose()};$t=[Text.Encoding]::ASCII.GetString($b,0,$n);if($t.IndexOf('MenyooDX12ProxyMarker') -ge 0 -or $t.IndexOf('menyoo_proxy.log') -ge 0){exit 0}}catch{};exit 1" >nul 2>&1
+    if not errorlevel 1 (
+        del /f /q "%~dp0mods\MenyooDX12.dll"
+        echo Removed Menyoo mods\MenyooDX12.dll.
+    )
+)
+if exist "%~dp0mods\MenyooDX12.dll.old.*" del /f /q "%~dp0mods\MenyooDX12.dll.old.*" >nul 2>&1
+if exist "%~dp0mods\menyoo.dll" (
+    set "MENYOO_CHK_DLL=%~dp0mods\menyoo.dll"
+    powershell -NoProfile -Command "try{$fs=[IO.File]::Open($env:MENYOO_CHK_DLL,'Open','Read',[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);try{$b=New-Object byte[] $fs.Length;$n=$fs.Read($b,0,$b.Length)}finally{$fs.Dispose()};$t=[Text.Encoding]::ASCII.GetString($b,0,$n);if($t.IndexOf('MenyooDX12ProxyMarker') -ge 0 -or $t.IndexOf('menyoo_proxy.log') -ge 0){exit 0}}catch{};exit 1" >nul 2>&1
+    if not errorlevel 1 (
+        del /f /q "%~dp0mods\menyoo.dll"
+        echo Removed Menyoo mods\menyoo.dll.
+    )
+)
+if exist "%~dp0mods\menyoo.dll.old.*" del /f /q "%~dp0mods\menyoo.dll.old.*" >nul 2>&1
+if exist "%~dp0Update-Menyoo.cmd" del /f /q "%~dp0Update-Menyoo.cmd"
+if exist "%~dp0menyooStuff\.menyoo_renamed_optiscaler_from_dxgi" (
+    if exist "%~dp0OptiScaler.dll" if not exist "%~dp0dxgi.dll" (
+        ren "%~dp0OptiScaler.dll" "dxgi.dll"
+        echo Restored OptiScaler from OptiScaler.dll back to dxgi.dll.
+    )
+)
+if exist "%~dp0menyooStuff\.menyoo_chained_from_thirdparty_dxgi" (
+    if exist "%~dp0dxgi_chain.dll" if not exist "%~dp0dxgi.dll" (
+        ren "%~dp0dxgi_chain.dll" "dxgi.dll"
+        echo Restored previous third-party dxgi.dll from dxgi_chain.dll.
+    )
+)
+if exist "%~dp0dxgi.dll.bak" if not exist "%~dp0dxgi.dll" (
+    ren "%~dp0dxgi.dll.bak" "dxgi.dll"
+    echo Restored previous dxgi.dll from backup.
+)
+if exist "%~dp0menyooStuff\.menyoo_chained_from_ultrawide" (
+    if exist "%~dp0dxgi_chain.dll" if not exist "%~dp0ultrawide\dxgi.dll" (
+        if not exist "%~dp0ultrawide" mkdir "%~dp0ultrawide"
+        move /y "%~dp0dxgi_chain.dll" "%~dp0ultrawide\dxgi.dll" >nul
+        echo Restored ultrawide\dxgi.dll from dxgi_chain.dll.
+    )
+)
+if exist "%~dp0ultrawide\dxgi.dll.disabled" if not exist "%~dp0ultrawide\dxgi.dll" (
+    ren "%~dp0ultrawide\dxgi.dll.disabled" "dxgi.dll"
+    echo Restored ultrawide\dxgi.dll from disabled state.
+)
+if exist "%~dp0menyooStuff\.menyoo_patched_menu_ps1" (
+    for /f "usebackq delims=" %%P in ("%~dp0menyooStuff\.menyoo_patched_menu_ps1") do (
+        if exist "%%~fP.menyoo.bak" (
+            move /y "%%~fP.menyoo.bak" "%%~fP" >nul
+            echo Restored original %%~nxP from backup.
+        )
+    )
+)
+for %%B in ("%~dp0*.ps1.menyoo.bak") do (
+    if exist "%%~fB" (
+        for %%M in ("%%~dpnB") do (
+            move /y "%%~fB" "%%~dpnM" >nul
+            echo Restored original %%~nM from backup.
+        )
+    )
+)
+if exist "%~dp0menyooStuff" rmdir /s /q "%~dp0menyooStuff"
+netsh advfirewall firewall show rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
+if not errorlevel 1 (
+    netsh advfirewall firewall delete rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
+    if not errorlevel 1 (
+        echo Removed Windows Defender Firewall rule "Menyoo DX12 Co-Op UDP".
+    ) else (
+        echo Note: Re-run Uninstall-Menyoo.cmd as Administrator to remove optional firewall rule "Menyoo DX12 Co-Op UDP".
+    )
+)
+netsh advfirewall firewall show rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
+if not errorlevel 1 (
+    netsh advfirewall firewall delete rule name="Menyoo DX12 P2P Co-Op (UDP 7788/27016/27019)" >nul 2>&1
+)
+echo Done! Menyoo DX12 removed cleanly (your game files and saves were not touched).
+if not defined MENYOO_NO_PAUSE pause
+(goto) 2>nul & del /f /q "%~f0" >nul 2>&1
+'@
+    $normBody = ($cmdBody -replace "`r?`n", "`r`n")
+    [System.IO.File]::WriteAllText($DstPath, ($normBody + "`r`n"), [System.Text.Encoding]::ASCII)
+}
+
 function Test-HasMenyooInstall([string]$Dir) {
     if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return $false }
     try {
@@ -2371,10 +2587,13 @@ function Test-HasMenyooInstall([string]$Dir) {
         # Never treat the Release ZIP extraction folder itself as an installed game folder!
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     } catch { return $false }
-    $marker = Join-Path $Dir "menyooStuff\.menyoo_dxgi_installed"
-    if (Test-Path -LiteralPath $marker -PathType Leaf) { return $true }
-    $dll = Join-Path $Dir "dxgi.dll"
-    if ((Test-Path -LiteralPath $dll -PathType Leaf) -and (Test-IsMenyooProxyDll $dll)) { return $true }
+    foreach ($mRel in @("menyooStuff\.menyoo_dxgi_installed", "menyooStuff\.menyoo_version_installed", "menyooStuff\.menyoo_mods_installed")) {
+        if (Test-Path -LiteralPath (Join-Path $Dir $mRel) -PathType Leaf) { return $true }
+    }
+    foreach ($dllRel in @("dxgi.dll", "version.dll", "mods\MenyooDX12.dll", "mods\menyoo.dll")) {
+        $dp = Join-Path $Dir $dllRel
+        if ((Test-Path -LiteralPath $dp -PathType Leaf) -and (Test-IsMenyooProxyDll $dp)) { return $true }
+    }
     return $false
 }
 
@@ -2490,15 +2709,18 @@ function Uninstall-FromGameFolder([string]$Dir, [bool]$AllowPrompt = $false) {
     }
 
     $dstDll  = Join-Path $Dir "dxgi.dll"
+    $verDll  = Join-Path $Dir "version.dll"
     $bak     = "$dstDll.bak"
     $stuff   = Join-Path $Dir "menyooStuff"
     $marker  = Join-Path $stuff ".menyoo_dxgi_installed"
+    $verMarker = Join-Path $stuff ".menyoo_version_installed"
+    $modsMarker = Join-Path $stuff ".menyoo_mods_installed"
     $uninst  = Join-Path $Dir "Uninstall-Menyoo.cmd"
     $updater = Join-Path $Dir "Update-Menyoo.cmd"
 
     $removedAny = $false
     if (Test-Path -LiteralPath $dstDll -PathType Leaf) {
-        if ((Test-Path -LiteralPath $marker -PathType Leaf) -or (Test-IsMenyooProxyDll $dstDll)) {
+        if (Test-IsMenyooProxyDll $dstDll) {
             Remove-Item -LiteralPath $dstDll -Force
             Write-Host "[Uninstall] Removed $dstDll" -ForegroundColor Green
             $removedAny = $true
@@ -2508,6 +2730,37 @@ function Uninstall-FromGameFolder([string]$Dir, [bool]$AllowPrompt = $false) {
     }
     foreach ($oldSwap in @(Get-ChildItem -LiteralPath $Dir -Filter "dxgi.dll.old*" -File -Force -ErrorAction SilentlyContinue)) {
         try { Remove-Item -LiteralPath $oldSwap.FullName -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    if (Test-Path -LiteralPath $verDll -PathType Leaf) {
+        if (Test-IsMenyooProxyDll $verDll) {
+            Remove-Item -LiteralPath $verDll -Force
+            Write-Host "[Uninstall] Removed $verDll" -ForegroundColor Green
+            $removedAny = $true
+        } elseif (Test-Path -LiteralPath $verMarker -PathType Leaf) {
+            Write-Host "[Uninstall] Skipped $verDll (does not look like Menyoo DX12 proxy -- left untouched)" -ForegroundColor Yellow
+        }
+    }
+    foreach ($oldSwap in @(Get-ChildItem -LiteralPath $Dir -Filter "version.dll.old*" -File -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $oldSwap.FullName -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    foreach ($mRel in @("mods\MenyooDX12.dll", "mods\menyoo.dll")) {
+        $mp = Join-Path $Dir $mRel
+        if (Test-Path -LiteralPath $mp -PathType Leaf) {
+            if (Test-IsMenyooProxyDll $mp) {
+                Remove-Item -LiteralPath $mp -Force
+                Write-Host "[Uninstall] Removed $mp" -ForegroundColor Green
+                $removedAny = $true
+            } elseif (Test-Path -LiteralPath $modsMarker -PathType Leaf) {
+                Write-Host "[Uninstall] Skipped $mp (does not look like Menyoo DX12 proxy -- left untouched)" -ForegroundColor Yellow
+            }
+        }
+        $mDir = Split-Path -Parent $mp
+        $mLeaf = Split-Path -Leaf $mp
+        if ($mDir -and (Test-Path -LiteralPath $mDir -PathType Container)) {
+            foreach ($oldSwap in @(Get-ChildItem -LiteralPath $mDir -Filter "$mLeaf.old*" -File -Force -ErrorAction SilentlyContinue)) {
+                try { Remove-Item -LiteralPath $oldSwap.FullName -Force -ErrorAction SilentlyContinue } catch {}
+            }
+        }
     }
     $chainMark  = Join-Path $stuff ".menyoo_chained_from_ultrawide"
     $thirdPartyChainMark = Join-Path $stuff ".menyoo_chained_from_thirdparty_dxgi"
@@ -3051,15 +3304,41 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
     $RunnerDir = (Resolve-Path -LiteralPath $RunnerDir).Path
     $effectiveMode = Resolve-MenyooInstallMode $RequestedMode $RunnerDir
     $srcDll = Resolve-ModeProxyDll $PkgRoot $effectiveMode (Join-Path $PkgRoot "dxgi.dll")
-    $dstDll = Join-Path $RunnerDir "dxgi.dll"
+    $installedProxyRel = Get-InstalledMenyooProxyRelPath $RunnerDir
+    if (-not $installedProxyRel) { $installedProxyRel = "dxgi.dll" }
+    $dstDll = Join-Path $RunnerDir $installedProxyRel
+    $dstParent = Split-Path -Parent $dstDll
     $stuff  = Join-Path $RunnerDir "menyooStuff"
 
-    # Never disturb existing dxgi_chain.dll, dxgi.dll.bak, dxgi_orig.dll, or user save/config directories!
-    Copy-ProxyDllSafe $srcDll $dstDll $RunnerDir
+    if (($installedProxyRel -ieq "version.dll") -and (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not (Test-FileLockedExclusively $dstDll)) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
+        Write-Host ""
+        Write-Host "  [!] Refusing to overwrite existing non-Menyoo '$dstDll' during update!" -ForegroundColor Red
+        Write-Host ""
+        exit 1
+    }
+    if ($dstParent -and (-not (Test-Path -LiteralPath $dstParent -PathType Container))) {
+        New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+    }
+
+    # Never disturb existing coexisting dxgi.dll / dxgi_chain.dll / dxgi.dll.bak / dxgi_orig.dll or user save/config directories!
+    Copy-ProxyDllSafe $srcDll $dstDll $dstParent
     try { Unblock-File -LiteralPath $dstDll -ErrorAction SilentlyContinue } catch {}
 
     Stage-StuffDir $stuff $PkgRoot
-    Set-Content -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Value "menyoo-dx12-proxy" -Encoding ASCII
+    if ($installedProxyRel -ieq "version.dll") {
+        Set-Content -LiteralPath (Join-Path $stuff ".menyoo_version_installed") -Value "menyoo-dx12-version-proxy" -Encoding ASCII
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_mods_installed") -Force -ErrorAction SilentlyContinue
+    } elseif ($installedProxyRel -like "mods\*") {
+        Set-Content -LiteralPath (Join-Path $stuff ".menyoo_mods_installed") -Value $installedProxyRel -Encoding ASCII
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_version_installed") -Force -ErrorAction SilentlyContinue
+    } else {
+        Set-Content -LiteralPath (Join-Path $stuff ".menyoo_dxgi_installed") -Value "menyoo-dx12-proxy" -Encoding ASCII
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_version_installed") -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $stuff ".menyoo_mods_installed") -Force -ErrorAction SilentlyContinue
+    }
+    Write-MenyooProxyRelPathFile $stuff $installedProxyRel
     Write-MenyooVersionFile $stuff $ReleaseTag
     Write-MenyooInstallModeFile $stuff $effectiveMode
     if ($effectiveMode -ne "online") {
@@ -3072,13 +3351,16 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
         Copy-Item -LiteralPath $pkgScript -Destination (Join-Path $stuff "install.ps1") -Force
     }
     Write-UpdateMenyooCmd (Join-Path $RunnerDir "Update-Menyoo.cmd")
+    Write-UninstallMenyooCmd (Join-Path $RunnerDir "Uninstall-Menyoo.cmd")
     Register-InstalledMenyooDir $RunnerDir
-    Repair-LegacyMisnamedOptiScaler $RunnerDir $stuff
-    Protect-LauncherMenuPs1Dxgi $RunnerDir $stuff
+    if ($installedProxyRel -ieq "dxgi.dll") {
+        Repair-LegacyMisnamedOptiScaler $RunnerDir $stuff
+        Protect-LauncherMenuPs1Dxgi $RunnerDir $stuff
+    }
     $null = Ensure-CoopLanFirewallForInstall $effectiveMode $false
     Unblock-MenyooFiles $stuff
 
-    Write-Host "[Update] Updated $RunnerDir to $ReleaseTag [Mode: $(Get-MenyooInstallModeLabel $effectiveMode)] (100% of user config, saves, outfits, loadouts, plugins, scripts & chained DLLs preserved!)." -ForegroundColor Green
+    Write-Host "[Update] Updated $RunnerDir ($installedProxyRel) to $ReleaseTag [Mode: $(Get-MenyooInstallModeLabel $effectiveMode)] (100% of user config, saves, outfits, loadouts, plugins, scripts & coexisting DLLs preserved!)." -ForegroundColor Green
 }
 
 function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
