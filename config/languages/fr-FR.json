@@ -5638,6 +5638,12 @@
     "[DELETE]": "[SUPPR.]",
     "[MOVING]": "[DÉPLAC.]",
     "g_CurrentPlayerVehicle check": "Vérification g_CurrentPlayerVehicle",
-    "names.json Missing": "names.json manquant"
+    "names.json Missing": "names.json manquant",
+    "---Ground Snow & Physics---": "---Neige au sol et physique---",
+    "Enable Ground Snow & Physics": "Activer la neige au sol et la physique",
+    "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).": "Couvre routes, herbe et voitures de neige avec projections de pneus (sans flocons).",
+    "Clear Ground Snow": "Retirer la neige au sol",
+    "Clears ground snow coverage and restores normal dry roads & physics.": "Retire la neige au sol et restaure les routes sèches et la physique normale.",
+    "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full).": "Règle l'accumulation de neige au sol et la physique (0% Désact. - 100% Max)."
   }
 }

@@ -5639,6 +5639,12 @@
     "[DELETE]": "[DELETE]",
     "[MOVING]": "[MOVING]",
     "g_CurrentPlayerVehicle check": "g_CurrentPlayerVehicle check",
-    "names.json Missing": "names.json Missing"
+    "names.json Missing": "names.json Missing",
+    "---Ground Snow & Physics---": "---Ground Snow & Physics---",
+    "Enable Ground Snow & Physics": "Enable Ground Snow & Physics",
+    "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).": "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).",
+    "Clear Ground Snow": "Clear Ground Snow",
+    "Clears ground snow coverage and restores normal dry roads & physics.": "Clears ground snow coverage and restores normal dry roads & physics.",
+    "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full).": "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full)."
   }
 }

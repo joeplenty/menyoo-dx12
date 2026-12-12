@@ -5638,6 +5638,12 @@
     "[DELETE]": "[删除]",
     "[MOVING]": "[移动中]",
     "g_CurrentPlayerVehicle check": "g_CurrentPlayerVehicle 检测",
-    "names.json Missing": "缺少 names.json"
+    "names.json Missing": "缺少 names.json",
+    "---Ground Snow & Physics---": "---地面积雪与物理---",
+    "Enable Ground Snow & Physics": "启用地面积雪与物理",
+    "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).": "使道路、草地和车辆覆盖积雪并触发轮胎扬雪效果（暂无空中飘雪）。",
+    "Clear Ground Snow": "清除地面积雪",
+    "Clears ground snow coverage and restores normal dry roads & physics.": "清除地面积雪并恢复正常干燥路面与物理效果。",
+    "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full).": "调整地面积雪覆盖度与雪地物理深度（0% 关闭 - 100% 满）。"
   }
 }

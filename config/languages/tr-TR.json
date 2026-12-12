@@ -5638,6 +5638,12 @@
     "[DELETE]": "[SİL]",
     "[MOVING]": "[TAŞINIYOR]",
     "g_CurrentPlayerVehicle check": "g_CurrentPlayerVehicle kontrolü",
-    "names.json Missing": "names.json Eksik"
+    "names.json Missing": "names.json Eksik",
+    "---Ground Snow & Physics---": "---Yerdeki Kar ve Fizik---",
+    "Enable Ground Snow & Physics": "Yerdeki Kar ve Fiziği Aç",
+    "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).": "Yolları, çimleri ve araçları karla kaplar, tekerden kar püskürtür (yağışsız).",
+    "Clear Ground Snow": "Yerdeki Karı Temizle",
+    "Clears ground snow coverage and restores normal dry roads & physics.": "Yerdeki karı temizler ve normal kuru yol ile fiziği geri yükler.",
+    "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full).": "Yerdeki kar birikimini ve kar fiziği derinliğini ayarlar (0% Kapalı - 100% Tam)."
   }
 }

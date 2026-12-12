@@ -2,6 +2,19 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.1.2] - 2026-12-12
+
+### Crashes & Compatibility
+- **Multi-swapchain device removal (`GH #106`):** Tightened the DirectX 12 wrapped-swapchain fallback so Menyoo stops attaching to secondary or read-only swapchains on the same GPU device while the primary game swapchain is still actively presenting, and skips backbuffers without render-target write access before issuing barriers. This targets the `0x887A002B` (`ACCESS_DENIED`) device removals reported on multi-swapchain DirectX 12 runners and frame-generation layers — please report back with your `menyoo_proxy.log` if it still occurs on your setup.
+
+### Gameplay & Menu Fixes
+- **Native Ground Snow & Snow Physics:** Replaced the old weather-only snow toggle in `World -> Weather` with native ground snow coverage (`0%–100%`) plus snow tire physics and wheel snow spray, with clean dry-road restore on `Clear Ground Snow`. Note: the game's weather table has no falling snowflake particles, so this covers ground, roofs, cars, and driving physics without falling flakes.
+- **Bodyguards (`GH #109`):** Fixed spawned bodyguards fleeing instead of fighting back when police or hostile NPCs attack you, stopped the friendly-fire guard from cancelling bodyguard combat while real enemies are nearby, and fixed a timing bug where newly spawned bodyguards failed to draw their weapon into hand after receiving it.
+- **Saved Vehicle Window Tint:** Fixed `Window Tint Opacity (%)` and `Apex Parts -> Window Tint: Pure Black (100%)` not syncing the saved tint index, added live tint readback when saving a vehicle, and fixed saved tint levels reloading lighter than saved.
+- **BuckMe Checking (`GH #102`):** Fixed `Add Cash` skipping Checking slots that report unlimited (`-1`) remaining capacity, and added per-slot headroom details to the `Repair Overflowed Cash Caps` log in `menyoo_proxy.log`. If ATM deposits or BuckMe still stay capped on your save, please share your updated `menyoo_proxy.log`.
+
+---
+
 ## [4.1.1] - 2026-12-11
 
 ### Menu & Names

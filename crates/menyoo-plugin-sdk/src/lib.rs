@@ -1230,8 +1230,11 @@ mod tests {
         }
     }
 
+    static SDK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn sdk_abi_layout_and_context_roundtrip() {
+        let _lock = SDK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(MENYOO_PLUGIN_API_VERSION, 5);
         assert_eq!(SDK_ABI_VERSION, 5);
         assert_eq!(
@@ -1374,6 +1377,7 @@ mod tests {
 
     #[test]
     fn v336_sdk_v1_v2_v3_abi_size_and_gating_compat() {
+        let _lock = SDK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // Strict append-only layout offsets guarantee 100% ABI compatibility for v1, v2 & v3 DLLs!
         assert_eq!(
             std::mem::offset_of!(MenyooPluginApi, register_child_submenu),

@@ -5638,6 +5638,12 @@
     "[DELETE]": "[УДАЛИТЬ]",
     "[MOVING]": "[ПЕРЕМЕЩ.]",
     "g_CurrentPlayerVehicle check": "Проверка g_CurrentPlayerVehicle",
-    "names.json Missing": "Отсутствует names.json"
+    "names.json Missing": "Отсутствует names.json",
+    "---Ground Snow & Physics---": "---Снег на земле и физика---",
+    "Enable Ground Snow & Physics": "Включить снег на земле и физику",
+    "Covers roads, grass & cars in snow with tire snow spray (no falling flakes).": "Покрывает дороги, траву и авто снегом со снежной пылью из-под колёс (без снегопада).",
+    "Clear Ground Snow": "Убрать снег с земли",
+    "Clears ground snow coverage and restores normal dry roads & physics.": "Убирает снежный покров и возвращает сухие дороги и обычную физику.",
+    "Adjust ground snow accumulation and snow physics depth (0% Off - 100% Full).": "Настраивает слой снега на земле и глубину физики снега (0% Выкл - 100% Макс)."
   }
 }
