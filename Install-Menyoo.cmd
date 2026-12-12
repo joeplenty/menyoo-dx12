@@ -10,6 +10,8 @@ title Menyoo DX12 - Universal Installer
         exit /b 1
     ) else (
         echo.
+        echo   Tip: Already using OptiScaler, ReShade, or another dxgi.dll mod? Pick [1] version.dll
+        echo        when prompted -- never rename dxgi.dll to a random name, it will not load!
         echo   Tip: If your DirectX 12 runner binds F7 to First-Person, set open_key = F8 in
         echo        menyooStuff\menyooConfig.ini or press RB + D-Pad Down -^> Settings -^> Menu Open Key.
         echo.

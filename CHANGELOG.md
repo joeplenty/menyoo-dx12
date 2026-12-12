@@ -2,6 +2,37 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.1.1] - 2026-12-11
+
+### Menu & Names
+- Removed the bundled generic preview thumbnails and default floating stat-card popups, cutting the release download from ~82 MB to ~20 MB while keeping the live 3D vehicle ghost preview.
+- Rebuilt Vehicle Spawner into clickable vehicle class folders (`Super`, `Sports`, `Sports Classics`, `Muscle`, `SUVs`, `Motorcycles`, `Emergency`, `Helicopters`, `Planes`, `Boats`, and more), plus clickable folders for Animals, Ped Changer (`Main & Story Characters` at the top), Weapons (moving animal attacks and vehicle turrets out of normal folders), Wardrobe slots, and categorized Teleport landmarks.
+- Weather and Body Shape presets now live-apply immediately on Left/Right without separate "Apply" buttons, and `World -> Time` now includes 1-click `Morning`, `Noon`, `Sunset`, and `Midnight` presets.
+- Added a subtle breadcrumb path under the header, context-aware `Adjust` / `Page` footer hints, and cleaned up hundreds of raw internal vehicle, ped, animal, weapon, and outfit names.
+- Added `Lock Wanted Level`, `Lock Cash`, `Partner God Mode`, `Head + Hair Only` wear mode, Ped Outfit Variants (`0..31` plus custom hash), reversible `Pause All Cheats`, and moved `Register / Claim Current Car` up into Vehicle quick actions.
+
+### Crashes, Compatibility & Installer
+- Disabled legacy `winmm.dll` / DirectInput joystick polling by default to address Windows 11 startup (`0xC0000005`) and idle/AFK (`0xC0000374`) crashes while keeping full XInput, DualSense, DualShock 4, Switch, and HID controller support.
+- Fixed a DirectX 12 `ResizeBuffers` / swapchain-probe conflict that could interfere with OptiScaler and Frame Generation (XeFG / FSR-FG), and added INI compatibility fallback flags. Please report back with your `menyoo_proxy.log` if OptiScaler or Frame Generation still has issues on your setup.
+- Updated `Install-Menyoo.cmd` to detect an existing `dxgi.dll` mod and offer a 1-click `version.dll` install across DirectX 12 runners (never manually rename `dxgi.dll` to a random name).
+
+### Gameplay & UI Fixes
+- **Closed-menu features:** Fixed the speedometer HUD and auto-loaded `startup_preset.ini` waiting until `F7` was opened for the first time.
+- **All-Weapons Drive-By & Hide Long Arms:** Rifles and heavy weapons now aim and fire from inside vehicles without popping the character out of the seat, and hiding back weapons now also hides the diagonal woven strap.
+- **Interiors & Safehouses:** Unblocked on-foot C4 detonation and weapon switching inside clubs and safehouses.
+- **Camera & Scopes:** Fixed third-person FOV breaking sniper/optic scopes, fixed ATM and barber camera conflicts, restored `R3` look-behind on foot and in vehicles, and added native First-Person FOV plus Vehicle-Only First-Person mode.
+- **Vehicles:** Fixed headlight brightness scaling capping out or slowing vehicles down, fixed brown rust overlays appearing on tactical emergency helicopters during wash/spawn, fixed `Max Upgrade & Repair` leaking settings onto other vehicles entered later, and fixed `Remove All Weapons` leaving items behind or crashing.
+- **Phone Banking & Bank Accounts:** Fixed several issues in bank unlock flags, unlimited (`-1`) cap handling, catalog-wide limits, and duplicate empty bank containers across mirror inventories, and added a diagnostic summary to `menyoo_proxy.log` when running `Repair` or `Unlock Bank`. If a progressed save still shows `$0 / Limit $0` or `Goal $0` in the phone banking app, please share your `menyoo_proxy.log` so we can trace the rest.
+- **Saved Vehicles & Outfits:** Logs the exact saved JSON folder path and any save errors to `menyoo_proxy.log` so saved builds are easy to find.
+- **Fitness & Gym:** Removed a wrong internal write when syncing gym stats (Body & Nutrition and HUD bars update, though the phone Fitness app's workout-level cards still show vanilla values).
+
+### Online Co-Op Fixes
+- Fixed Direct LAN / VPN Host copying the wrong port (now always copies the live bound UDP port) and improved WireGuard and multi-VPN adapter listing in `coop_invite.txt`.
+- Reworked remote player combat and action visibility: fixed dead code in remote weapon firing, added melee, jump, and reload replay with short-impulse latching, stopped locomotion and aiming from fighting each other, and cleared companion, targeting, and damage gates when Friendly Fire is ON.
+- Fixed parked-car enter/exit flapping, cleared queued PvP hits when switching Friendly Fire OFF, fixed passenger radio sync, blocked local slow-mo during Co-Op, and restored the top session status bar. If you still run into sync or connection problems in your lobby, let us know with your setup details.
+
+---
+
 ## [4.1.0] - 2026-12-11
 
 ### BuckMe & Cash Caps

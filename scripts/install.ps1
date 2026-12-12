@@ -33,7 +33,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v4.1.0"
+$SCRIPT_VERSION = "v4.1.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -407,7 +407,7 @@ function Throw-MissingDxgiDiagnosis {
     Write-Host "   archive instead of the prebuilt Release .zip. No Rust or Cargo.toml is needed!" -ForegroundColor White
     Write-Host ""
     Write-Host "   Download the prebuilt Release archive from Releases instead:" -ForegroundColor Gray
-    Write-Host "     -> Menyoo-DX12-v4.1.0-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
+    Write-Host "     -> Menyoo-DX12-v4.1.1-Windows-x64.zip  (no Rust/Cargo.toml required!)" -ForegroundColor Cyan
     Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
     Write-Host ""
     if (-not $NonInteractive) {
@@ -416,7 +416,7 @@ function Throw-MissingDxgiDiagnosis {
             try { Start-Process $releasesUrl } catch {}
         }
     }
-    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v4.1.0-Windows-x64.zip' from $releasesUrl and extract it first."
+    throw "Missing prebuilt dxgi.dll in '$RepoRoot'. Do NOT use GitHub's green 'Code -> Download ZIP' button -- no Rust or Cargo.toml is needed! Download 'Menyoo-DX12-v4.1.1-Windows-x64.zip' from $releasesUrl and extract it first."
 }
 
 function Assert-PrebuiltInstallReady {
@@ -1062,24 +1062,21 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
         }
     }
 
-    $srcPreviews = @(
-        "$srcBase\menyooStuff\Previews",
-        "$srcBase\assets\Previews"
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
-    if ($srcPreviews) {
+    # Only copy custom user-captured previews if present in menyooStuff\Previews (never auto-copy generic AI assets\Previews).
+    $srcPreviews = "$srcBase\menyooStuff\Previews"
+    if ((Test-Path -LiteralPath $srcPreviews -PathType Container) -and (@(Get-ChildItem -LiteralPath $srcPreviews -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0)) {
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
     }
 
-    # Bundled Portrait Info Cards pack (menyooStuff\Cards or assets\Cards)
-    $srcCards = @(
-        "$srcBase\menyooStuff\Cards",
-        "$srcBase\assets\Cards"
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
-    if ($srcCards) {
+    # Optional Portrait Info Cards pack (only installed if user explicitly placed menyooStuff\Cards)
+    $srcCards = "$srcBase\menyooStuff\Cards"
+    if (Test-Path -LiteralPath $srcCards -PathType Container) {
         $cardPngs = @(Get-ChildItem -LiteralPath $srcCards -Filter "*.png" -Recurse -File -ErrorAction SilentlyContinue)
-        Write-Host "[Cards] Installing $($cardPngs.Count) Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
-        Copy-TreeLiteral $srcCards "$TargetStuff\Cards"
-        Write-Host "[Cards] Installed $($cardPngs.Count) Portrait Info Cards in $TargetStuff\Cards (enabled by default; toggle under Settings -> Show Item Preview PNGs)." -ForegroundColor Green
+        if ($cardPngs.Count -gt 0) {
+            Write-Host "[Cards] Installing $($cardPngs.Count) optional Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
+            Copy-TreeLiteral $srcCards "$TargetStuff\Cards"
+            Write-Host "[Cards] Installed $($cardPngs.Count) optional Portrait Info Cards in $TargetStuff\Cards (toggle under Settings -> Show Item Preview PNGs)." -ForegroundColor Green
+        }
     }
 
     $srcCfg = @(
@@ -2082,15 +2079,19 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
         $preKind = $preInfo.Kind
         $preTag  = if ($preInfo.Description) { "$($preInfo.Description) ($preKb KB)" } else { "$preKb KB third-party mod DLL" }
         Write-Host ""
-        Write-Host "  [!] EXISTING THIRD-PARTY 'dxgi.dll' DETECTED ($preTag)!" -ForegroundColor Yellow
-        Write-Host "      Keeping $preKind as 'dxgi.dll' preserves Streamline Frame Generation, OptiScaler," -ForegroundColor Green
-        Write-Host "      ReShade, and DLSS 5 with ZERO dxgi.dll conflict." -ForegroundColor Green
+        Write-Host "  [!] EXISTING 'dxgi.dll' MOD DETECTED ($preTag)!" -ForegroundColor Yellow
+        Write-Host "      Keeping your existing '$preKind' dxgi.dll untouched lets OptiScaler, ReShade," -ForegroundColor Green
+        Write-Host "      other mod menus, and multiplayer loaders keep working automatically." -ForegroundColor Green
+        Write-Host ""
+        Write-Host "      IMPORTANT: Never rename dxgi.dll to a random DLL name -- Windows checks DLL" -ForegroundColor Yellow
+        Write-Host "      export tables, so random names will NOT load! Always install Menyoo as" -ForegroundColor Yellow
+        Write-Host "      'version.dll' (or 'mods\MenyooDX12.dll' for mods\ / ASI loaders) instead." -ForegroundColor Yellow
         Write-Host ""
         if (-not $hasThirdPartyVersion) {
             Write-Host "      Choose how to install Menyoo DX12 alongside ${preKind}:" -ForegroundColor Cyan
-            Write-Host "        [1] Install Menyoo as 'version.dll' (Recommended -- leaves dxgi.dll 100% untouched!)" -ForegroundColor Green
-            Write-Host "        [2] Install Menyoo as 'dxgi.dll' (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor White
-            Write-Host "        [3] Install into 'mods\MenyooDX12.dll' (leaves dxgi.dll 100% untouched; for runners with a mods\ folder)" -ForegroundColor White
+            Write-Host "        [1] Install as version.dll (Recommended -- keeps your existing dxgi.dll mod working automatically!)" -ForegroundColor Green
+            Write-Host "        [2] Install as dxgi.dll (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor White
+            Write-Host "        [3] Install as mods\MenyooDX12.dll (keeps dxgi.dll untouched -- for mods\ / ASI loaders)" -ForegroundColor White
             Write-Host ""
             $coexAns = (Read-Host "  Press Enter for [1] version.dll, or enter 1, 2, or 3").Trim()
             if (-not $coexAns -or $coexAns -eq "1") {
@@ -2104,8 +2105,8 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
             }
         } else {
             Write-Host "      Note: A third-party 'version.dll' is also present here (will NOT be overwritten)." -ForegroundColor Yellow
-            Write-Host "        [1] Install Menyoo as 'dxgi.dll' (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor Green
-            Write-Host "        [2] Install into 'mods\MenyooDX12.dll' (leaves dxgi.dll and version.dll 100% untouched)" -ForegroundColor White
+            Write-Host "        [1] Install as dxgi.dll (preserves OptiScaler as OptiScaler.dll / chains others as dxgi_chain.dll)" -ForegroundColor Green
+            Write-Host "        [2] Install as mods\MenyooDX12.dll (keeps dxgi.dll and version.dll untouched -- for mods\ / ASI loaders)" -ForegroundColor White
             Write-Host ""
             $coexAns = (Read-Host "  Press Enter for [1] dxgi.dll, or enter 1 or 2").Trim()
             if ($coexAns -eq "2") {
@@ -3634,6 +3635,7 @@ if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $Launch
     Write-Host "   [1] Menyoo DX12 Trainer   (Solo mod menu -- zero Co-Op UI or networking)" -ForegroundColor Green
     Write-Host "   [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op -- zero trainer cheats)" -ForegroundColor Cyan
     Write-Host "   [3] Both                  (Menyoo DX12 Trainer + Menyoo Online Co-Op)" -ForegroundColor Green
+    Write-Host "  (Using OptiScaler / ReShade / another dxgi.dll mod? Installer offers 1-click version.dll!)" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Maintenance & Utilities:" -ForegroundColor White
     Write-Host "   [4] Uninstall             (Auto-detect or pick folder -- restores backups)" -ForegroundColor Yellow
