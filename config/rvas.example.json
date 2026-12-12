@@ -369,6 +369,8 @@
     "g_scripted_interaction_cooldowns": "0x0",
     "g_scripted_interaction_cooldowns_count": "0x0",
     "g_interaction_cooldown_clock": "0x0",
+    "g_script_char_physique": "0x0",
+    "g_script_domain_mgr_array": "0x0",
     "g_disable_shocking_events": "0x0",
     "g_suppress_shocking_events_next_frame": "0x0",
     "g_suppress_agitation_events_next_frame": "0x0",
