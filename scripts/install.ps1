@@ -1213,18 +1213,18 @@ credited in the menu footer bar.
 
     # Only copy custom user-captured previews if present in menyooStuff\Previews (never auto-copy generic AI assets\Previews).
     $srcPreviews = "$srcBase\menyooStuff\Previews"
-    if ((Test-Path -LiteralPath $srcPreviews -PathType Container) -and (@(Get-ChildItem -LiteralPath $srcPreviews -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0)) {
+    if ((Test-Path -LiteralPath $srcPreviews -PathType Container) -and (@(Get-ChildItem -LiteralPath $srcPreviews -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0)) {
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
     }
 
     # Optional Portrait Info Cards pack (only installed if user explicitly placed menyooStuff\Cards)
     $srcCards = "$srcBase\menyooStuff\Cards"
     if (Test-Path -LiteralPath $srcCards -PathType Container) {
-        $cardPngs = @(Get-ChildItem -LiteralPath $srcCards -Filter "*.png" -Recurse -File -ErrorAction SilentlyContinue)
-        if ($cardPngs.Count -gt 0) {
-            Write-Host "[Cards] Installing $($cardPngs.Count) optional Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
+        $cardImages = @(Get-ChildItem -LiteralPath $srcCards -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".png", ".webp" })
+        if ($cardImages.Count -gt 0) {
+            Write-Host "[Cards] Installing $($cardImages.Count) optional Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
             Copy-TreeLiteral $srcCards "$TargetStuff\Cards"
-            Write-Host "[Cards] Installed $($cardPngs.Count) optional Portrait Info Cards in $TargetStuff\Cards (toggle under Settings -> Show Item Preview PNGs)." -ForegroundColor Green
+            Write-Host "[Cards] Installed $($cardImages.Count) optional Portrait Info Cards in $TargetStuff\Cards (toggle under Settings -> Show Item Preview PNGs)." -ForegroundColor Green
         }
     }
 

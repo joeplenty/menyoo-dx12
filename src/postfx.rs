@@ -451,7 +451,14 @@ pub fn load_png_backdrop(path: &Path, dst_w: usize, dst_h: usize) -> Option<Vec<
         }
     }
 
-    // Bilinear scale into `dst_w x dst_h` packed `0xFFRRGGBB`
+    Some(scale_preview(&rgb, src_w, src_h, bpp, dst_w, dst_h))
+}
+
+/// Scale already decoded RGB(A) into the same opaque pixels for both preview formats.
+pub(crate) fn scale_preview(
+    rgb: &[u8], src_w: usize, src_h: usize, bpp: usize, dst_w: usize, dst_h: usize,
+) -> Vec<u32> {
+    let stride = src_w * bpp;
     let mut out = vec![0u32; dst_w * dst_h];
     let sx_scale = src_w as f32 / dst_w as f32;
     let sy_scale = src_h as f32 / dst_h as f32;
@@ -482,7 +489,7 @@ pub fn load_png_backdrop(path: &Path, dst_w: usize, dst_h: usize) -> Option<Vec<
             out[out_row + x] = 0xFF00_0000 | (ch(0) << 16) | (ch(1) << 8) | ch(2);
         }
     }
-    Some(out)
+    out
 }
 
 #[inline]

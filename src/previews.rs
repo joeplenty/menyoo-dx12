@@ -1,17 +1,21 @@
 //! Menyoo DX12 — Live Visual Preview PNG Cards (`menyooStuff/Previews/{vehicles,weapons,peds,props,weathers}/*.png`).
 //!
-//! Decodes real external 8-bit RGB/RGBA PNGs via `postfx::load_png_backdrop` (using the
-//! workspace's existing `zlib-rs` dependency) with an in-memory thumbnail cache (zero per-frame
+//! Decodes static WebP and PNG artwork with an in-memory thumbnail cache (zero per-frame
 //! disk I/O), and supports live in-game viewport snapping to save new `.png` previews directly
 //! into `menyooStuff/Previews/`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use super::postfx::{load_png_backdrop, load_png_native};
+mod artwork;
+use artwork::{candidates_by_format, decode_portrait, decode_thumbnail};
+
+pub mod vehicle_audit;
 
 pub const PREVIEW_W: usize = 320;
 pub const PREVIEW_H: usize = 180;
+pub(crate) const PHOTO_W: usize = 400;
+pub(crate) const PHOTO_H: usize = 225;
 
 /// Full portrait info card logical dimensions (`320x512`, PR #10 `menyooStuff/Cards/`).
 pub const CARD_W: usize = 320;
@@ -25,6 +29,8 @@ pub enum ResolvedPreview<'a> {
         width: usize,
         height: usize,
         pixels: &'a [u32],
+        /// A model-specific studio image, independent of the portrait's text.
+        photo: Option<&'a [u32]>,
     },
     /// Standard `320x180` landscape preview thumbnail from `menyooStuff/Previews/`.
     Landscape(&'a [u32]),
@@ -277,6 +283,10 @@ pub fn canonical_card_key(s: &str) -> String {
 /// rejects empty names, path traversal (`..`), slashes (`/` or `\`), drive colons (`:`),
 /// NUL bytes, and non-`.png` extensions so untrusted indexes can never escape the folder.
 pub fn is_safe_card_png_basename(name: &str) -> bool {
+    is_safe_artwork(name) && name.trim().to_ascii_lowercase().ends_with(".png")
+}
+
+fn is_safe_artwork(name: &str) -> bool {
     let trimmed = name.trim();
     if trimmed.is_empty()
         || trimmed.len() > 160
@@ -289,7 +299,8 @@ pub fn is_safe_card_png_basename(name: &str) -> bool {
     {
         return false;
     }
-    trimmed.len() > 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".png")
+    let Some((stem, ext)) = trimmed.rsplit_once('.') else { return false };
+    !stem.is_empty() && (ext.eq_ignore_ascii_case("png") || ext.eq_ignore_ascii_case("webp"))
 }
 
 /// Parses `menyooStuff/Cards/<cat>/index.txt` (`key=filename.png`), rejecting unsafe paths
@@ -309,7 +320,7 @@ fn load_card_index_txt(path: &Path) -> HashMap<String, Option<String>> {
         };
         let key = canonical_card_key(lhs);
         let file = rhs.trim();
-        if key.is_empty() || !is_safe_card_png_basename(file) {
+        if key.is_empty() || !is_safe_artwork(file) {
             continue;
         }
         match map.get(&key) {
@@ -406,14 +417,55 @@ fn load_card_aliases_json(path: &Path) -> (HashMap<String, String>, HashMap<Stri
     (veh, wep)
 }
 
+// Optional exact item bindings. A dash disables name-based portraits for a
+// known variant with no matching stat card. Conflicts also fail closed.
+fn load_models(path: &Path, digits: usize) -> HashMap<u64, Option<String>> {
+    let mut models = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else { return models };
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let Some((id, file)) = line.split_once('=') else { continue };
+        let Some(hash) = item_id(id, digits) else { continue };
+        let file = file.trim();
+        if file != "-" && !is_safe_artwork(file) {
+            continue;
+        }
+        let target = (file != "-").then(|| file.to_owned());
+        let entry = models.entry(hash).or_insert_with(|| target.clone());
+        if *entry != target {
+            *entry = None;
+        }
+    }
+    models
+}
+
 #[derive(Default)]
 struct CardIndexState {
+    models: HashMap<PreviewKind, HashMap<u64, Option<String>>>,
+    thumbnails: HashMap<PreviewKind, HashMap<u64, Option<String>>>,
     loaded: bool,
     cards_present: bool,
     veh_index: HashMap<String, Option<String>>,
     wep_index: HashMap<String, Option<String>>,
     veh_aliases: HashMap<String, String>,
     wep_aliases: HashMap<String, String>,
+}
+
+impl CardIndexState {
+    fn binding(&self, spec: &PreviewSpec, thumbnail: bool) -> Option<&Option<String>> {
+        let map = if thumbnail { &self.thumbnails } else { &self.models };
+        let table = map.get(&spec.kind)?;
+        let id = item_id(&spec.hash_hex, if spec.kind == PreviewKind::Vehicle { 16 } else { 8 })?;
+        table.get(&id)
+    }
+}
+
+fn item_id(raw: &str, digits: usize) -> Option<u64> {
+    let raw = raw.trim();
+    let hex = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(raw);
+    if hex.len() != digits || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok().filter(|id| *id != 0)
 }
 
 /// Bounded LRU in-memory RGBA (`0xFFRRGGBB`) thumbnail & portrait card cache for
@@ -428,19 +480,24 @@ pub struct PreviewCache {
     card_entries: HashMap<PathBuf, (u64, Option<(usize, usize, Vec<u32>)>)>,
     missing: HashSet<PathBuf>,
     cards: CardIndexState,
+    // One decoded full-resolution photo per selection, including negative hits.
+    photo: Option<(PreviewKind, String, Option<Vec<u32>>)>,
+    audit: vehicle_audit::Session,
     clock: u64,
 }
 
 impl PreviewCache {
     const MAX_ENTRIES: usize = 64;
     const MAX_CARD_ENTRIES: usize = 32;
-    const MAX_MISSING: usize = 2048;
+    const MAX_MISSING: usize = 8192;
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.card_entries.clear();
         self.missing.clear();
         self.cards = CardIndexState::default();
+        self.photo = None;
+        self.audit = vehicle_audit::Session::default();
         self.clock = 0;
     }
 
@@ -483,11 +540,23 @@ impl PreviewCache {
         }
         self.cards.loaded = true;
         let root = stuff_dir.join("Cards");
+        for (kind, digits) in [(PreviewKind::Vehicle, 16), (PreviewKind::Weapon, 8)] {
+            let folder = kind.folder();
+            let thumbnails = load_models(&stuff_dir.join("Previews").join(folder).join("index.txt"), digits);
+            if !thumbnails.is_empty() {
+                self.cards.thumbnails.insert(kind, thumbnails);
+            }
+            let portraits = load_models(&root.join(folder).join("models.txt"), digits);
+            if !portraits.is_empty() {
+                self.cards.models.insert(kind, portraits);
+            }
+        }
         if !root.is_dir() {
             self.cards.cards_present = false;
             return;
         }
         self.cards.cards_present = true;
+
         self.cards.veh_index = load_card_index_txt(&root.join("vehicles").join("index.txt"));
         self.cards.wep_index = load_card_index_txt(&root.join("weapons").join("index.txt"));
         let (va, wa) = load_card_aliases_json(&root.join("aliases.json"));
@@ -496,9 +565,11 @@ impl PreviewCache {
     }
 
     /// Resolves a full portrait info card from `menyooStuff/Cards/{vehicles,weapons}/` if present:
+    /// An explicit item binding replaces name-based lookup, preserving exact hash overrides.
     /// 1. Exact slug (`<exact_slug>.png`)
     /// 2. Exact hash (`<clean_hex>.png` / `0x<clean_hex>.png`, lowercase; 16-hex veh / 8-hex wep)
-    /// 3. Indexed alias via `index.txt` (canonical sorted tokens, optional `aliases.json` remap)
+    /// 3. Optional exact item binding in <category>/models.txt
+    /// 4. Indexed alias via `index.txt` (canonical sorted tokens, optional `aliases.json` remap)
     /// Never substitutes a generic category card or another item's statistics.
     fn resolve_portrait_card_path(
         &mut self,
@@ -515,8 +586,9 @@ impl PreviewCache {
         let base = stuff_dir.join("Cards").join(spec.kind.folder());
         let mut candidates = Vec::<PathBuf>::with_capacity(6);
 
-        // 1. Exact slug
-        if !spec.exact_slug.is_empty() && is_safe_card_png_basename(&format!("{}.png", spec.exact_slug)) {
+        let binding = self.cards.binding(spec, false);
+        // 1. Exact slug, unless the pack explicitly binds this vehicle ID.
+        if binding.is_none() && !spec.exact_slug.is_empty() && is_safe_card_png_basename(&format!("{}.png", spec.exact_slug)) {
             candidates.push(base.join(format!("{}.png", spec.exact_slug)));
         }
 
@@ -547,7 +619,7 @@ impl PreviewCache {
             }
         }
 
-        // 3. Indexed alias lookup (`index.txt` + `aliases.json`)
+        // 4. Indexed alias lookup (`index.txt` + `aliases.json`)
         let (idx_map, alias_map) = match spec.kind {
             PreviewKind::Vehicle => (&self.cards.veh_index, &self.cards.veh_aliases),
             PreviewKind::Weapon => (&self.cards.wep_index, &self.cards.wep_aliases),
@@ -568,8 +640,12 @@ impl PreviewCache {
             }
             None
         };
-        if let Some(fname) = lookup_key(&spec.title).or_else(|| lookup_key(&spec.exact_slug))
-            && is_safe_card_png_basename(&fname)
+        let indexed = match binding {
+            Some(target) => target.clone(),
+            None => lookup_key(&spec.title).or_else(|| lookup_key(&spec.exact_slug)),
+        };
+        if let Some(fname) = indexed
+            && is_safe_artwork(&fname)
         {
             let p = base.join(&fname);
             if !candidates.contains(&p) {
@@ -577,46 +653,35 @@ impl PreviewCache {
             }
         }
 
-        let mut chosen: Option<PathBuf> = None;
-        for cand in candidates {
-            if let Some((_, cached)) = self.card_entries.get(&cand) {
+        let tick = self.next_tick();
+        for cand in candidates.into_iter().flat_map(candidates_by_format) {
+            if let Some((last_used, cached)) = self.card_entries.get_mut(&cand) {
                 if cached.is_some() {
-                    chosen = Some(cand);
-                    break;
+                    *last_used = tick;
+                    return Some(cand);
                 }
                 continue;
             }
             if self.missing.contains(&cand) {
                 continue;
             }
-            if cand.is_file() {
-                chosen = Some(cand);
-                break;
+            if !cand.is_file() {
+                if self.missing.len() >= Self::MAX_MISSING {
+                    self.missing.clear();
+                }
+                self.missing.insert(cand);
+                continue;
             }
-            if self.missing.len() >= Self::MAX_MISSING {
-                self.missing.clear();
-            }
-            self.missing.insert(cand);
-        }
-
-        let chosen = chosen?;
-        let tick = self.next_tick();
-        if let Some((entry_tick, _)) = self.card_entries.get_mut(&chosen) {
-            *entry_tick = tick;
-        } else {
+            // A corrupt override must not cause a one-frame miss on first lookup.
             self.evict_card_lru_if_full();
-            let decoded = load_png_native(&chosen, CARD_MAX_DECODE_DIM);
-            self.card_entries.insert(chosen.clone(), (tick, decoded));
+            let decoded = decode_portrait(&cand, CARD_MAX_DECODE_DIM);
+            let ok = decoded.is_some();
+            self.card_entries.insert(cand.clone(), (tick, decoded));
+            if ok {
+                return Some(cand);
+            }
         }
-        if self
-            .card_entries
-            .get(&chosen)
-            .is_some_and(|(_, v)| v.is_some())
-        {
-            Some(chosen)
-        } else {
-            None
-        }
+        None
     }
 
     /// Resolves either a full portrait info card from `menyooStuff/Cards/` (vehicles/weapons)
@@ -627,11 +692,27 @@ impl PreviewCache {
         spec: &PreviewSpec,
     ) -> Option<ResolvedPreview<'_>> {
         if let Some(card_path) = self.resolve_portrait_card_path(stuff_dir, spec) {
+            if spec.kind == PreviewKind::Vehicle {
+                self.audit.selected(&card_path);
+            }
+            // Only explicit per-ID entries opt into photo substitution.
+            // No title matching here: two variants may share the same stat sheet.
+            let photo = if let Some(Some(file)) = self.cards.binding(spec, true) {
+                if !self.photo.as_ref().is_some_and(|(kind,name,_)| *kind == spec.kind && name == file) {
+                    let path = stuff_dir.join("Previews").join(spec.kind.folder()).join(file);
+                    let pixels = decode_thumbnail(&path, PHOTO_W, PHOTO_H);
+                    self.photo = Some((spec.kind, file.clone(), pixels));
+                }
+                self.photo.as_ref().and_then(|(_,_,pixels)| pixels.as_deref())
+            } else {
+                None
+            };
             if let Some((_, Some((cw, ch, px)))) = self.card_entries.get(&card_path) {
                 return Some(ResolvedPreview::PortraitCard {
                     width: *cw,
                     height: *ch,
                     pixels: px.as_slice(),
+                    photo,
                 });
             }
             return None;
@@ -647,53 +728,51 @@ impl PreviewCache {
     /// omitted so legacy AI placeholder art never displays — only real per-item `Cards/` portraits
     /// or user-captured per-item snapshots render.
     pub fn resolve(&mut self, stuff_dir: &Path, spec: &PreviewSpec) -> Option<&[u32]> {
+        self.ensure_card_indexes(stuff_dir);
         let base = stuff_dir.join("Previews").join(spec.kind.folder());
-        let mut candidates = Vec::<PathBuf>::with_capacity(3);
-        if !spec.exact_slug.is_empty() {
+        let mut candidates = Vec::<PathBuf>::with_capacity(4);
+        if self.cards.binding(spec, false).is_none() && !spec.exact_slug.is_empty()
+            && is_safe_artwork(&format!("{}.png", spec.exact_slug)) {
             candidates.push(base.join(format!("{}.png", spec.exact_slug)));
         }
-        if !spec.hash_hex.is_empty() {
-            let clean_hex = spec
-                .hash_hex
-                .strip_prefix("0x")
-                .or_else(|| spec.hash_hex.strip_prefix("0X"))
-                .unwrap_or(&spec.hash_hex);
-            candidates.push(base.join(format!("{clean_hex}.png")));
-            candidates.push(base.join(format!("0x{clean_hex}.png")));
+        let hex = spec.hash_hex.strip_prefix("0x")
+            .or_else(|| spec.hash_hex.strip_prefix("0X")).unwrap_or(&spec.hash_hex);
+        if !hex.is_empty() && hex.len() <= 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            candidates.push(base.join(format!("{hex}.png")));
+            candidates.push(base.join(format!("0x{hex}.png")));
+        }
+        if let Some(Some(name)) = self.cards.binding(spec, true) {
+            candidates.push(base.join(name));
         }
 
-        let mut chosen: Option<PathBuf> = None;
-        for cand in candidates {
-            if let Some((_, cached)) = self.entries.get(&cand) {
+        let tick = self.next_tick();
+        for cand in candidates.into_iter().flat_map(candidates_by_format) {
+            if let Some((last_used, cached)) = self.entries.get_mut(&cand) {
                 if cached.is_some() {
-                    chosen = Some(cand);
-                    break;
+                    *last_used = tick;
+                    return self.entries.get(&cand)?.1.as_deref();
                 }
                 continue;
             }
             if self.missing.contains(&cand) {
                 continue;
             }
-            if cand.is_file() {
-                chosen = Some(cand);
-                break;
+            if !cand.is_file() {
+                if self.missing.len() >= Self::MAX_MISSING {
+                    self.missing.clear();
+                }
+                self.missing.insert(cand);
+                continue;
             }
-            if self.missing.len() >= Self::MAX_MISSING {
-                self.missing.clear();
-            }
-            self.missing.insert(cand);
-        }
-
-        let chosen = chosen?;
-        let tick = self.next_tick();
-        if let Some((entry_tick, _)) = self.entries.get_mut(&chosen) {
-            *entry_tick = tick;
-        } else {
             self.evict_lru_if_full();
-            let decoded = load_png_backdrop(&chosen, PREVIEW_W, PREVIEW_H);
-            self.entries.insert(chosen.clone(), (tick, decoded));
+            let decoded = decode_thumbnail(&cand, PREVIEW_W, PREVIEW_H);
+            let ok = decoded.is_some();
+            self.entries.insert(cand.clone(), (tick, decoded));
+            if ok {
+                return self.entries.get(&cand)?.1.as_deref();
+            }
         }
-        self.entries.get(&chosen)?.1.as_deref()
+        None
     }
 }
 
@@ -917,7 +996,7 @@ mod tests {
             category_slug: "cars".into(),
         };
         match cache.resolve_with_cards(tmp.path(), &s_buf) {
-            Some(ResolvedPreview::PortraitCard { width, height, pixels }) => {
+            Some(ResolvedPreview::PortraitCard { width, height, pixels, .. }) => {
                 assert_eq!((width, height), (32, 51));
                 assert_eq!(pixels.len(), 32 * 51);
             }
@@ -993,5 +1072,60 @@ mod tests {
         cache.clear();
         assert!(!cache.cards.loaded);
         assert!(cache.card_entries.is_empty());
+    }
+
+    #[test]
+    fn shared_portrait_uses_per_id_photo_without_changing_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cards = root.join("Cards/vehicles");
+        let photos = root.join("Previews/vehicles");
+        std::fs::create_dir_all(&cards).unwrap();
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(cards.join("index.txt"), "shared=info.png").unwrap();
+        std::fs::write(photos.join("index.txt"),
+            "0000000000000001=a.png\n0000000000000002=b.png\n0000000000000003=absent.png").unwrap();
+        write_rgba_png(&cards.join("info.png"), 2, 3, &[255;24]).unwrap();
+        write_rgba_png(&photos.join("a.png"), 2, 2, &[31;16]).unwrap();
+        write_rgba_png(&photos.join("b.png"), 2, 2, &[60;16]).unwrap();
+        let mut cache = PreviewCache::default();
+        for (id, expected) in [(1,Some(31)),(2,Some(60)),(3,None),(4,None),(1,Some(31))] {
+            let spec = PreviewSpec {
+                kind: PreviewKind::Vehicle, title: "Shared".into(), hash_hex: format!("{id:016x}"),
+                exact_slug: "shared".into(), subtitle: String::new(), badge: String::new(), category_slug: String::new(),
+            };
+            let Some(ResolvedPreview::PortraitCard { pixels, photo, .. }) =
+                cache.resolve_with_cards(root, &spec) else { panic!("missing card") };
+            assert_eq!(pixels[0], 0xffffffff);
+            assert_eq!(photo.map(|p|p[0] & 255), expected);
+        }
+        cache.clear();
+        assert!(cache.photo.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires local studio photo pack"]
+    fn check_indexed_studio_pack() {
+        let root=PathBuf::from(std::env::var_os("CARD_STUFF").unwrap());
+        let mut cache=PreviewCache::default();
+        for (kind, count, portraits) in [(PreviewKind::Vehicle,327,278), (PreviewKind::Weapon,113,73)] {
+            let file=root.join("Previews").join(kind.folder()).join("index.txt");
+            let mut seen=0;
+            let mut full=0;
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                let (hash,_) = line.split_once('=').unwrap();
+                let spec=PreviewSpec { kind, hash_hex:hash.into(), title:String::new(), exact_slug:String::new(),
+                    subtitle:String::new(), badge:String::new(), category_slug:String::new() };
+                let pixels = match cache.resolve_with_cards(&root, &spec) {
+                    Some(ResolvedPreview::PortraitCard{photo: Some(px),..})=>{full+=1;px}
+                    Some(ResolvedPreview::Landscape(px))=>px,
+                    _=>panic!("missing indexed artwork")
+                };
+                let [_,r,g,b]=pixels[0].to_be_bytes();
+                assert!(r<90 && g<90 && b<90);
+                seen+=1;
+            }
+            assert_eq!((seen,full),(count,portraits));
+        }
     }
 }

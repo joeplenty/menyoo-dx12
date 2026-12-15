@@ -24,6 +24,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::core::PCWSTR;
 
+mod card_style;
+
 use super::config::{MenuFont, Rgba};
 use super::menu::{
     Action, ItemRight, MENU_MAXOP, MenuItem, MenyooState, SubmenuId, TextPromptKind,
@@ -31,8 +33,11 @@ use super::menu::{
 };
 use super::postfx::{PostFxParams, apply_cpu_postfx};
 use super::previews::{
-    CARD_H, CARD_W, PREVIEW_H, PREVIEW_W, PreviewCache, PreviewSpec, ResolvedPreview,
+    PREVIEW_H, PREVIEW_W, PreviewCache, PreviewSpec, ResolvedPreview,
 };
+
+#[cfg(test)]
+use super::previews::{CARD_H, CARD_W};
 
 pub const CANVAS_W: usize = 1920;
 pub const CANVAS_H: usize = 1080;
@@ -4585,6 +4590,7 @@ struct CachedModernCard {
 }
 
 pub struct MenyooRenderer {
+    card_style: card_style::CardStyle,
     pub canvas: Canvas,
     text: TextRasterizer,
     previews: PreviewCache,
@@ -4607,6 +4613,7 @@ impl MenyooRenderer {
             canvas: Canvas::new(),
             text: TextRasterizer::new(),
             previews: PreviewCache::default(),
+            card_style: card_style::CardStyle::default(),
             icons: IconPackCache::default(),
             custom_header: CustomHeaderBannerCache::default(),
             modern_card_cache: None,
@@ -4621,6 +4628,7 @@ impl MenyooRenderer {
 
     pub fn clear_preview_cache(&mut self) {
         self.previews.clear();
+        self.card_style = Default::default();
         self.icons.clear();
         self.custom_header.clear();
         self.text.clear_cache();
@@ -4671,6 +4679,7 @@ impl MenyooRenderer {
         ACTIVE_LOGICAL_CANVAS_W.store(self.canvas.logical_w, Ordering::Relaxed);
         if super::gpu::take_preview_cache_stale() {
             self.previews.clear();
+            self.card_style = Default::default();
             self.icons.clear();
         }
         if self
@@ -5579,7 +5588,7 @@ impl MenyooRenderer {
             && let Some(sel) = selected_item
             && let Some(spec) = sel.preview_spec.as_ref()
         {
-            self.draw_preview_card(state, spec, menu_x, header_y, menu_w);
+            self.draw_preview_card(state, spec, menu_x, header_y, menu_w, (eff_op + 1, total));
         }
     }
 
@@ -6430,7 +6439,7 @@ impl MenyooRenderer {
             && let Some(sel) = selected_item
             && let Some(spec) = sel.preview_spec.as_ref()
         {
-            self.draw_preview_card(state, spec, menu_x, header_y, menu_w);
+            self.draw_preview_card(state, spec, menu_x, header_y, menu_w, (eff_op + 1, total));
         }
     }
 
@@ -6720,77 +6729,21 @@ impl MenyooRenderer {
         menu_x: i32,
         header_y: i32,
         menu_w: i32,
+        position: (usize, usize),
     ) {
         let cfg = &state.cfg;
-        let Self { previews, canvas, .. } = self;
-        // 1. Check for full portrait info card in `menyooStuff/Cards/` first (`Vehicle` / `Weapon`).
-        if let Some(ResolvedPreview::PortraitCard {
-            width: src_w,
-            height: src_h,
-            pixels: card_px,
-        }) = previews.resolve_with_cards(&state.stuff_dir, spec)
-        {
-            let aspect = (src_w as f32) / (src_h.max(1) as f32);
-            let card_scale = if cfg.menu_scale.is_finite() {
-                cfg.menu_scale.clamp(0.80, 1.30)
-            } else {
-                1.0
-            };
-            let max_h = (((CARD_H as f32) * card_scale).round() as i32)
-                .clamp(256, CANVAS_H as i32 - 128);
-            let max_w = (((CARD_W as f32) * card_scale).round() as i32).clamp(200, 420);
-            let mut img_w = max_w;
-            let mut img_h = ((img_w as f32) / aspect).round() as i32;
-            if img_h > max_h {
-                img_h = max_h;
-                img_w = ((img_h as f32) * aspect).round().max(64.0) as i32;
-            }
-            let pad = if cfg.modern_ui { 6 } else { 4 };
-            let frame_w = img_w + pad * 2;
-            let frame_h = img_h + pad * 2;
-            let (cx, cy) = compute_preview_card_rect_for_width(
-                menu_x,
-                header_y,
-                menu_w,
-                frame_w,
-                frame_h,
-                cfg.show_instructional,
-                canvas.logical_w(),
+        if spec.kind == super::previews::PreviewKind::Vehicle {
+            self.previews.start_vehicle_audit(state);
+        }
+        if matches!(
+            spec.kind,
+            super::previews::PreviewKind::Vehicle | super::previews::PreviewKind::Weapon
+        ) {
+            let image = self.previews.resolve_with_cards(&state.stuff_dir, spec);
+            self.card_style.draw(
+                &mut self.canvas, &mut self.text, cfg, spec, image,
+                (menu_x, header_y, menu_w), position,
             );
-            if cfg.modern_ui {
-                let pal = derive_modern_palette(cfg);
-                let r = 12.0f32;
-                canvas.draw_soft_shadow(cx, cy, frame_w, frame_h, r, 0, 10, 18.0, 165);
-                canvas.fill_rounded_rect(cx, cy, frame_w, frame_h, r, pal.body_bg);
-                canvas.blit_argb_rounded_scaled(
-                    cx + pad,
-                    cy + pad,
-                    img_w,
-                    img_h,
-                    8.0,
-                    src_w,
-                    src_h,
-                    card_px,
-                );
-                canvas.stroke_rounded_rect(
-                    cx, cy, frame_w, frame_h, r, r, r, r, 1.5, pal.border,
-                );
-            } else {
-                canvas.fill_rect(cx - 3, cy - 3, frame_w + 6, frame_h + 6, Rgba::new(0, 0, 0, 175));
-                canvas.fill_rect(cx, cy, frame_w, frame_h, Rgba::new(10, 12, 18, 236));
-                canvas.fill_rect(cx, cy, frame_w, 3, cfg.titlebox);
-                canvas.fill_rect(cx, cy + frame_h - 2, frame_w, 2, cfg.accent);
-                canvas.blit_argb_rounded_scaled(
-                    cx + pad,
-                    cy + pad,
-                    img_w,
-                    img_h,
-                    0.0,
-                    src_w,
-                    src_h,
-                    card_px,
-                );
-            }
             return;
         }
 
@@ -13418,7 +13371,7 @@ mod tests {
                 for menu_x in [50i32, 1420i32] {
                     renderer.canvas.clear();
                     renderer.canvas.dirty_rect = None;
-                    renderer.draw_preview_card(&state, &spec, menu_x, 80, 420);
+                    renderer.draw_preview_card(&state, &spec, menu_x, 80, 420, (1, 10));
                     let pr = renderer.canvas.dirty_rect.expect("portrait card should draw");
                     assert!(pr[2] <= pw && pr[3] <= ph, "portrait card clipped {pw}x{ph}: {pr:?}");
                     let card_phys_h = pr[3] - pr[1];
@@ -13598,7 +13551,7 @@ mod tests {
             renderer.set_physical_size(pw, ph);
             renderer.canvas.clear();
             renderer.canvas.reset_dirty();
-            renderer.draw_preview_card(&state, &spec, 1460, 400, 384);
+            renderer.draw_preview_card(&state, &spec, 1460, 400, 384, (1, 10));
             let pr = renderer.canvas.dirty_rect.expect("flipped portrait card rect");
             assert!(pr[2] <= pw && pr[3] <= ph, "portrait card exceeded {pw}x{ph}: {pr:?}");
             // Card body + shadow stays strictly LEFT of `menu_x = 1460` (allowing 2px physical AA shadow pad)!

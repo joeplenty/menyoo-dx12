@@ -38,6 +38,7 @@ coop-standalone = ["coop"]
 live-verify = []
 
 [dependencies]
+image-webp = "0.2.5"
 anyhow = "1.0"
 menyoo-mp-proto = { path = "crates/menyoo-mp-proto", optional = true }
 menyoo-relay = { path = "crates/menyoo-relay", optional = true }
