@@ -1,7 +1,8 @@
-//! Pure-Rust Win32 `VS_VERSION_INFO` `.res` generator for `menyoo-dx12-proxy` (`dxgi.dll`).
+//! Pure-Rust Win32 `VS_VERSION_INFO` `.res` generator for `menyoo-dx12-proxy`
+//! (`dxgi.dll`, `version.dll`, or `MenyooDX12.dll` depending on active Cargo proxy role feature).
 //!
 //! Emits a standard 32-bit Windows `.res` file containing `RT_VERSION` (`#1`, `0x0409`) and links
-//! it into the `cdylib` (`dxgi.dll`) via `cargo:rustc-link-arg-cdylib` on Windows MSVC toolchains,
+//! it into the `cdylib` via `cargo:rustc-link-arg-cdylib` on Windows MSVC toolchains,
 //! requiring zero external SDK tools (`rc.exe`) or extra build-dependencies.
 
 use std::env;
@@ -75,8 +76,35 @@ fn parse_quad_version(raw: &str) -> (u16, u16, u16, u16) {
     (major, minor, patch, build)
 }
 
+fn proxy_role_metadata() -> (&'static str, &'static str, &'static str) {
+    let has_dxgi = env::var_os("CARGO_FEATURE_PROXY_DXGI").is_some();
+    let has_version = env::var_os("CARGO_FEATURE_PROXY_VERSION").is_some();
+    let has_asi = env::var_os("CARGO_FEATURE_PROXY_ASI").is_some();
+
+    if has_version && !has_dxgi {
+        (
+            "version.dll",
+            "menyoo_dx12_version_proxy",
+            "Menyoo DX12 DirectX 12 Overlay (version.dll)",
+        )
+    } else if !has_dxgi && (has_asi || !has_version) {
+        (
+            "MenyooDX12.dll",
+            "menyoo_dx12_plugin",
+            "Menyoo DX12 DirectX 12 Overlay Plugin",
+        )
+    } else {
+        (
+            "dxgi.dll",
+            "menyoo_dx12_proxy",
+            "Menyoo DX12 DirectX 12 Overlay",
+        )
+    }
+}
+
 fn build_vs_version_info_blob(major: u16, minor: u16, patch: u16, build: u16) -> Vec<u8> {
     let ver_str = format!("{major}.{minor}.{patch}.{build}");
+    let (orig_filename, internal_name, file_desc) = proxy_role_metadata();
 
     // VS_FIXEDFILEINFO (52 bytes)
     let mut fixed = Vec::with_capacity(52);
@@ -97,11 +125,11 @@ fn build_vs_version_info_blob(major: u16, minor: u16, patch: u16, build: u16) ->
 
     let strings = vec![
         build_string_entry("CompanyName", "Menyoo DX12"),
-        build_string_entry("FileDescription", "Menyoo DX12 DirectX 12 Overlay"),
+        build_string_entry("FileDescription", file_desc),
         build_string_entry("FileVersion", &ver_str),
-        build_string_entry("InternalName", "menyoo_dx12_proxy"),
-        build_string_entry("LegalCopyright", "Menyoo DX12"),
-        build_string_entry("OriginalFilename", "dxgi.dll"),
+        build_string_entry("InternalName", internal_name),
+        build_string_entry("LegalCopyright", "MIT License (c) 2026 joeplenty"),
+        build_string_entry("OriginalFilename", orig_filename),
         build_string_entry("ProductName", "Menyoo DX12"),
         build_string_entry("ProductVersion", &ver_str),
     ];
@@ -164,6 +192,9 @@ fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-env-changed=MENYOO_VERSION_OVERRIDE");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PROXY_DXGI");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PROXY_VERSION");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PROXY_ASI");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();

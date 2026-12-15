@@ -44,8 +44,10 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIFactory2, IDXGIFactory4, IDXGISwapChain1, IDXGISwapChain3,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
+#[cfg(feature = "proxy-dxgi")]
+use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FreeLibrary, GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM,
+    CloseHandle, GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM,
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetProcAddress,
@@ -80,8 +82,11 @@ static VERSION_PROXY_MODE: AtomicBool = AtomicBool::new(false);
 static CHAINED_DOWNSTREAM_DXGI_MODE: AtomicBool = AtomicBool::new(false);
 static REAL_DXGI: AtomicUsize = AtomicUsize::new(0);
 static INIT_EXPORTS_ONCE: Once = Once::new();
+#[cfg(feature = "proxy-version")]
 static REAL_VERSION: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static INIT_VERSION_EXPORTS_ONCE: Once = Once::new();
+#[cfg(feature = "proxy-dxgi")]
 static COMPANION_LOAD_ONCE: Once = Once::new();
 static PROXY_BOOTED: Once = Once::new();
 static BASE_SCAN_STARTED: AtomicBool = AtomicBool::new(false);
@@ -97,23 +102,22 @@ static SYS_CREATE_FACTORY: AtomicUsize = AtomicUsize::new(0);
 static SYS_CREATE_FACTORY1: AtomicUsize = AtomicUsize::new(0);
 static SYS_CREATE_FACTORY2: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(any(feature = "proxy-dxgi", test))]
 const CHAIN_DXGI_CANDIDATES: [&str; 3] = ["dxgi_chain.dll", "dxgi_orig.dll", "dxgi.dll.bak"];
 /// Side-by-side companion modules that MUST keep their own canonical filename to initialize
 /// (e.g. OptiScaler's `CheckWorkingMode` only activates for `OptiScaler.dll` / `OptiScaler.asi`
 /// or exact Windows system proxy names and aborts on custom names like `dxgi_chain.dll` /
 /// `dxgi_optiscaler.dll`). Loaded strictly outside `DllMain` and `INIT_EXPORTS_ONCE`!
+#[cfg(any(feature = "proxy-dxgi", test))]
 const COMPANION_MOD_CANDIDATES: [&str; 2] = ["OptiScaler.dll", "OptiScaler.asi"];
-/// All 9 official filenames under which OptiScaler can already be active in the host process.
-const OPTISCALER_RUNTIME_MODULE_NAMES: [&str; 9] = [
+/// Safe runtime filenames under which OptiScaler can already be active in the host process.
+const OPTISCALER_RUNTIME_MODULE_NAMES: [&str; 6] = [
     "OptiScaler.dll",
     "OptiScaler.asi",
     "dxgi.dll",
     "version.dll",
     "winmm.dll",
     "d3d12.dll",
-    "dbghelp.dll",
-    "winhttp.dll",
-    "wininet.dll",
 ];
 /// Downstream DXGI proxy filenames loaded BY another primary `dxgi.dll` (e.g. OptiScaler's
 /// built-in `dxgi-original.dll`, or ReShade/Special K chains `dxgi_orig.dll` / `dxgi_chain.dll`).
@@ -124,48 +128,96 @@ const DOWNSTREAM_DXGI_FILENAMES: [&str; 4] = [
     "dxgi.dll.bak",
 ];
 
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_APPLY_COMPAT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_COMPAT_STRING: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_COMPAT_VALUE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_D3D10_CREATE_DEV: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_D3D10_CREATE_LAYERED: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_D3D10_GET_LAYERED_SZ: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_D3D10_REG_LAYERS: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_DECLARE_REMOVAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_DUMP_JOURNAL: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_GET_DEBUG_IF1: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_REPORT_ADAPTER: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_PIX_BEGIN: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_PIX_END: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_PIX_STATE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_SET_APPCOMPAT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-dxgi")]
 static PASSTHRU_UPDATE_HMD: AtomicUsize = AtomicUsize::new(0);
 
 // Cached genuine System32\version.dll export addresses for all 17 Win32 version APIs
-// (enabling renaming the same universal proxy DLL to `version.dll` alongside an untouched
-// third-party `dxgi.dll` such as OptiScaler + Streamline FG, ReShade, or DLSS5!).
+// (compiled exclusively into the dedicated `proxy-version` build so `dxgi.dll` and
+// `MenyooDX12.dll` never export unrelated Windows system DLL entrypoints).
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_EX_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_EX_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_SIZE_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_SIZE_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_SIZE_EX_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_SIZE_EX_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_GET_FILE_VERSION_INFO_BY_HANDLE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_FIND_FILE_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_FIND_FILE_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_INSTALL_FILE_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_INSTALL_FILE_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_LANGUAGE_NAME_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_LANGUAGE_NAME_W: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_QUERY_VALUE_A: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "proxy-version")]
 static VER_QUERY_VALUE_W: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(feature = "proxy-dxgi")]
 static CHAINED_BACKEND: OnceLock<String> = OnceLock::new();
+#[cfg(feature = "proxy-dxgi")]
 static COMPANION_BACKEND: OnceLock<String> = OnceLock::new();
+#[cfg(feature = "proxy-dxgi")]
 static SKIPPED_OPTISCALER_CHAIN: OnceLock<String> = OnceLock::new();
 static WINE_VERSION_CACHE: OnceLock<Option<String>> = OnceLock::new();
+
+#[inline]
+fn chained_backend_label() -> Option<&'static str> {
+    #[cfg(feature = "proxy-dxgi")]
+    {
+        CHAINED_BACKEND.get().map(String::as_str)
+    }
+    #[cfg(not(feature = "proxy-dxgi"))]
+    {
+        None
+    }
+}
 
 /// Parses a NUL-terminated ASCII version string returned by `ntdll.dll!wine_get_version()`.
 fn parse_wine_version_bytes(raw: &[u8]) -> Option<String> {
@@ -541,13 +593,39 @@ fn detect_proxy_load_role_early(self_hmod: usize) -> ProxyLoadRole {
     let mut parent_buf = [0u8; 96];
     let basename = module_basename_ascii_lower(self_hmod, &mut name_buf);
     let parent_dir = module_parent_dirname_ascii_lower(self_hmod, &mut parent_buf);
-    let role = classify_proxy_load_role_ex(
+    let raw_role = classify_proxy_load_role_ex(
         self_hmod,
         dxgi_hmod,
         basename,
         parent_dir,
         primary_is_other_menyoo || version_is_other_menyoo,
     );
+    let role = {
+        #[cfg(not(any(feature = "proxy-dxgi", feature = "proxy-version")))]
+        {
+            // Dedicated `proxy-asi` (`mods\MenyooDX12.dll`) build: zero Windows system DLL
+            // exports, always attaches via non-primary late-attach bootstrap unless a sibling
+            // Menyoo proxy is already active in the process.
+            if raw_role == ProxyLoadRole::DuplicateProxy {
+                ProxyLoadRole::DuplicateProxy
+            } else {
+                ProxyLoadRole::NonPrimaryDxgi
+            }
+        }
+        #[cfg(all(feature = "proxy-version", not(feature = "proxy-dxgi")))]
+        {
+            match raw_role {
+                ProxyLoadRole::PrimaryDxgi | ProxyLoadRole::ChainedDownstreamDxgi => {
+                    ProxyLoadRole::VersionProxy
+                }
+                other => other,
+            }
+        }
+        #[cfg(feature = "proxy-dxgi")]
+        {
+            raw_role
+        }
+    };
     VERSION_PROXY_MODE.store(role == ProxyLoadRole::VersionProxy, Ordering::Release);
     NON_PRIMARY_DXGI_MODE.store(
         matches!(role, ProxyLoadRole::NonPrimaryDxgi | ProxyLoadRole::VersionProxy),
@@ -583,6 +661,25 @@ static HOST_PASSTHROUGH_MODE: AtomicBool = AtomicBool::new(false);
 static HOST_PASSTHROUGH_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
+fn eq_ascii_icase(a: &[u8], b_lower: &[u8]) -> bool {
+    a.len() == b_lower.len()
+        && a.iter()
+            .zip(b_lower.iter())
+            .all(|(&x, &y)| x.to_ascii_lowercase() == y)
+}
+
+#[inline]
+fn starts_with_ascii_icase(haystack: &[u8], prefix_lower: &[u8]) -> bool {
+    if haystack.len() < prefix_lower.len() {
+        return false;
+    }
+    haystack[..prefix_lower.len()]
+        .iter()
+        .zip(prefix_lower.iter())
+        .all(|(&h, &p)| h.to_ascii_lowercase() == p)
+}
+
+#[inline]
 fn ends_with_ascii_icase(haystack: &[u8], suffix_lower: &[u8]) -> bool {
     if haystack.len() < suffix_lower.len() {
         return false;
@@ -605,10 +702,8 @@ fn contains_ascii_icase(haystack: &[u8], needle_lower: &[u8]) -> bool {
     })
 }
 
-/// Pure host-process pass-through filter: matches `*installer*.exe`, `*setup*.exe`,
-/// `*unins*.exe`, and `*updater*.exe` (case-insensitive, basename or full path) so non-game
-/// helper executables pass straight through to genuine `System32\dxgi.dll` / `System32\version.dll`.
-fn should_passthrough_host_exe_name(exe_path_or_name: &str) -> bool {
+#[inline]
+fn exe_stem_ascii(exe_path_or_name: &str) -> Option<&[u8]> {
     let base = exe_path_or_name
         .trim()
         .rsplit(['\\', '/'])
@@ -616,16 +711,179 @@ fn should_passthrough_host_exe_name(exe_path_or_name: &str) -> bool {
         .unwrap_or("");
     let bytes = base.as_bytes();
     if !ends_with_ascii_icase(bytes, b".exe") {
+        return None;
+    }
+    Some(&bytes[..bytes.len() - 4])
+}
+
+#[inline]
+fn is_python_runtime_stem(stem: &[u8]) -> bool {
+    if !starts_with_ascii_icase(stem, b"python") {
         return false;
     }
-    let stem = &bytes[..bytes.len() - 4];
+    let mut rest = &stem[6..];
+    if let Some(&b'w' | &b'W') = rest.first() {
+        rest = &rest[1..];
+    }
+    rest.is_empty() || rest.iter().all(|b| b.is_ascii_digit() || *b == b'.')
+}
+
+/// Identifies host executable stems that explicitly denote a game/engine binary so directory-level
+/// launcher heuristics never false-positive on a real game that happens to bundle `WebView2Loader.dll`.
+#[inline]
+fn is_explicit_game_binary_name(exe_path_or_name: &str) -> bool {
+    let Some(stem) = exe_stem_ascii(exe_path_or_name) else {
+        return false;
+    };
+    starts_with_ascii_icase(stem, b"game_")
+        || ends_with_ascii_icase(stem, b"-win64-shipping")
+        || ends_with_ascii_icase(stem, b"_win64_shipping")
+        || ends_with_ascii_icase(stem, b"_dx12")
+        || ends_with_ascii_icase(stem, b"-dx12")
+}
+
+/// Pure host-process pass-through filter: matches installers/setups/uninstallers/updaters,
+/// desktop launchers (`*launcher*.exe`), WebView2/CEF/Crashpad helper processes, and scripting /
+/// Electron hosts (`python*.exe`, `node.exe`, `electron.exe`) so non-game utilities pass straight
+/// through to genuine `System32\dxgi.dll` / `System32\version.dll`.
+fn should_passthrough_host_exe_name(exe_path_or_name: &str) -> bool {
+    let Some(stem) = exe_stem_ascii(exe_path_or_name) else {
+        return false;
+    };
     contains_ascii_icase(stem, b"installer")
         || contains_ascii_icase(stem, b"setup")
         || contains_ascii_icase(stem, b"unins")
         || contains_ascii_icase(stem, b"updater")
+        || contains_ascii_icase(stem, b"launcher")
+        || contains_ascii_icase(stem, b"webview2")
+        || starts_with_ascii_icase(stem, b"crashpad_handler")
+        || eq_ascii_icase(stem, b"crashpad")
+        || starts_with_ascii_icase(stem, b"cef")
+        || is_python_runtime_stem(stem)
+        || eq_ascii_icase(stem, b"node")
+        || eq_ascii_icase(stem, b"electron")
 }
 
-/// Zero-heap, loader-lock-safe host executable check executed in `DllMain(DLL_PROCESS_ATTACH)`.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct HostDirLayoutMarkers {
+    has_webview2_loader: bool,
+    has_pyinstaller_internal: bool,
+    has_engines_dir: bool,
+    has_electron_asar: bool,
+    has_game_root_marker: bool,
+}
+
+/// Pure combined host pass-through policy: returns `true` when the host executable name itself
+/// is a non-game utility/launcher/browser helper OR when its directory contains desktop-launcher
+/// markers (`WebView2Loader.dll`, `_internal\`, `engines\`, or `resources\app.asar`) without
+/// direct game-root markers or an explicit game binary name.
+fn should_passthrough_host_exe_with_markers(
+    exe_path_or_name: &str,
+    markers: HostDirLayoutMarkers,
+) -> bool {
+    if should_passthrough_host_exe_name(exe_path_or_name) {
+        return true;
+    }
+    let has_launcher_marker = markers.has_webview2_loader
+        || markers.has_pyinstaller_internal
+        || markers.has_engines_dir
+        || markers.has_electron_asar;
+    if !has_launcher_marker {
+        return false;
+    }
+    if markers.has_game_root_marker || is_explicit_game_binary_name(exe_path_or_name) {
+        return false;
+    }
+    true
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileAttributesW(lp_file_name: *const u16) -> u32;
+}
+
+const WIN32_INVALID_FILE_ATTRIBUTES: u32 = u32::MAX;
+const WIN32_FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+
+/// Zero-heap, loader-lock-safe attribute check for `<dir_utf16><suffix_ascii>` on the stack.
+fn stack_path_attr(dir_utf16: &[u16], suffix_ascii: &[u8]) -> Option<u32> {
+    let total = dir_utf16.len() + suffix_ascii.len() + 1;
+    if dir_utf16.is_empty() || total > 560 {
+        return None;
+    }
+    let mut buf = [0u16; 560];
+    buf[..dir_utf16.len()].copy_from_slice(dir_utf16);
+    for (dst, &b) in buf[dir_utf16.len()..dir_utf16.len() + suffix_ascii.len()]
+        .iter_mut()
+        .zip(suffix_ascii.iter())
+    {
+        *dst = u16::from(b);
+    }
+    buf[dir_utf16.len() + suffix_ascii.len()] = 0;
+    let attrs = unsafe { GetFileAttributesW(buf.as_ptr()) };
+    (attrs != WIN32_INVALID_FILE_ATTRIBUTES).then_some(attrs)
+}
+
+#[inline]
+fn stack_file_exists(dir_utf16: &[u16], suffix_ascii: &[u8]) -> bool {
+    stack_path_attr(dir_utf16, suffix_ascii)
+        .is_some_and(|a| (a & WIN32_FILE_ATTRIBUTE_DIRECTORY) == 0)
+}
+
+#[inline]
+fn stack_dir_exists(dir_utf16: &[u16], suffix_ascii: &[u8]) -> bool {
+    stack_path_attr(dir_utf16, suffix_ascii)
+        .is_some_and(|a| (a & WIN32_FILE_ATTRIBUTE_DIRECTORY) != 0)
+}
+
+/// Zero-heap, loader-lock-safe directory layout probe for `dir_utf16` (must include trailing `\` or `/`).
+fn detect_host_dir_markers_from_utf16(dir_utf16: &[u16]) -> HostDirLayoutMarkers {
+    let has_webview2_loader = stack_file_exists(dir_utf16, b"WebView2Loader.dll");
+    let has_pyinstaller_internal = stack_dir_exists(dir_utf16, b"_internal");
+    let has_engines_dir = stack_dir_exists(dir_utf16, b"engines");
+    let has_electron_asar = stack_file_exists(dir_utf16, b"resources\\app.asar");
+    let has_game_root_marker = if has_webview2_loader
+        || has_pyinstaller_internal
+        || has_engines_dir
+        || has_electron_asar
+    {
+        stack_file_exists(dir_utf16, b"MicrosoftGame.Config")
+            || stack_file_exists(dir_utf16, b"appxmanifest.xml")
+            || stack_file_exists(dir_utf16, b"steam_api64.dll")
+            || stack_file_exists(dir_utf16, b"EOSSDK-Win64-Shipping.dll")
+    } else {
+        false
+    };
+    HostDirLayoutMarkers {
+        has_webview2_loader,
+        has_pyinstaller_internal,
+        has_engines_dir,
+        has_electron_asar,
+        has_game_root_marker,
+    }
+}
+
+#[cfg(test)]
+fn should_passthrough_host_exe_path(exe_path: &Path) -> bool {
+    let name_str = exe_path.to_string_lossy();
+    let markers = if let Some(dir) = exe_path.parent() {
+        HostDirLayoutMarkers {
+            has_webview2_loader: dir.join("WebView2Loader.dll").is_file(),
+            has_pyinstaller_internal: dir.join("_internal").is_dir(),
+            has_engines_dir: dir.join("engines").is_dir(),
+            has_electron_asar: dir.join("resources").join("app.asar").is_file(),
+            has_game_root_marker: dir.join("MicrosoftGame.Config").is_file()
+                || dir.join("appxmanifest.xml").is_file()
+                || dir.join("steam_api64.dll").is_file()
+                || dir.join("EOSSDK-Win64-Shipping.dll").is_file(),
+        }
+    } else {
+        HostDirLayoutMarkers::default()
+    };
+    should_passthrough_host_exe_with_markers(&name_str, markers)
+}
+
+/// Zero-heap, loader-lock-safe host executable & launcher-root check executed in `DllMain(DLL_PROCESS_ATTACH)`.
 fn detect_host_passthrough_early() -> bool {
     let mut wpath = [0u16; 512];
     let n = unsafe {
@@ -648,7 +906,18 @@ fn detect_host_passthrough_early() -> bool {
                 b'_'
             };
         }
-        std::str::from_utf8(&buf[..take]).is_ok_and(should_passthrough_host_exe_name)
+        if let Ok(exe_name) = std::str::from_utf8(&buf[..take]) {
+            if should_passthrough_host_exe_name(exe_name) {
+                true
+            } else if start > 0 {
+                let markers = detect_host_dir_markers_from_utf16(&wpath[..start]);
+                should_passthrough_host_exe_with_markers(exe_name, markers)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
     } else {
         false
     };
@@ -676,66 +945,82 @@ const fn should_hook_dxgi_iat(
     non_primary_dxgi && !(version_proxy && external_dxgi_or_optiscaler)
 }
 
+/// Case-insensitive check whether a filename contains `"optiscaler"` (zero heap allocs).
+#[inline]
+fn filename_contains_optiscaler(name: &str) -> bool {
+    name.as_bytes()
+        .windows(10)
+        .any(|w| w.eq_ignore_ascii_case(b"optiscaler"))
+}
+
+/// Checks whether a directory contains `OptiScaler.ini`.
+#[inline]
+fn dir_has_optiscaler_ini(dir: &Path) -> bool {
+    dir.join("OptiScaler.ini").is_file()
+}
+
+/// Filename-based on-disk check identifying files explicitly named after OptiScaler
+/// (e.g. `OptiScaler.dll`, `OptiScaler.asi`, `dxgi_optiscaler.dll`) without reading or parsing
+/// binary executable headers.
+#[cfg(any(feature = "proxy-dxgi", test))]
+fn file_looks_like_optiscaler(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(filename_contains_optiscaler)
+}
+
 fn has_external_dxgi_or_optiscaler() -> bool {
-    let self_hmod = DLL_HMODULE.load(Ordering::Relaxed);
     if let Some(dir) = ensure_dll_dir() {
         let sibling_dxgi = dir.join("dxgi.dll");
-        if sibling_dxgi.is_file()
-            && (is_version_proxy_mode() || pe_file_is_optiscaler(&sibling_dxgi))
+        if sibling_dxgi.is_file() && (is_version_proxy_mode() || dir_has_optiscaler_ini(dir)) {
+            return true;
+        }
+        if dir.join("OptiScaler.dll").is_file()
+            || dir.join("OptiScaler.asi").is_file()
+            || dir_has_optiscaler_ini(dir)
+            || dir.parent().is_some_and(dir_has_optiscaler_ini)
         {
             return true;
         }
-        if dir.join("OptiScaler.dll").is_file() || dir.join("OptiScaler.asi").is_file() {
-            return true;
-        }
     }
-    for name in [
-        b"OptiScaler.dll\0".as_slice(),
-        b"OptiScaler.asi\0".as_slice(),
-        b"dxgi.dll\0".as_slice(),
-    ] {
-        let h = unsafe { GetModuleHandleA(name.as_ptr()) };
-        if !h.is_null() && (h as usize) != self_hmod && is_optiscaler_module(h) {
-            return true;
-        }
-    }
-    false
+    find_loaded_optiscaler_module().is_some()
 }
 
-/// Checks whether a loaded `HMODULE` is an OptiScaler multi-proxy binary.
-/// OptiScaler uniquely exports `dxgi.dll` (`CreateDXGIFactory1`) + `version.dll`
-/// (`GetFileVersionInfoW`) + at least one of `winmm.dll` (`timeGetTime`), `dbghelp.dll`
-/// (`MiniDumpWriteDump`), `winhttp.dll` (`WinHttpOpen`), or `wininet.dll` (`InternetOpenW`)
-/// simultaneously from a single DLL (unlike System32 DLLs, ReShade, DXVK, or Streamline).
+/// Checks whether a loaded `HMODULE` belongs to OptiScaler using module filename and sibling
+/// `OptiScaler.ini` presence (zero binary PE header or export directory parsing):
+/// 1. Any non-Menyoo module whose filename contains `"optiscaler"` (case-insensitive), e.g.
+///    `OptiScaler.dll` or `OptiScaler.asi`.
+/// 2. Any local proxy module (`dxgi.dll`, `version.dll`, `winmm.dll`, `d3d12.dll`) located in a
+///    folder containing `OptiScaler.ini` (and NOT exporting `MenyooDX12ProxyMarker`).
 fn is_optiscaler_module(hmod: *mut c_void) -> bool {
     if hmod.is_null() {
         return false;
     }
-    unsafe {
-        // Never misclassify Menyoo's own universal DXGI + version.dll proxy binary as OptiScaler!
-        if GetProcAddress(hmod, b"MenyooDX12ProxyMarker\0".as_ptr()).is_some() {
-            return false;
-        }
-        let has_dxgi = GetProcAddress(hmod, b"CreateDXGIFactory1\0".as_ptr()).is_some()
-            || GetProcAddress(hmod, b"CreateDXGIFactory\0".as_ptr()).is_some();
-        if !has_dxgi {
-            return false;
-        }
-        let has_version = GetProcAddress(hmod, b"GetFileVersionInfoW\0".as_ptr()).is_some();
-        if !has_version {
-            return false;
-        }
-        GetProcAddress(hmod, b"timeGetTime\0".as_ptr()).is_some()
-            || GetProcAddress(hmod, b"MiniDumpWriteDump\0".as_ptr()).is_some()
-            || GetProcAddress(hmod, b"WinHttpOpen\0".as_ptr()).is_some()
-            || GetProcAddress(hmod, b"InternetOpenW\0".as_ptr()).is_some()
-            || GetProcAddress(hmod, b"D3D12CreateDevice\0".as_ptr()).is_some()
+    if unsafe { GetProcAddress(hmod, b"MenyooDX12ProxyMarker\0".as_ptr()).is_some() } {
+        return false;
     }
+    let mut wpath = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(hmod, wpath.as_mut_ptr(), wpath.len() as u32) as usize };
+    if len == 0 || len >= wpath.len() {
+        return false;
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&wpath[..len]));
+    let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if filename_contains_optiscaler(file_name) {
+        return true;
+    }
+    let is_proxy_slot = file_name.eq_ignore_ascii_case("dxgi.dll")
+        || file_name.eq_ignore_ascii_case("version.dll")
+        || file_name.eq_ignore_ascii_case("winmm.dll")
+        || file_name.eq_ignore_ascii_case("d3d12.dll");
+    is_proxy_slot && path.parent().is_some_and(dir_has_optiscaler_ini)
 }
 
-/// Scans all 9 official OptiScaler runtime filenames to see whether OptiScaler is ALREADY loaded
-/// in the host process (e.g. as `version.dll`, `winmm.dll`, `d3d12.dll`, `OptiScaler.dll`, etc.),
-/// preventing duplicate side-by-side loads when a leftover `OptiScaler.dll` remains in the folder.
+/// Scans standard OptiScaler runtime filenames (`OptiScaler.dll`, `OptiScaler.asi`, and local
+/// proxy slots paired with `OptiScaler.ini`) to see whether OptiScaler is ALREADY loaded in the
+/// host process, preventing duplicate side-by-side loads.
 fn find_loaded_optiscaler_module() -> Option<&'static str> {
     let self_hmod = DLL_HMODULE.load(Ordering::Relaxed);
     let mut name_nul = [0u8; 32];
@@ -752,137 +1037,6 @@ fn find_loaded_optiscaler_module() -> Option<&'static str> {
         }
     }
     None
-}
-
-/// Safe, zero-unsafe PE32+ export directory inspector returning `true` when an on-disk DLL
-/// matches OptiScaler's multi-proxy export fingerprint (`CreateDXGIFactory*` +
-/// `GetFileVersionInfoW` + `timeGetTime`/`MiniDumpWriteDump`/`WinHttpOpen`/`InternetOpenW`).
-/// Lets Menyoo detect OptiScaler placed under an unsupported filename (`dxgi_chain.dll`,
-/// `dxgi_orig.dll`, `dxgi_optiscaler.dll`, `dxgi.dll.bak`) BEFORE calling `LoadLibraryW`,
-/// preventing OptiScaler's uninitialized `DxgiProxy::_CreateDxgiFactory == nullptr` crash!
-fn pe_export_names_match_optiscaler(bytes: &[u8]) -> bool {
-    let rd_u16 = |off: usize| -> Option<u16> {
-        let s = bytes.get(off..off.checked_add(2)?)?;
-        Some(u16::from_le_bytes([s[0], s[1]]))
-    };
-    let rd_u32 = |off: usize| -> Option<u32> {
-        let s = bytes.get(off..off.checked_add(4)?)?;
-        Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-    };
-    if bytes.len() < 0x100 || rd_u16(0) != Some(0x5A4D) {
-        return false;
-    }
-    let Some(e_lfanew) = rd_u32(0x3C).map(|v| v as usize) else {
-        return false;
-    };
-    if !(0x40..0x10_000).contains(&e_lfanew) || rd_u32(e_lfanew) != Some(0x0000_4550) {
-        return false;
-    }
-    let Some(num_sections) = rd_u16(e_lfanew + 6).map(|v| usize::from(v).min(96)) else {
-        return false;
-    };
-    let Some(opt_size) = rd_u16(e_lfanew + 20).map(usize::from) else {
-        return false;
-    };
-    let opt = e_lfanew + 24;
-    if rd_u16(opt) != Some(0x020B) {
-        return false;
-    }
-    let Some(num_dirs) = rd_u32(opt + 0x6C) else {
-        return false;
-    };
-    if num_dirs == 0 {
-        return false;
-    }
-    let Some(export_rva) = rd_u32(opt + 0x70).map(|v| v as usize) else {
-        return false;
-    };
-    if export_rva == 0 {
-        return false;
-    }
-    let sec_base = opt.checked_add(opt_size).unwrap_or(bytes.len());
-    let mut sections = [(0usize, 0usize, 0usize); 96];
-    let mut sec_count = 0usize;
-    for i in 0..num_sections {
-        let sh = sec_base + i * 40;
-        let (Some(vsize), Some(vaddr), Some(rsize), Some(rptr)) = (
-            rd_u32(sh + 8).map(|v| v as usize),
-            rd_u32(sh + 12).map(|v| v as usize),
-            rd_u32(sh + 16).map(|v| v as usize),
-            rd_u32(sh + 20).map(|v| v as usize),
-        ) else {
-            break;
-        };
-        let span = vsize.max(rsize);
-        if span > 0 && rsize > 0 {
-            sections[sec_count] = (vaddr, span, rptr);
-            sec_count += 1;
-        }
-    }
-    let rva_to_off = |rva: usize| -> Option<usize> {
-        for &(va, span, raw_ptr) in &sections[..sec_count] {
-            if rva >= va && rva < va.saturating_add(span) {
-                let off = raw_ptr.checked_add(rva - va)?;
-                if off < bytes.len() {
-                    return Some(off);
-                }
-            }
-        }
-        None
-    };
-    let Some(exp_off) = rva_to_off(export_rva) else {
-        return false;
-    };
-    let Some(num_names) = rd_u32(exp_off + 24).map(|v| (v as usize).min(4096)) else {
-        return false;
-    };
-    let Some(names_rva) = rd_u32(exp_off + 32).map(|v| v as usize) else {
-        return false;
-    };
-    let Some(names_off) = rva_to_off(names_rva) else {
-        return false;
-    };
-    let mut flags = 0u8;
-    for i in 0..num_names {
-        let Some(name_rva) = rd_u32(names_off + i * 4).map(|v| v as usize) else {
-            break;
-        };
-        let Some(str_off) = rva_to_off(name_rva) else {
-            continue;
-        };
-        let max_end = str_off.saturating_add(64).min(bytes.len());
-        let slice = &bytes[str_off..max_end];
-        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        match &slice[..end] {
-            b"MenyooDX12ProxyMarker" => return false,
-            b"CreateDXGIFactory1" | b"CreateDXGIFactory" => flags |= 0b001,
-            b"GetFileVersionInfoW" => flags |= 0b010,
-            b"timeGetTime"
-            | b"MiniDumpWriteDump"
-            | b"WinHttpOpen"
-            | b"InternetOpenW"
-            | b"D3D12CreateDevice" => {
-                flags |= 0b100;
-            }
-            _ => {}
-        }
-    }
-    flags == 0b111
-}
-
-/// Checks whether an on-disk PE file is an OptiScaler binary without calling `LoadLibraryW`
-/// (bounded to `<= 64 MiB`, read-only).
-fn pe_file_is_optiscaler(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if meta.len() < 0x200 || meta.len() > 64 * 1024 * 1024 {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    pe_export_names_match_optiscaler(&bytes)
 }
 
 fn ensure_dll_dir() -> Option<&'static PathBuf> {
@@ -1008,7 +1162,11 @@ extern "system" fn init_real_dxgi_exports() {
         // `DxgiProxy::_CreateDxgiFactory*` pointers NULL (`0xC0000005` crash on call!). We
         // detect OptiScaler on disk BEFORE `LoadLibraryW`, skip DXGI-export chaining it, and
         // load OptiScaler cleanly via `load_companion_modules_once()` as `OptiScaler.dll`!
+        #[cfg(feature = "proxy-dxgi")]
         let mut primary_h = sys_h;
+        #[cfg(not(feature = "proxy-dxgi"))]
+        let primary_h = sys_h;
+        #[cfg(feature = "proxy-dxgi")]
         if !host_passthrough
             && !is_non_primary_dxgi_mode()
             && !is_chained_downstream_dxgi_mode()
@@ -1017,7 +1175,7 @@ extern "system" fn init_real_dxgi_exports() {
             for cand_name in CHAIN_DXGI_CANDIDATES {
                 let cand = dir.join(cand_name);
                 if cand.is_file() {
-                    if pe_file_is_optiscaler(&cand) {
+                    if file_looks_like_optiscaler(&cand) {
                         let _ = SKIPPED_OPTISCALER_CHAIN.set(cand_name.to_owned());
                         continue;
                     }
@@ -1091,22 +1249,25 @@ extern "system" fn init_real_dxgi_exports() {
         FN_CREATE_FACTORY1.store(resolve(b"CreateDXGIFactory1\0"), Ordering::Release);
         FN_CREATE_FACTORY2.store(resolve(b"CreateDXGIFactory2\0"), Ordering::Release);
 
-        PASSTHRU_APPLY_COMPAT.store(resolve(b"ApplyCompatResolutionQuirking\0"), Ordering::Release);
-        PASSTHRU_COMPAT_STRING.store(resolve(b"CompatString\0"), Ordering::Release);
-        PASSTHRU_COMPAT_VALUE.store(resolve(b"CompatValue\0"), Ordering::Release);
-        PASSTHRU_D3D10_CREATE_DEV.store(resolve(b"DXGID3D10CreateDevice\0"), Ordering::Release);
-        PASSTHRU_D3D10_CREATE_LAYERED.store(resolve(b"DXGID3D10CreateLayeredDevice\0"), Ordering::Release);
-        PASSTHRU_D3D10_GET_LAYERED_SZ.store(resolve(b"DXGID3D10GetLayeredDeviceSize\0"), Ordering::Release);
-        PASSTHRU_D3D10_REG_LAYERS.store(resolve(b"DXGID3D10RegisterLayers\0"), Ordering::Release);
-        PASSTHRU_DECLARE_REMOVAL.store(resolve(b"DXGIDeclareAdapterRemovalSupport\0"), Ordering::Release);
-        PASSTHRU_DUMP_JOURNAL.store(resolve(b"DXGIDumpJournal\0"), Ordering::Release);
-        PASSTHRU_GET_DEBUG_IF1.store(resolve(b"DXGIGetDebugInterface1\0"), Ordering::Release);
-        PASSTHRU_REPORT_ADAPTER.store(resolve(b"DXGIReportAdapterConfiguration\0"), Ordering::Release);
-        PASSTHRU_PIX_BEGIN.store(resolve(b"PIXBeginCapture\0"), Ordering::Release);
-        PASSTHRU_PIX_END.store(resolve(b"PIXEndCapture\0"), Ordering::Release);
-        PASSTHRU_PIX_STATE.store(resolve(b"PIXGetCaptureState\0"), Ordering::Release);
-        PASSTHRU_SET_APPCOMPAT.store(resolve(b"SetAppCompatStringPointer\0"), Ordering::Release);
-        PASSTHRU_UPDATE_HMD.store(resolve(b"UpdateHMDEmulationStatus\0"), Ordering::Release);
+        #[cfg(feature = "proxy-dxgi")]
+        {
+            PASSTHRU_APPLY_COMPAT.store(resolve(b"ApplyCompatResolutionQuirking\0"), Ordering::Release);
+            PASSTHRU_COMPAT_STRING.store(resolve(b"CompatString\0"), Ordering::Release);
+            PASSTHRU_COMPAT_VALUE.store(resolve(b"CompatValue\0"), Ordering::Release);
+            PASSTHRU_D3D10_CREATE_DEV.store(resolve(b"DXGID3D10CreateDevice\0"), Ordering::Release);
+            PASSTHRU_D3D10_CREATE_LAYERED.store(resolve(b"DXGID3D10CreateLayeredDevice\0"), Ordering::Release);
+            PASSTHRU_D3D10_GET_LAYERED_SZ.store(resolve(b"DXGID3D10GetLayeredDeviceSize\0"), Ordering::Release);
+            PASSTHRU_D3D10_REG_LAYERS.store(resolve(b"DXGID3D10RegisterLayers\0"), Ordering::Release);
+            PASSTHRU_DECLARE_REMOVAL.store(resolve(b"DXGIDeclareAdapterRemovalSupport\0"), Ordering::Release);
+            PASSTHRU_DUMP_JOURNAL.store(resolve(b"DXGIDumpJournal\0"), Ordering::Release);
+            PASSTHRU_GET_DEBUG_IF1.store(resolve(b"DXGIGetDebugInterface1\0"), Ordering::Release);
+            PASSTHRU_REPORT_ADAPTER.store(resolve(b"DXGIReportAdapterConfiguration\0"), Ordering::Release);
+            PASSTHRU_PIX_BEGIN.store(resolve(b"PIXBeginCapture\0"), Ordering::Release);
+            PASSTHRU_PIX_END.store(resolve(b"PIXEndCapture\0"), Ordering::Release);
+            PASSTHRU_PIX_STATE.store(resolve(b"PIXGetCaptureState\0"), Ordering::Release);
+            PASSTHRU_SET_APPCOMPAT.store(resolve(b"SetAppCompatStringPointer\0"), Ordering::Release);
+            PASSTHRU_UPDATE_HMD.store(resolve(b"UpdateHMDEmulationStatus\0"), Ordering::Release);
+        }
 
         // Non-game installer/setup/uninstaller/updater host: stop here with pure `System32\dxgi.dll`
         // dispatch pointers populated — ZERO input hooks, ZERO config reads, ZERO log writes.
@@ -1125,7 +1286,13 @@ extern "system" fn init_real_dxgi_exports() {
         // so users can verify in 1 second whether the proxy was loaded by the right `.exe`.
         let wine_suffix = format_wine_log_suffix(detect_wine_version());
         let version_mode = is_version_proxy_mode();
-        let dll_label = if version_mode { "version.dll" } else { "dxgi.dll" };
+        let dll_label = if version_mode {
+            "version.dll"
+        } else if is_non_primary_dxgi_mode() {
+            "MenyooDX12.dll"
+        } else {
+            "dxgi.dll"
+        };
         let mode_label = proxy_load_mode_label(
             version_mode,
             is_non_primary_dxgi_mode(),
@@ -1134,9 +1301,7 @@ extern "system" fn init_real_dxgi_exports() {
         let chain_label = if version_mode {
             "System32\\version.dll"
         } else {
-            CHAINED_BACKEND
-                .get()
-                .map_or("System32\\dxgi.dll", String::as_str)
+            chained_backend_label().unwrap_or("System32\\dxgi.dll")
         };
         proxy_log(&format!(
             "[Menyoo DX12] Loaded {dll_label} proxy v{} pid={} mode={mode_label} exe={} dll_dir={} chain={} controller_support={}{}",
@@ -1156,21 +1321,25 @@ extern "system" fn init_real_dxgi_exports() {
                 "[Menyoo DX12] WARNING: LoadLibraryW(System32\\dxgi.dll) returned self HMODULE (Wine/CrossOver loader override conflict). Ensure WINEDLLOVERRIDES=\"dxgi=n,b\" points to a distinct system dxgi.dll or chain the translation layer's dxgi.dll as dxgi_chain.dll.",
             );
         }
+        #[cfg(feature = "proxy-dxgi")]
         if let Some(skipped) = SKIPPED_OPTISCALER_CHAIN.get() {
             proxy_log(&format!(
-                "[Menyoo DX12] WARNING: Skipped '{skipped}' — OptiScaler refuses custom filenames and crashes if DXGI-chained directly. Either rename OptiScaler to 'OptiScaler.dll' beside Menyoo 'dxgi.dll', or keep OptiScaler as 'dxgi.dll' and rename Menyoo to 'version.dll'!"
+                "[Menyoo DX12] WARNING: Skipped '{skipped}' — OptiScaler refuses custom filenames and crashes if DXGI-chained directly. Either rename OptiScaler to 'OptiScaler.dll' beside Menyoo 'dxgi.dll', or keep OptiScaler as 'dxgi.dll' and use Menyoo 'version.dll'!"
             ));
         }
     });
 }
 
+#[cfg(feature = "proxy-dxgi")]
 thread_local! {
     /// Re-entrancy guard for `load_companion_modules_once()` so a companion DLL (e.g. `OptiScaler.dll`)
     /// calling `CreateDXGIFactory*` from inside its own `DllMain` NEVER deadlocks on `COMPANION_LOAD_ONCE`!
     static IN_COMPANION_LOAD: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(feature = "proxy-dxgi")]
 struct CompanionLoadGuard;
+#[cfg(feature = "proxy-dxgi")]
 impl Drop for CompanionLoadGuard {
     #[inline]
     fn drop(&mut self) {
@@ -1183,6 +1352,7 @@ impl Drop for CompanionLoadGuard {
 /// - Prefers `OptiScaler.dll`, then `OptiScaler.asi`.
 /// - Returns `None` in non-primary (`mods\`), downstream-chained (`dxgi-original.dll` / `plugins\dxgi.dll`),
 ///   or when OptiScaler is already loaded under another proxy name (e.g. `version.dll` / `d3d12.dll` / `winmm.dll`).
+#[cfg(any(feature = "proxy-dxgi", test))]
 fn select_companion_mod_candidate(
     dir: &Path,
     primary_mode: bool,
@@ -1200,6 +1370,7 @@ fn select_companion_mod_candidate(
 /// strictly AFTER `INIT_EXPORTS_ONCE` has populated all `System32\dxgi.dll` dispatch pointers.
 /// Returns `true` strictly ONCE per process if a companion was freshly loaded on this call so the
 /// caller can re-enter its own (now Detour-hooked) `CreateDXGIFactory*` export for factory #1.
+#[cfg(feature = "proxy-dxgi")]
 fn load_companion_modules_once() -> bool {
     if is_host_passthrough_mode() || IN_COMPANION_LOAD.with(|c| c.get()) {
         return false;
@@ -1254,9 +1425,9 @@ fn load_companion_modules_once() -> bool {
         } else {
             // Friendly diagnostic if user manually renamed OptiScaler to `dxgi_optiscaler.dll`.
             let wrong_opti = dir.join("dxgi_optiscaler.dll");
-            if wrong_opti.is_file() && pe_file_is_optiscaler(&wrong_opti) {
+            if wrong_opti.is_file() && file_looks_like_optiscaler(&wrong_opti) {
                 proxy_log(
-                    "[Menyoo DX12] WARNING: Found 'dxgi_optiscaler.dll' (OptiScaler), which OptiScaler refuses to initialize under custom names. Rename it to 'OptiScaler.dll' beside Menyoo 'dxgi.dll', or keep OptiScaler as 'dxgi.dll' and rename Menyoo to 'version.dll'!",
+                    "[Menyoo DX12] WARNING: Found 'dxgi_optiscaler.dll' (OptiScaler), which OptiScaler refuses to initialize under custom names. Rename it to 'OptiScaler.dll' beside Menyoo 'dxgi.dll', or keep OptiScaler as 'dxgi.dll' and use Menyoo 'version.dll'!",
                 );
             }
         }
@@ -1267,6 +1438,7 @@ fn load_companion_modules_once() -> bool {
 /// Resolves our own exported `CreateDXGIFactory*` entrypoint address so a freshly loaded companion
 /// (e.g. `OptiScaler.dll`) that Detour-hooked our prologue during `load_companion_modules_once()`
 /// intercepts even the host's very first factory creation cleanly.
+#[cfg(feature = "proxy-dxgi")]
 #[inline]
 fn resolve_self_dxgi_export(name: &[u8]) -> usize {
     let hmod = DLL_HMODULE.load(Ordering::Acquire);
@@ -1279,6 +1451,7 @@ fn resolve_self_dxgi_export(name: &[u8]) -> usize {
 /// Generates a zero-ABI-overhead x64 tail-jump trampoline for pass-through DXGI exports.
 /// Preserves all integer & XMM argument registers and stack slots cleanly, even if invoked
 /// before `CreateDXGIFactory*` initializes the dispatch table.
+#[cfg(feature = "proxy-dxgi")]
 macro_rules! dxgi_passthru {
     ($export:ident, $slot:ident) => {
         #[unsafe(no_mangle)]
@@ -1325,30 +1498,47 @@ macro_rules! dxgi_passthru {
     };
 }
 
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(ApplyCompatResolutionQuirking, PASSTHRU_APPLY_COMPAT);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(CompatString, PASSTHRU_COMPAT_STRING);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(CompatValue, PASSTHRU_COMPAT_VALUE);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGID3D10CreateDevice, PASSTHRU_D3D10_CREATE_DEV);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGID3D10CreateLayeredDevice, PASSTHRU_D3D10_CREATE_LAYERED);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGID3D10GetLayeredDeviceSize, PASSTHRU_D3D10_GET_LAYERED_SZ);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGID3D10RegisterLayers, PASSTHRU_D3D10_REG_LAYERS);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGIDeclareAdapterRemovalSupport, PASSTHRU_DECLARE_REMOVAL);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGIDumpJournal, PASSTHRU_DUMP_JOURNAL);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGIGetDebugInterface1, PASSTHRU_GET_DEBUG_IF1);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(DXGIReportAdapterConfiguration, PASSTHRU_REPORT_ADAPTER);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(PIXBeginCapture, PASSTHRU_PIX_BEGIN);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(PIXEndCapture, PASSTHRU_PIX_END);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(PIXGetCaptureState, PASSTHRU_PIX_STATE);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(SetAppCompatStringPointer, PASSTHRU_SET_APPCOMPAT);
+#[cfg(feature = "proxy-dxgi")]
 dxgi_passthru!(UpdateHMDEmulationStatus, PASSTHRU_UPDATE_HMD);
 
 // ---------------------------------------------------------------------------
-// Transparent `System32\version.dll` Proxy Forwarding (`mode=version-proxy`)
+// Transparent `System32\version.dll` Proxy Forwarding (`feature = "proxy-version"`)
 // ---------------------------------------------------------------------------
 
 /// Lazily loads genuine `%SystemRoot%\System32\version.dll` and caches all 17 Win32 version API
 /// entrypoints strictly outside our own module image (zero self-recursion even under Wine/Proton
 /// `WINEDLLOVERRIDES="version=n,b"` and zero DXGI/D3D12 side-effects during early app boot).
+#[cfg(feature = "proxy-version")]
 extern "system" fn init_real_version_exports() {
     let _err_guard = LastErrorGuard::save();
     INIT_VERSION_EXPORTS_ONCE.call_once(|| {
@@ -1425,6 +1615,7 @@ extern "system" fn init_real_version_exports() {
 /// Generates a zero-ABI-overhead x64 tail-jump trampoline for all 17 `System32\version.dll`
 /// exports (preserving all register AND stack arguments, including 8-arg `VerFindFile*` /
 /// `VerInstallFile*`, returning `0` on unresolvable fallback).
+#[cfg(feature = "proxy-version")]
 macro_rules! version_passthru {
     ($export:ident, $slot:ident) => {
         #[unsafe(no_mangle)]
@@ -1469,22 +1660,39 @@ macro_rules! version_passthru {
     };
 }
 
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoA, VER_GET_FILE_VERSION_INFO_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoW, VER_GET_FILE_VERSION_INFO_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoExA, VER_GET_FILE_VERSION_INFO_EX_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoExW, VER_GET_FILE_VERSION_INFO_EX_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoSizeA, VER_GET_FILE_VERSION_INFO_SIZE_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoSizeW, VER_GET_FILE_VERSION_INFO_SIZE_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoSizeExA, VER_GET_FILE_VERSION_INFO_SIZE_EX_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoSizeExW, VER_GET_FILE_VERSION_INFO_SIZE_EX_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(GetFileVersionInfoByHandle, VER_GET_FILE_VERSION_INFO_BY_HANDLE);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerFindFileA, VER_FIND_FILE_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerFindFileW, VER_FIND_FILE_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerInstallFileA, VER_INSTALL_FILE_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerInstallFileW, VER_INSTALL_FILE_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerLanguageNameA, VER_LANGUAGE_NAME_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerLanguageNameW, VER_LANGUAGE_NAME_W);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerQueryValueA, VER_QUERY_VALUE_A);
+#[cfg(feature = "proxy-version")]
 version_passthru!(VerQueryValueW, VER_QUERY_VALUE_W);
 
 // ---------------------------------------------------------------------------
@@ -1659,8 +1867,7 @@ unsafe fn try_sys_factory2_cycle_fallback(
     hr
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn CreateDXGIFactory(
+unsafe extern "system" fn hook_dxgi_create_factory(
     riid: *const GUID,
     pp_factory: *mut *mut c_void,
 ) -> HRESULT {
@@ -1673,6 +1880,7 @@ pub unsafe extern "system" fn CreateDXGIFactory(
         let f: CreateDxgiFactoryFn = unsafe { std::mem::transmute(ptr) };
         return unsafe { f(riid, pp_factory) };
     }
+    #[cfg(feature = "proxy-dxgi")]
     if load_companion_modules_once() {
         let self_ep = resolve_self_dxgi_export(b"CreateDXGIFactory\0");
         if self_ep != 0 {
@@ -1712,8 +1920,7 @@ pub unsafe extern "system" fn CreateDXGIFactory(
     hr
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn CreateDXGIFactory1(
+unsafe extern "system" fn hook_dxgi_create_factory1(
     riid: *const GUID,
     pp_factory: *mut *mut c_void,
 ) -> HRESULT {
@@ -1726,6 +1933,7 @@ pub unsafe extern "system" fn CreateDXGIFactory1(
         let f: CreateDxgiFactoryFn = unsafe { std::mem::transmute(ptr) };
         return unsafe { f(riid, pp_factory) };
     }
+    #[cfg(feature = "proxy-dxgi")]
     if load_companion_modules_once() {
         let self_ep = resolve_self_dxgi_export(b"CreateDXGIFactory1\0");
         if self_ep != 0 {
@@ -1765,8 +1973,7 @@ pub unsafe extern "system" fn CreateDXGIFactory1(
     hr
 }
 
-#[unsafe(no_mangle)]
-pub unsafe extern "system" fn CreateDXGIFactory2(
+unsafe extern "system" fn hook_dxgi_create_factory2(
     flags: u32,
     riid: *const GUID,
     pp_factory: *mut *mut c_void,
@@ -1780,6 +1987,7 @@ pub unsafe extern "system" fn CreateDXGIFactory2(
         let f: CreateDxgiFactory2Fn = unsafe { std::mem::transmute(ptr) };
         return unsafe { f(flags, riid, pp_factory) };
     }
+    #[cfg(feature = "proxy-dxgi")]
     if load_companion_modules_once() {
         let self_ep = resolve_self_dxgi_export(b"CreateDXGIFactory2\0");
         if self_ep != 0 {
@@ -1822,6 +2030,34 @@ pub unsafe extern "system" fn CreateDXGIFactory2(
         }
     }
     hr
+}
+
+#[cfg(feature = "proxy-dxgi")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateDXGIFactory(
+    riid: *const GUID,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    unsafe { hook_dxgi_create_factory(riid, pp_factory) }
+}
+
+#[cfg(feature = "proxy-dxgi")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateDXGIFactory1(
+    riid: *const GUID,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    unsafe { hook_dxgi_create_factory1(riid, pp_factory) }
+}
+
+#[cfg(feature = "proxy-dxgi")]
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn CreateDXGIFactory2(
+    flags: u32,
+    riid: *const GUID,
+    pp_factory: *mut *mut c_void,
+) -> HRESULT {
+    unsafe { hook_dxgi_create_factory2(flags, riid, pp_factory) }
 }
 
 // ---------------------------------------------------------------------------
@@ -3758,9 +3994,7 @@ fn boot_menyoo_proxy_once() {
         let chain_label = if is_version_proxy_mode() {
             "System32\\version.dll"
         } else {
-            CHAINED_BACKEND
-                .get()
-                .map_or("System32\\dxgi.dll", String::as_str)
+            chained_backend_label().unwrap_or("System32\\dxgi.dll")
         };
         proxy_log(&format!(
             "[Menyoo DX12] Attached pid={} mode={mode_label} exe={} stuff={} chain={} layers={} open_vk={open_vk} (0x{open_vk:02X}) controller_support={} rvas_loaded={} rvas_count={} rvas_src={} names_total={} names_peds={} plugins_loaded={}{}",
@@ -6840,6 +7074,9 @@ unsafe extern "system" fn proxy_wndproc(
             menyoo_dx12::notify_spooner_wheel(delta);
             return 0;
         }
+        if menyoo_dx12::is_spooner_or_detached_cam_active() {
+            return 0;
+        }
         if menyoo_dx12::telekinesis_wheel_capture_active() {
             let delta = ((wparam >> 16) as u16) as i16 as i32;
             menyoo_dx12::notify_telekinesis_wheel(delta);
@@ -6855,9 +7092,6 @@ unsafe extern "system" fn proxy_wndproc(
             if (WNDPROC_SWALLOWED_MOUSE_BTNS.fetch_and(!btn_bit, Ordering::Relaxed) & btn_bit) != 0 {
                 return 0;
             }
-        } else if menyoo_dx12::blocks_game_all_analog_and_mouse() {
-            WNDPROC_SWALLOWED_MOUSE_BTNS.fetch_or(btn_bit, Ordering::Relaxed);
-            return 0;
         } else if menyoo_dx12::spooner_cam_closed_capture_active()
             && (btn_bit == (1 << 0) || btn_bit == (1 << 1))
         {
@@ -6868,8 +7102,16 @@ unsafe extern "system" fn proxy_wndproc(
                 menyoo_dx12::notify_spooner_rmb_click();
             }
             return 0;
+        } else if menyoo_dx12::blocks_game_all_analog_and_mouse()
+            || menyoo_dx12::is_spooner_or_detached_cam_active()
+        {
+            WNDPROC_SWALLOWED_MOUSE_BTNS.fetch_or(btn_bit, Ordering::Relaxed);
+            return 0;
         }
-    } else if matches!(msg, 0x0200 | 0x020A | 0x020E) && menyoo_dx12::blocks_game_all_analog_and_mouse() {
+    } else if matches!(msg, 0x0200 | 0x020A | 0x020E)
+        && (menyoo_dx12::blocks_game_all_analog_and_mouse()
+            || menyoo_dx12::is_spooner_or_detached_cam_active())
+    {
         return 0;
     }
     if msg == WM_SETFOCUS
@@ -6883,30 +7125,40 @@ unsafe extern "system" fn proxy_wndproc(
     }
     if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let vk = (wparam & 0xFFFF) as u32;
-        let open_vk = menyoo_dx12::open_key_vk();
-        // Forward fresh (non-repeat) open-key edges directly from the game's HWND so `F7` works
-        // reliably even on `< 8 ms` taps or unusual `GetForegroundWindow()` focus setups!
-        if open_vk != 0 && vk == open_vk && ((lparam as usize) & (1usize << 30)) == 0 {
-            let ctrl_held = resolve_real_user32_get_key_state()
-                .is_some_and(|gks| unsafe { gks(0x11) < 0 });
-            menyoo_dx12::notify_wndproc_open_key(ctrl_held);
-            if !DIAG_OPEN_KEY_SEEN_LOGGED.swap(true, Ordering::Relaxed) {
-                proxy_log(&format!(
-                    "[Menyoo DX12] Open key WM_KEYDOWN seen on hwnd=0x{:X} (vk=0x{vk:02X}, ctrl={ctrl_held}).",
-                    hwnd as usize,
-                ));
+        let alt_mod = is_win32_alt_modified_key_msg(msg, vk, lparam, is_real_alt_held());
+        // GH #156: NEVER trigger a hotkey or swallow Windows `Alt+F4` (`VK_F4 = 0x73`),
+        // even when `open_key_vk == F4`, `detached_cam_hotkey_vk == F4`, or menu/text prompt is open!
+        if !(vk == 0x73 && alt_mod) {
+            let open_vk = menyoo_dx12::open_key_vk();
+            // Forward fresh (non-repeat) non-Alt open-key edges directly from the game's HWND so
+            // the toggle key works reliably even on `< 8 ms` taps or unusual focus setups!
+            if !alt_mod && open_vk != 0 && vk == open_vk && ((lparam as usize) & (1usize << 30)) == 0 {
+                let ctrl_held = resolve_real_user32_get_key_state()
+                    .is_some_and(|gks| unsafe { gks(0x11) < 0 });
+                menyoo_dx12::notify_wndproc_open_key(ctrl_held);
+                if !DIAG_OPEN_KEY_SEEN_LOGGED.swap(true, Ordering::Relaxed) {
+                    proxy_log(&format!(
+                        "[Menyoo DX12] Open key WM_KEYDOWN seen on hwnd=0x{:X} (vk=0x{vk:02X}, ctrl={ctrl_held}).",
+                        hwnd as usize,
+                    ));
+                }
             }
-        }
-        if menyoo_dx12::blocks_game_vk(vk) {
-            mark_vk_bit(&WNDPROC_SWALLOWED_VKS, vk);
-            return 0;
+            if !(alt_mod && open_vk != 0 && vk == open_vk && !menyoo_dx12::is_open())
+                && menyoo_dx12::blocks_game_vk(vk)
+            {
+                mark_vk_bit(&WNDPROC_SWALLOWED_VKS, vk);
+                return 0;
+            }
         }
     } else if matches!(msg, WM_KEYUP | WM_SYSKEYUP) {
         let vk = (wparam & 0xFFFF) as u32;
+        let alt_mod = is_win32_alt_modified_key_msg(msg, vk, lparam, is_real_alt_held());
         let open_vk = menyoo_dx12::open_key_vk();
-        // Exact `DOWN`/`UP` pairing: pre-open held keys ALWAYS deliver `WM_KEYUP` cleanly, while
-        // Menyoo's permanent open toggle key (default `F7`) is ALWAYS swallowed on `UP` too!
-        if take_vk_bit(&WNDPROC_SWALLOWED_VKS, vk) || (open_vk != 0 && vk == open_vk) {
+        // Exact `DOWN`/`UP` pairing: pre-open held keys and `Alt+F4` / `Alt+<open_vk>` ALWAYS
+        // deliver `UP` cleanly, while plain open-key `UP` is always swallowed!
+        if !(vk == 0x73 && alt_mod)
+            && (take_vk_bit(&WNDPROC_SWALLOWED_VKS, vk) || (!alt_mod && open_vk != 0 && vk == open_vk))
+        {
             return 0;
         }
     }
@@ -6963,6 +7215,42 @@ fn resolve_real_user32_get_key_state() -> Option<GetKeyStateFn> {
     })
 }
 
+fn resolve_real_user32_get_async_key_state() -> Option<GetAsyncKeyStateFn> {
+    static FN: OnceLock<Option<GetAsyncKeyStateFn>> = OnceLock::new();
+    *FN.get_or_init(|| unsafe {
+        let h = GetModuleHandleA(b"user32.dll\0".as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        GetProcAddress(h, b"GetAsyncKeyState\0".as_ptr()).and_then(|p| {
+            let addr = p as usize;
+            if addr == 0 || addr_in_self_module(addr) {
+                None
+            } else {
+                Some(std::mem::transmute::<usize, GetAsyncKeyStateFn>(addr))
+            }
+        })
+    })
+}
+
+/// Returns `true` when `Alt` (`VK_MENU = 0x12`) is currently held according to unhooked Win32 state.
+#[inline]
+fn is_real_alt_held() -> bool {
+    resolve_real_user32_get_async_key_state().is_some_and(|gaks| unsafe { gaks(0x12) < 0 })
+        || resolve_real_user32_get_key_state().is_some_and(|gks| unsafe { gks(0x12) < 0 })
+}
+
+/// Returns `true` when `Alt` (`VK_MENU`) is associated with a Win32 key message:
+/// `lparam` bit 29 (`KF_ALTDOWN`) is set, live `Alt` is held, or the message is
+/// `WM_SYSKEYDOWN`/`WM_SYSKEYUP` for any key other than `VK_F10` (`0x79`)
+/// (Windows delivers plain `F10` as `WM_SYSKEY*` with `KF_ALTDOWN == 0`).
+#[inline]
+fn is_win32_alt_modified_key_msg(msg: u32, vk: u32, lparam: isize, live_alt_held: bool) -> bool {
+    let kf_altdown = ((lparam as usize) & (1usize << 29)) != 0;
+    let is_sys_non_f10 = matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP) && vk != 0x79;
+    kf_altdown || is_sys_non_f10 || live_alt_held
+}
+
 // ---------------------------------------------------------------------------
 // Crash-Safe Host PE IAT & Dynamic GetProcAddress Input Hooks
 // (Win32 + RawInput + XInput + HID + SDL3/SDL2 Universal Menu Isolation)
@@ -6972,8 +7260,6 @@ static INPUT_IAT_LOGGED: Once = Once::new();
 
 static ORIG_GET_ASYNC_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GET_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
-static ORIG_NTUSER_GET_ASYNC_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
-static ORIG_NTUSER_GET_KEY_STATE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_GET_KEYBOARD_STATE: AtomicUsize = AtomicUsize::new(0);
 
 /// Maximum nested Win32/input hook depth per thread before breaking potential mutual recursion
@@ -9038,7 +9324,7 @@ unsafe extern "system" fn hook_get_async_key_state(vk: i32) -> i16 {
         return 0;
     };
     ensure_early_ctrl_hooks_installed_outside_dllmain();
-    if vk >= 0 && menyoo_dx12::blocks_game_vk(vk as u32) {
+    if vk >= 0 && !(vk == 0x73 && is_real_alt_held()) && menyoo_dx12::blocks_game_vk(vk as u32) {
         return 0;
     }
     let orig_ptr = ORIG_GET_ASYNC_KEY_STATE.load(Ordering::Acquire);
@@ -9054,42 +9340,10 @@ unsafe extern "system" fn hook_get_key_state(vk: i32) -> i16 {
         return 0;
     };
     ensure_early_ctrl_hooks_installed_outside_dllmain();
-    if vk >= 0 && menyoo_dx12::blocks_game_vk(vk as u32) {
+    if vk >= 0 && !(vk == 0x73 && is_real_alt_held()) && menyoo_dx12::blocks_game_vk(vk as u32) {
         return 0;
     }
     let orig_ptr = ORIG_GET_KEY_STATE.load(Ordering::Acquire);
-    if orig_ptr == 0 {
-        return 0;
-    }
-    let orig: GetKeyStateFn = unsafe { std::mem::transmute(orig_ptr) };
-    unsafe { orig(vk) }
-}
-
-unsafe extern "system" fn hook_ntuser_get_async_key_state(vk: i32) -> i16 {
-    let Some(_depth) = HookDepthGuard::try_enter() else {
-        return 0;
-    };
-    ensure_early_ctrl_hooks_installed_outside_dllmain();
-    if vk >= 0 && menyoo_dx12::blocks_game_vk(vk as u32) {
-        return 0;
-    }
-    let orig_ptr = ORIG_NTUSER_GET_ASYNC_KEY_STATE.load(Ordering::Acquire);
-    if orig_ptr == 0 {
-        return 0;
-    }
-    let orig: GetAsyncKeyStateFn = unsafe { std::mem::transmute(orig_ptr) };
-    unsafe { orig(vk) }
-}
-
-unsafe extern "system" fn hook_ntuser_get_key_state(vk: i32) -> i16 {
-    let Some(_depth) = HookDepthGuard::try_enter() else {
-        return 0;
-    };
-    ensure_early_ctrl_hooks_installed_outside_dllmain();
-    if vk >= 0 && menyoo_dx12::blocks_game_vk(vk as u32) {
-        return 0;
-    }
-    let orig_ptr = ORIG_NTUSER_GET_KEY_STATE.load(Ordering::Acquire);
     if orig_ptr == 0 {
         return 0;
     }
@@ -9109,7 +9363,15 @@ unsafe extern "system" fn hook_get_keyboard_state(lp_key_state: *mut u8) -> i32 
     let orig: GetKeyboardStateFn = unsafe { std::mem::transmute(orig_ptr) };
     let ok = unsafe { orig(lp_key_state) };
     if ok != 0 && is_valid_user_ptr(lp_key_state as usize) && menyoo_dx12::enabled() {
+        let buf_alt = unsafe { (*lp_key_state.add(0x12) & 0x80) != 0 };
+        let buf_ctrl = unsafe { (*lp_key_state.add(0x11) & 0x80) != 0 };
+        let alt_only = !buf_ctrl && (buf_alt || is_real_alt_held());
+        let open_vk = menyoo_dx12::open_key_vk();
+        let is_open = menyoo_dx12::is_open();
         for vk in 0u32..256u32 {
+            if (vk == 0x73 && alt_only) || (alt_only && !is_open && open_vk != 0 && vk == open_vk) {
+                continue;
+            }
             if menyoo_dx12::blocks_game_vk(vk) {
                 unsafe {
                     *lp_key_state.add(vk as usize) = 0;
@@ -9141,14 +9403,21 @@ unsafe fn filter_win32_message_key(lp_msg: *mut WinMsg, is_removed: bool, ret: i
     let m = unsafe { (*lp_msg).message };
     if matches!(m, WM_KEYDOWN | WM_SYSKEYDOWN) {
         let vk = unsafe { ((*lp_msg).wparam & 0xFFFF) as u32 };
+        let lparam = unsafe { (*lp_msg).lparam };
         if vk == 0x14 {
             if let Some(gks) = resolve_real_user32_get_key_state() {
                 menyoo_dx12::note_caps_lock_state(unsafe { (gks(0x14) & 1) != 0 });
             }
         }
+        let alt_mod = is_win32_alt_modified_key_msg(m, vk, lparam, is_real_alt_held());
+        // GH #156: NEVER neutralize `Alt+F4` (`WM_SYSKEYDOWN(VK_F4)` or `VK_F4` with `Alt` held)
+        // into `WM_NULL`, even when `open_key_vk == F4`, `detached_cam_hotkey_vk == F4`, or menu is open!
+        if vk == 0x73 && alt_mod {
+            return;
+        }
         let open_vk = menyoo_dx12::open_key_vk();
-        if open_vk != 0 && vk == open_vk {
-            if (unsafe { (*lp_msg).lparam as usize } & (1usize << 30)) == 0 {
+        if !alt_mod && open_vk != 0 && vk == open_vk {
+            if ((lparam as usize) & (1usize << 30)) == 0 {
                 let ctrl_held = resolve_real_user32_get_key_state()
                     .is_some_and(|gks| unsafe { gks(0x11) < 0 });
                 menyoo_dx12::notify_wndproc_open_key(ctrl_held);
@@ -9160,7 +9429,9 @@ unsafe fn filter_win32_message_key(lp_msg: *mut WinMsg, is_removed: bool, ret: i
             }
             return;
         }
-        if menyoo_dx12::blocks_game_vk(vk) {
+        if !(alt_mod && open_vk != 0 && vk == open_vk && !menyoo_dx12::is_open())
+            && menyoo_dx12::blocks_game_vk(vk)
+        {
             mark_vk_bit(&PEEK_SWALLOWED_VKS, vk);
             unsafe {
                 (*lp_msg).message = 0;
@@ -9170,13 +9441,18 @@ unsafe fn filter_win32_message_key(lp_msg: *mut WinMsg, is_removed: bool, ret: i
         }
     } else if matches!(m, WM_KEYUP | WM_SYSKEYUP) {
         let vk = unsafe { ((*lp_msg).wparam & 0xFFFF) as u32 };
+        let lparam = unsafe { (*lp_msg).lparam };
         if vk == 0x14 {
             if let Some(gks) = resolve_real_user32_get_key_state() {
                 menyoo_dx12::note_caps_lock_state(unsafe { (gks(0x14) & 1) != 0 });
             }
         }
+        let alt_mod = is_win32_alt_modified_key_msg(m, vk, lparam, is_real_alt_held());
+        if vk == 0x73 && alt_mod {
+            return;
+        }
         let open_vk = menyoo_dx12::open_key_vk();
-        if take_vk_bit(&PEEK_SWALLOWED_VKS, vk) || (open_vk != 0 && vk == open_vk) {
+        if take_vk_bit(&PEEK_SWALLOWED_VKS, vk) || (!alt_mod && open_vk != 0 && vk == open_vk) {
             unsafe {
                 (*lp_msg).message = 0;
                 (*lp_msg).wparam = 0;
@@ -9471,7 +9747,8 @@ unsafe fn filter_raw_input_packet(p_data: *mut c_void, pkt_len: usize) {
     let hdr = unsafe { &*(p_data as *const RawInputHeader) };
     if hdr.dw_type == RIM_TYPEMOUSE && pkt_len >= std::mem::size_of::<RawInputMousePacket>() {
         let pkt = unsafe { &mut *(p_data as *mut RawInputMousePacket) };
-        let block_all = menyoo_dx12::blocks_game_all_analog_and_mouse();
+        let block_all = menyoo_dx12::blocks_game_all_analog_and_mouse()
+            || menyoo_dx12::is_spooner_or_detached_cam_active();
         if block_all {
             let orig_flags = (pkt.mouse.ul_buttons & 0xFFFF) as u16;
             let mut kept_up_flags = 0u16;
@@ -9538,13 +9815,18 @@ unsafe fn filter_raw_input_packet(p_data: *mut c_void, pkt_len: usize) {
         let open_vk = menyoo_dx12::open_key_vk();
         let is_break = (pkt.keyboard.flags & RI_KEY_BREAK) != 0
             || matches!(pkt.keyboard.message, WM_KEYUP | WM_SYSKEYUP);
-        let suppress = if is_break {
-            // Exact make/break pairing: pre-open held keys ALWAYS deliver `RI_KEY_BREAK` cleanly,
-            // while Menyoo's permanent open toggle key (default `F7`) is ALWAYS suppressed on break too!
-            take_vk_bit(&RAWINPUT_SWALLOWED_VKS, vkey) || (open_vk != 0 && vkey == open_vk)
+        let alt_mod = (matches!(pkt.keyboard.message, WM_SYSKEYDOWN | WM_SYSKEYUP) && vkey != 0x79)
+            || is_real_alt_held();
+        let suppress = if vkey == 0x73 && alt_mod {
+            false
+        } else if is_break {
+            // Exact make/break pairing: pre-open held keys and `Alt+F4` / `Alt+<open_vk>` ALWAYS
+            // deliver `RI_KEY_BREAK` cleanly, while plain open-key break is suppressed!
+            take_vk_bit(&RAWINPUT_SWALLOWED_VKS, vkey) || (!alt_mod && open_vk != 0 && vkey == open_vk)
         } else {
-            let block = menyoo_dx12::blocks_game_vk(vkey)
-                || (vkey == 0xFF && menyoo_dx12::blocks_game_char());
+            let block = !(alt_mod && open_vk != 0 && vkey == open_vk && !menyoo_dx12::is_open())
+                && (menyoo_dx12::blocks_game_vk(vkey)
+                    || (vkey == 0xFF && menyoo_dx12::blocks_game_char()));
             if block {
                 mark_vk_bit(&RAWINPUT_SWALLOWED_VKS, vkey);
             }
@@ -10728,7 +11010,9 @@ unsafe extern "C" fn hook_sdl_get_mouse_state(x: *mut u32, y: *mut u32) -> u32 {
     }
     let orig: SdlGetMouseStateFn = unsafe { std::mem::transmute(orig_ptr) };
     let mask = unsafe { orig(x, y) };
-    if menyoo_dx12::blocks_game_all_analog_and_mouse() {
+    if menyoo_dx12::blocks_game_all_analog_and_mouse()
+        || menyoo_dx12::is_spooner_or_detached_cam_active()
+    {
         0
     } else {
         mask
@@ -10745,7 +11029,9 @@ unsafe extern "C" fn hook_sdl_get_rel_mouse_state(x: *mut u32, y: *mut u32) -> u
     }
     let orig: SdlGetMouseStateFn = unsafe { std::mem::transmute(orig_ptr) };
     let mask = unsafe { orig(x, y) };
-    if menyoo_dx12::blocks_game_all_analog_and_mouse() {
+    if menyoo_dx12::blocks_game_all_analog_and_mouse()
+        || menyoo_dx12::is_spooner_or_detached_cam_active()
+    {
         // Bit pattern `0u32` equals both `0i32` (SDL2) and `0.0f32` (SDL3)!
         if is_valid_user_ptr(x as usize) && proxy_vm_range_valid(x as usize, 4, true) {
             unsafe { *x = 0 };
@@ -10774,6 +11060,15 @@ unsafe fn should_swallow_sdl_event(ev_ptr: *const c_void, is_v2: bool, consume: 
         SDL_EVENT_KEY_DOWN => {
             let sc_off = if is_v2 { 16usize } else { 24usize };
             let sc = unsafe { *(base.add(sc_off) as *const u32) };
+            // Both SDL2 (`keysym.mod` @ +24) and SDL3 (`mod` @ +32) store `SDL_Keymod` (`u16`) at `sc_off + 8`.
+            let sdl_mod = unsafe { *(base.add(sc_off + 8) as *const u16) };
+            let sdl_alt = (sdl_mod & 0x0300) != 0 || is_real_alt_held();
+            let open_sc = menyoo_dx12::open_key_sdl_scancode();
+            if (sc == 61 && sdl_alt)
+                || (sdl_alt && open_sc != 0 && sc == open_sc && !menyoo_dx12::is_open())
+            {
+                return false;
+            }
             if menyoo_dx12::blocks_game_sdl_scancode(sc) {
                 if consume && (sc as usize) < 512 {
                     SDL_SWALLOWED_SCANCODES[(sc >> 6) as usize]
@@ -10786,6 +11081,11 @@ unsafe fn should_swallow_sdl_event(ev_ptr: *const c_void, is_v2: bool, consume: 
         SDL_EVENT_KEY_UP => {
             let sc_off = if is_v2 { 16usize } else { 24usize };
             let sc = unsafe { *(base.add(sc_off) as *const u32) };
+            let sdl_mod = unsafe { *(base.add(sc_off + 8) as *const u16) };
+            let sdl_alt = (sdl_mod & 0x0300) != 0 || is_real_alt_held();
+            if sc == 61 && sdl_alt {
+                return false;
+            }
             let open_sc = menyoo_dx12::open_key_sdl_scancode();
             if (sc as usize) < 512 {
                 let word = &SDL_SWALLOWED_SCANCODES[(sc >> 6) as usize];
@@ -10799,7 +11099,7 @@ unsafe fn should_swallow_sdl_event(ev_ptr: *const c_void, is_v2: bool, consume: 
                     return true;
                 }
             }
-            open_sc != 0 && sc == open_sc
+            !sdl_alt && open_sc != 0 && sc == open_sc
         }
         SDL_EVENT_TEXT_INPUT => menyoo_dx12::blocks_game_char(),
         SDL_EVENT_MOUSE_BUTTON_DOWN => {
@@ -10807,7 +11107,10 @@ unsafe fn should_swallow_sdl_event(ev_ptr: *const c_void, is_v2: bool, consume: 
             let btn = unsafe { *base.add(btn_off) };
             let spooner_btn = menyoo_dx12::spooner_cam_closed_capture_active()
                 && (btn == 1 || btn == 3);
-            if menyoo_dx12::blocks_game_all_analog_and_mouse() || spooner_btn {
+            if menyoo_dx12::blocks_game_all_analog_and_mouse()
+                || menyoo_dx12::is_spooner_or_detached_cam_active()
+                || spooner_btn
+            {
                 if consume && btn < 32 {
                     SDL_SWALLOWED_MOUSE_BTNS.fetch_or(1u32 << btn, Ordering::Relaxed);
                 }
@@ -10897,10 +11200,14 @@ unsafe fn should_swallow_sdl_event(ev_ptr: *const c_void, is_v2: bool, consume: 
         }
         SDL_EVENT_MOUSE_WHEEL => {
             menyoo_dx12::blocks_game_all_analog_and_mouse()
+                || menyoo_dx12::is_spooner_or_detached_cam_active()
                 || menyoo_dx12::spooner_cam_closed_capture_active()
                 || menyoo_dx12::telekinesis_wheel_capture_active()
         }
-        SDL_EVENT_MOUSE_MOTION => menyoo_dx12::blocks_game_all_analog_and_mouse(),
+        SDL_EVENT_MOUSE_MOTION => {
+            menyoo_dx12::blocks_game_all_analog_and_mouse()
+                || menyoo_dx12::is_spooner_or_detached_cam_active()
+        }
         SDL_EVENT_JOYSTICK_AXIS_MOTION => menyoo_dx12::blocks_game_controller_analog(),
         t if (!is_v2 && t == SDL3_EVENT_GAMEPAD_REMOVED)
             || (is_v2 && t == SDL2_EVENT_CONTROLLER_REMOVED) =>
@@ -11153,7 +11460,10 @@ unsafe extern "C" fn hook_sdl_get_keyboard_state(numkeys: *mut i32) -> *const u8
         SDL_KBD_VERIFIED_LEN.store(n, Ordering::Relaxed);
         SDL_KBD_VERIFIED_PTR.store(ptr_addr, Ordering::Release);
     }
-    if !menyoo_dx12::is_open() && !menyoo_dx12::blocks_game_char() {
+    if !menyoo_dx12::is_open()
+        && !menyoo_dx12::blocks_game_char()
+        && !menyoo_dx12::is_spooner_or_detached_cam_active()
+    {
         let open_sc = menyoo_dx12::open_key_sdl_scancode() as usize;
         if open_sc == 0 || open_sc >= n || unsafe { *ptr.add(open_sc) } == 0 {
             return ptr;
@@ -11167,7 +11477,15 @@ unsafe extern "C" fn hook_sdl_get_keyboard_state(numkeys: *mut i32) -> *const u8
         if n < 512 {
             dst[n..].fill(0);
         }
+        let sdl_ctrl = (224 < n && dst[224] != 0) || (228 < n && dst[228] != 0);
+        let sdl_alt = !sdl_ctrl
+            && ((226 < n && dst[226] != 0) || (230 < n && dst[230] != 0) || is_real_alt_held());
+        let open_sc = menyoo_dx12::open_key_sdl_scancode() as usize;
+        let is_open = menyoo_dx12::is_open();
         for (sc, slot) in dst[..n].iter_mut().enumerate() {
+            if (sc == 61 && sdl_alt) || (sdl_alt && !is_open && open_sc != 0 && sc == open_sc) {
+                continue;
+            }
             if *slot != 0 && menyoo_dx12::blocks_game_sdl_scancode(sc as u32) {
                 *slot = 0;
             }
@@ -11552,12 +11870,6 @@ unsafe extern "system" fn hook_get_proc_address(
         b"GetMessageA" if module_equals_cstr(h_module, b"user32.dll\0") => {
             bind_dynamic_hook(IatHookTarget::GetMessageA, real_addr)
         }
-        b"NtUserGetAsyncKeyState" if module_equals_cstr(h_module, b"win32u.dll\0") => {
-            bind_dynamic_hook(IatHookTarget::NtUserGetAsyncKeyState, real_addr)
-        }
-        b"NtUserGetKeyState" if module_equals_cstr(h_module, b"win32u.dll\0") => {
-            bind_dynamic_hook(IatHookTarget::NtUserGetKeyState, real_addr)
-        }
         b"joyGetPosEx"
             if module_equals_cstr(h_module, b"winmm.dll\0")
                 || module_equals_cstr(h_module, b"winmmbase.dll\0") =>
@@ -11782,11 +12094,9 @@ enum IatHookTarget {
     GetMessageW = 47,
     GetMessageA = 48,
     WinmmJoyGetPosEx = 49,
-    NtUserGetAsyncKeyState = 50,
-    NtUserGetKeyState = 51,
 }
 
-const ALL_IAT_TARGETS: [IatHookTarget; 52] = [
+const ALL_IAT_TARGETS: [IatHookTarget; 50] = [
     IatHookTarget::GetAsyncKeyState,
     IatHookTarget::GetKeyState,
     IatHookTarget::GetKeyboardState,
@@ -11837,8 +12147,6 @@ const ALL_IAT_TARGETS: [IatHookTarget; 52] = [
     IatHookTarget::GetMessageW,
     IatHookTarget::GetMessageA,
     IatHookTarget::WinmmJoyGetPosEx,
-    IatHookTarget::NtUserGetAsyncKeyState,
-    IatHookTarget::NtUserGetKeyState,
 ];
 
 impl IatHookTarget {
@@ -11855,8 +12163,6 @@ impl IatHookTarget {
         match self {
             Self::GetAsyncKeyState
             | Self::GetKeyState
-            | Self::NtUserGetAsyncKeyState
-            | Self::NtUserGetKeyState
             | Self::GetKeyboardState
             | Self::GetRawInputData
             | Self::GetRawInputBuffer
@@ -12107,17 +12413,17 @@ impl IatHookTarget {
             ),
             Self::DxgiCreateFactory => (
                 &ORIG_DXGI_CREATE_FACTORY,
-                CreateDXGIFactory as *const () as usize,
+                hook_dxgi_create_factory as *const () as usize,
                 "dxgi.dll!CreateDXGIFactory",
             ),
             Self::DxgiCreateFactory1 => (
                 &ORIG_DXGI_CREATE_FACTORY1,
-                CreateDXGIFactory1 as *const () as usize,
+                hook_dxgi_create_factory1 as *const () as usize,
                 "dxgi.dll!CreateDXGIFactory1",
             ),
             Self::DxgiCreateFactory2 => (
                 &ORIG_DXGI_CREATE_FACTORY2,
-                CreateDXGIFactory2 as *const () as usize,
+                hook_dxgi_create_factory2 as *const () as usize,
                 "dxgi.dll!CreateDXGIFactory2",
             ),
             Self::CancelIo => (
@@ -12175,16 +12481,6 @@ impl IatHookTarget {
                 hook_winmm_joy_get_pos_ex as *const () as usize,
                 "winmm.dll!joyGetPosEx",
             ),
-            Self::NtUserGetAsyncKeyState => (
-                &ORIG_NTUSER_GET_ASYNC_KEY_STATE,
-                hook_ntuser_get_async_key_state as *const () as usize,
-                "win32u.dll!NtUserGetAsyncKeyState",
-            ),
-            Self::NtUserGetKeyState => (
-                &ORIG_NTUSER_GET_KEY_STATE,
-                hook_ntuser_get_key_state as *const () as usize,
-                "win32u.dll!NtUserGetKeyState",
-            ),
         }
     }
 }
@@ -12218,11 +12514,6 @@ fn match_iat_by_name(dll_lower: &str, fn_name: &str) -> Option<IatHookTarget> {
             "PeekMessageA" => Some(IatHookTarget::PeekMessageA),
             "GetMessageW" => Some(IatHookTarget::GetMessageW),
             "GetMessageA" => Some(IatHookTarget::GetMessageA),
-            _ => None,
-        },
-        "win32u.dll" => match fn_name {
-            "NtUserGetAsyncKeyState" => Some(IatHookTarget::NtUserGetAsyncKeyState),
-            "NtUserGetKeyState" => Some(IatHookTarget::NtUserGetKeyState),
             _ => None,
         },
         "winmm.dll" | "winmmbase.dll" if fn_name == "joyGetPosEx" => {
@@ -12355,15 +12646,6 @@ fn match_iat_by_resolved_addr(dll_lower: &str, iat_addr: usize) -> Option<IatHoo
                 if resolve_export(b"user32.dll\0", name.as_ptr()) == iat_addr {
                     return Some(target);
                 }
-            }
-            None
-        }
-        "win32u.dll" => {
-            if resolve_export(b"win32u.dll\0", b"NtUserGetAsyncKeyState\0".as_ptr()) == iat_addr {
-                return Some(IatHookTarget::NtUserGetAsyncKeyState);
-            }
-            if resolve_export(b"win32u.dll\0", b"NtUserGetKeyState\0".as_ptr()) == iat_addr {
-                return Some(IatHookTarget::NtUserGetKeyState);
             }
             None
         }
@@ -12923,7 +13205,6 @@ fn hook_module_input_iat_phases(base: usize, phases: u8, allow_file_io: bool) ->
             && matches!(
                 dll_base,
                 "user32.dll"
-                    | "win32u.dll"
                     | "ext-ms-win-ntuser-keyboard-l1-1-0.dll"
                     | "ext-ms-win-ntuser-message-l1-1-0.dll"
                     | "ext-ms-win-ntuser-rawinput-l1-1-0.dll"
@@ -12936,7 +13217,6 @@ fn hook_module_input_iat_phases(base: usize, phases: u8, allow_file_io: bool) ->
         } else if !matches!(
             dll_base,
             "user32.dll"
-                | "win32u.dll"
                 | "ext-ms-win-ntuser-keyboard-l1-1-0.dll"
                 | "ext-ms-win-ntuser-message-l1-1-0.dll"
                 | "ext-ms-win-ntuser-rawinput-l1-1-0.dll"
@@ -17052,14 +17332,8 @@ mod tests {
         }
         assert_eq!(std::mem::size_of::<JoyInfoEx>(), 52);
         assert_eq!(match_iat_by_name("winmm.dll", "joyGetPosEx"), Some(IatHookTarget::WinmmJoyGetPosEx));
-        assert_eq!(
-            match_iat_by_name("win32u.dll", "NtUserGetAsyncKeyState"),
-            Some(IatHookTarget::NtUserGetAsyncKeyState)
-        );
-        assert_eq!(
-            match_iat_by_name("win32u.dll", "NtUserGetKeyState"),
-            Some(IatHookTarget::NtUserGetKeyState)
-        );
+        assert_eq!(match_iat_by_name("user32.dll", "GetAsyncKeyState"), Some(IatHookTarget::GetAsyncKeyState));
+        assert_eq!(match_iat_by_name("user32.dll", "GetKeyState"), Some(IatHookTarget::GetKeyState));
 
         // 6b. `hook_winmm_joy_get_pos_ex` centers `dw_pov` (0xFFFF) while menu is open even with
         //     `controller_passthrough_while_open = true`, and zeroes buttons/axes in `block_all` mode!
@@ -17272,15 +17546,11 @@ mod tests {
             );
         }
 
-        // 2. `win32u.dll!NtUserGet*KeyState` has dedicated `ORIG_NTUSER_*` slots distinct from `user32.dll`.
+        // 2. `user32.dll!GetAsyncKeyState` and `user32.dll!GetKeyState` have distinct `ORIG_*` slots.
         let (u32_async, u32_async_fn, _) = IatHookTarget::GetAsyncKeyState.spec();
-        let (nt_async, nt_async_fn, _) = IatHookTarget::NtUserGetAsyncKeyState.spec();
-        assert!(!std::ptr::eq(u32_async, nt_async));
-        assert_ne!(u32_async_fn, nt_async_fn);
         let (u32_key, u32_key_fn, _) = IatHookTarget::GetKeyState.spec();
-        let (nt_key, nt_key_fn, _) = IatHookTarget::NtUserGetKeyState.spec();
-        assert!(!std::ptr::eq(u32_key, nt_key));
-        assert_ne!(u32_key_fn, nt_key_fn);
+        assert!(!std::ptr::eq(u32_async, u32_key));
+        assert_ne!(u32_async_fn, u32_key_fn);
 
         // 3. Mutual recursion on `hook_peek_message_w` breaks deterministically at `MAX_HOOK_REENTRY_DEPTH`
         //    with ZERO stack overflow (and resets TLS depth cleanly to 0 after unwind!).
@@ -17369,7 +17639,7 @@ mod tests {
             pp: *mut *mut c_void,
         ) -> HRESULT {
             FAC2_CYCLE_CALLS.fetch_add(1, Ordering::Relaxed);
-            unsafe { CreateDXGIFactory2(flags, riid, pp) }
+            unsafe { hook_dxgi_create_factory2(flags, riid, pp) }
         }
         unsafe extern "system" fn mock_sys_fac1_ok(
             _riid: *const GUID,
@@ -17386,7 +17656,7 @@ mod tests {
             pp: *mut *mut c_void,
         ) -> HRESULT {
             FAC1_FALLBACK_CALLS.fetch_add(1, Ordering::Relaxed);
-            unsafe { CreateDXGIFactory1(riid, pp) }
+            unsafe { hook_dxgi_create_factory1(riid, pp) }
         }
         unsafe extern "system" fn mock_sys_fac2_ok(
             _flags: u32,
@@ -17427,7 +17697,7 @@ mod tests {
         FAC2_CYCLE_CALLS.store(0, Ordering::Relaxed);
         FAC1_FALLBACK_CALLS.store(0, Ordering::Relaxed);
         let mut out_fac: *mut c_void = std::ptr::null_mut();
-        let hr_fb = unsafe { CreateDXGIFactory2(0, &IDXGIFactory4::IID, &mut out_fac) };
+        let hr_fb = unsafe { hook_dxgi_create_factory2(0, &IDXGIFactory4::IID, &mut out_fac) };
         assert_eq!(hr_fb, HRESULT(0), "flags==0 self-cycle must succeed via SYS_CREATE_FACTORY1 fallback");
         assert_eq!(FAC2_CYCLE_CALLS.load(Ordering::Relaxed), 1, "must NOT re-call cyclic SYS_CREATE_FACTORY2");
         assert_eq!(FAC1_FALLBACK_CALLS.load(Ordering::Relaxed), 1);
@@ -17435,7 +17705,7 @@ mod tests {
         // 6b. Primary mode (`FN == SYS == cyclic`), `flags != 0`: breaks immediately at Depth 1 with E_FAIL!
         FAC2_CYCLE_CALLS.store(0, Ordering::Relaxed);
         FAC1_FALLBACK_CALLS.store(0, Ordering::Relaxed);
-        let hr_dbg = unsafe { CreateDXGIFactory2(1, &IDXGIFactory4::IID, &mut out_fac) };
+        let hr_dbg = unsafe { hook_dxgi_create_factory2(1, &IDXGIFactory4::IID, &mut out_fac) };
         assert_eq!(hr_dbg, HRESULT(-2147467259i32), "non-zero flags self-cycle must return E_FAIL cleanly");
         assert_eq!(FAC2_CYCLE_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(FAC1_FALLBACK_CALLS.load(Ordering::Relaxed), 0);
@@ -17445,7 +17715,7 @@ mod tests {
         SYS_CREATE_FACTORY1.store(mock_sys_fac1_cycle as *const () as usize, Ordering::Release);
         FAC2_CYCLE_CALLS.store(0, Ordering::Relaxed);
         FAC1_FALLBACK_CALLS.store(0, Ordering::Relaxed);
-        let hr_dbl = unsafe { CreateDXGIFactory2(0, &IDXGIFactory4::IID, &mut out_fac) };
+        let hr_dbl = unsafe { hook_dxgi_create_factory2(0, &IDXGIFactory4::IID, &mut out_fac) };
         assert_eq!(hr_dbl, HRESULT(-2147467259i32));
         assert_eq!(FAC2_CYCLE_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(FAC1_FALLBACK_CALLS.load(Ordering::Relaxed), 1);
@@ -17456,7 +17726,7 @@ mod tests {
         SYS_CREATE_FACTORY2.store(mock_sys_fac2_ok as *const () as usize, Ordering::Release);
         FAC2_CYCLE_CALLS.store(0, Ordering::Relaxed);
         FAC2_SYS_DIRECT_CALLS.store(0, Ordering::Relaxed);
-        let hr_mods = unsafe { CreateDXGIFactory2(0, &IDXGIFactory4::IID, &mut out_fac) };
+        let hr_mods = unsafe { hook_dxgi_create_factory2(0, &IDXGIFactory4::IID, &mut out_fac) };
         assert_eq!(hr_mods, HRESULT(0), "mods\\ mode cycle must bypass straight to SYS_CREATE_FACTORY2");
         assert_eq!(FAC2_CYCLE_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(FAC2_SYS_DIRECT_CALLS.load(Ordering::Relaxed), 1);
@@ -18144,7 +18414,7 @@ mod tests {
         unsafe extern "system" fn mock_recur_fac0(riid: *const GUID, pp: *mut *mut c_void) -> HRESULT {
             let n = FAC0_CALLS.fetch_add(1, Ordering::Relaxed);
             if n < 16 {
-                unsafe { CreateDXGIFactory(riid, pp) }
+                unsafe { hook_dxgi_create_factory(riid, pp) }
             } else {
                 HRESULT(-2147467259i32)
             }
@@ -18152,7 +18422,7 @@ mod tests {
         unsafe extern "system" fn mock_recur_fac1(riid: *const GUID, pp: *mut *mut c_void) -> HRESULT {
             let n = FAC1_CALLS.fetch_add(1, Ordering::Relaxed);
             if n < 16 {
-                unsafe { CreateDXGIFactory1(riid, pp) }
+                unsafe { hook_dxgi_create_factory1(riid, pp) }
             } else {
                 HRESULT(-2147467259i32)
             }
@@ -18160,7 +18430,7 @@ mod tests {
         unsafe extern "system" fn mock_recur_fac2(flags: u32, riid: *const GUID, pp: *mut *mut c_void) -> HRESULT {
             let n = FAC2_CALLS.fetch_add(1, Ordering::Relaxed);
             if n < 16 {
-                unsafe { CreateDXGIFactory2(flags, riid, pp) }
+                unsafe { hook_dxgi_create_factory2(flags, riid, pp) }
             } else {
                 HRESULT(-2147467259i32)
             }
@@ -18181,9 +18451,9 @@ mod tests {
             FAC0_CALLS.store(0, Ordering::Relaxed);
             FAC1_CALLS.store(0, Ordering::Relaxed);
             FAC2_CALLS.store(0, Ordering::Relaxed);
-            let _ = unsafe { CreateDXGIFactory(&IDXGIFactory4::IID, &mut out_fac) };
-            let _ = unsafe { CreateDXGIFactory1(&IDXGIFactory4::IID, &mut out_fac) };
-            let _ = unsafe { CreateDXGIFactory2(1, &IDXGIFactory4::IID, &mut out_fac) };
+            let _ = unsafe { hook_dxgi_create_factory(&IDXGIFactory4::IID, &mut out_fac) };
+            let _ = unsafe { hook_dxgi_create_factory1(&IDXGIFactory4::IID, &mut out_fac) };
+            let _ = unsafe { hook_dxgi_create_factory2(1, &IDXGIFactory4::IID, &mut out_fac) };
             assert!(FAC0_CALLS.load(Ordering::Relaxed) <= 3);
             assert!(FAC1_CALLS.load(Ordering::Relaxed) <= 3);
             assert!(FAC2_CALLS.load(Ordering::Relaxed) <= 3);
@@ -18342,96 +18612,15 @@ mod tests {
     }
 
     #[test]
-    fn v372_optiscaler_coexistence_pe_fingerprint_companion_and_downstream_roles() {
-        /// Builds a valid minimal PE32+ image containing an `.edata` section with the given export names.
-        fn build_minimal_pe64_with_exports(names: &[&str]) -> Vec<u8> {
-            let mut buf = vec![0u8; 0x600];
-            // DOS header
-            buf[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
-            let pe_off = 0x80usize;
-            buf[0x3C..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
-            // PE signature + COFF header (1 section, opt_size = 0xF0)
-            buf[pe_off..pe_off + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes());
-            buf[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664u16.to_le_bytes());
-            buf[pe_off + 6..pe_off + 8].copy_from_slice(&1u16.to_le_bytes());
-            buf[pe_off + 20..pe_off + 22].copy_from_slice(&0x00F0u16.to_le_bytes());
-            // PE32+ Optional Header
-            let opt = pe_off + 24;
-            buf[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
-            buf[opt + 0x6C..opt + 0x70].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
-            buf[opt + 0x70..opt + 0x74].copy_from_slice(&0x2000u32.to_le_bytes()); // Export RVA
-            buf[opt + 0x74..opt + 0x78].copy_from_slice(&0x0400u32.to_le_bytes()); // Export Size
-            // Section header `.edata` (VA=0x2000, RawPtr=0x200, Size=0x400)
-            let sh = opt + 0xF0;
-            buf[sh..sh + 6].copy_from_slice(b".edata");
-            buf[sh + 8..sh + 12].copy_from_slice(&0x0400u32.to_le_bytes());
-            buf[sh + 12..sh + 16].copy_from_slice(&0x2000u32.to_le_bytes());
-            buf[sh + 16..sh + 20].copy_from_slice(&0x0400u32.to_le_bytes());
-            buf[sh + 20..sh + 24].copy_from_slice(&0x0200u32.to_le_bytes());
-            // IMAGE_EXPORT_DIRECTORY at file offset 0x200 (RVA 0x2000)
-            let exp_off = 0x200usize;
-            let n = names.len() as u32;
-            let names_tbl_rva = 0x2040u32;
-            let names_tbl_off = 0x240usize;
-            buf[exp_off + 24..exp_off + 28].copy_from_slice(&n.to_le_bytes());
-            buf[exp_off + 32..exp_off + 36].copy_from_slice(&names_tbl_rva.to_le_bytes());
-            let mut str_cursor = 0x2C0usize;
-            for (i, &name) in names.iter().enumerate() {
-                let rva = 0x2000u32 + (str_cursor - exp_off) as u32;
-                buf[names_tbl_off + i * 4..names_tbl_off + (i + 1) * 4]
-                    .copy_from_slice(&rva.to_le_bytes());
-                let nb = name.as_bytes();
-                buf[str_cursor..str_cursor + nb.len()].copy_from_slice(nb);
-                buf[str_cursor + nb.len()] = 0;
-                str_cursor += nb.len() + 1;
-            }
-            buf
-        }
-
-        // 1. PE32+ multi-proxy export fingerprinting distinguishes OptiScaler (modern & legacy v0.7)
-        //    from ReShade, System32 dxgi/version, and Menyoo with zero false positives!
-        let opti_modern = build_minimal_pe64_with_exports(&[
-            "D3D12CreateDevice",
-            "CreateDXGIFactory1",
-            "GetFileVersionInfoW",
-            "timeGetTime",
-            "MiniDumpWriteDump",
-        ]);
-        assert!(pe_export_names_match_optiscaler(&opti_modern));
-
-        let opti_legacy = build_minimal_pe64_with_exports(&[
-            "CreateDXGIFactory",
-            "GetFileVersionInfoW",
-            "WinHttpOpen",
-        ]);
-        assert!(pe_export_names_match_optiscaler(&opti_legacy));
-
-        let reshade_like = build_minimal_pe64_with_exports(&[
-            "CreateDXGIFactory",
-            "CreateDXGIFactory1",
-            "CreateDXGIFactory2",
-            "D3D12CreateDevice",
-        ]);
-        assert!(!pe_export_names_match_optiscaler(&reshade_like));
-
-        let menyoo_like = build_minimal_pe64_with_exports(&[
-            "CreateDXGIFactory",
-            "CreateDXGIFactory1",
-            "CreateDXGIFactory2",
-            "MenyooDX12ProxyMarker",
-        ]);
-        assert!(!pe_export_names_match_optiscaler(&menyoo_like));
-
-        let version_only = build_minimal_pe64_with_exports(&["GetFileVersionInfoW"]);
-        assert!(!pe_export_names_match_optiscaler(&version_only));
-
-        // Malformed / truncated / garbage buffers must NEVER panic and return `false`.
-        assert!(!pe_export_names_match_optiscaler(&[]));
-        assert!(!pe_export_names_match_optiscaler(b"MZ"));
-        assert!(!pe_export_names_match_optiscaler(&[0xFF; 512]));
-        let mut bad_rva = opti_modern.clone();
-        bad_rva[0x80 + 24 + 0x70..0x80 + 24 + 0x74].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
-        assert!(!pe_export_names_match_optiscaler(&bad_rva));
+    fn v372_optiscaler_coexistence_clean_detection_companion_and_downstream_roles() {
+        // 1. Clean filename & config detection (zero binary PE header/export parsing).
+        assert!(filename_contains_optiscaler("OptiScaler.dll"));
+        assert!(filename_contains_optiscaler("OPTISCALER.ASI"));
+        assert!(filename_contains_optiscaler("dxgi_optiscaler.dll"));
+        assert!(!filename_contains_optiscaler("dxgi.dll"));
+        assert!(!filename_contains_optiscaler("version.dll"));
+        assert!(!filename_contains_optiscaler("dxgi_chain.dll"));
+        assert!(!filename_contains_optiscaler(""));
 
         // 2. Real loaded Windows system DLLs (`dxgi.dll`, `version.dll`) never false-positive.
         let sys_dxgi = unsafe { GetModuleHandleA(b"dxgi.dll\0".as_ptr()) };
@@ -18444,7 +18633,8 @@ mod tests {
         }
         assert!(!is_optiscaler_module(std::ptr::null_mut()));
 
-        // 3. On-disk `pe_file_is_optiscaler` + `select_companion_mod_candidate` priority & guards!
+        // 3. On-disk `file_looks_like_optiscaler`, `dir_has_optiscaler_ini`, and
+        //    `select_companion_mod_candidate` priority & guards!
         let tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("target")
@@ -18455,27 +18645,31 @@ mod tests {
         std::fs::create_dir_all(&plugins_dir).expect("create plugins dir");
         std::fs::create_dir_all(&root_stuff).expect("create root menyooStuff");
 
-        let wrong_chain = tmp.join("dxgi_chain.dll");
-        std::fs::write(&wrong_chain, &opti_modern).expect("write opti chain fixture");
-        assert!(pe_file_is_optiscaler(&wrong_chain));
+        assert!(!dir_has_optiscaler_ini(&tmp));
+        std::fs::write(tmp.join("OptiScaler.ini"), b"[Menu]\n").expect("write OptiScaler.ini");
+        assert!(dir_has_optiscaler_ini(&tmp));
+
         let reshade_chain = tmp.join("dxgi_orig.dll");
-        std::fs::write(&reshade_chain, &reshade_like).expect("write reshade fixture");
-        assert!(!pe_file_is_optiscaler(&reshade_chain));
+        std::fs::write(&reshade_chain, b"stub").expect("write reshade fixture");
+        assert!(!file_looks_like_optiscaler(&reshade_chain));
 
         // Unsupported `dxgi_optiscaler.dll` alone is NOT auto-loaded as a companion (OptiScaler rejects it).
         let wrong_opti = tmp.join("dxgi_optiscaler.dll");
-        std::fs::write(&wrong_opti, &opti_modern).expect("write dxgi_optiscaler fixture");
+        std::fs::write(&wrong_opti, b"stub").expect("write dxgi_optiscaler fixture");
+        assert!(file_looks_like_optiscaler(&wrong_opti));
         assert_eq!(select_companion_mod_candidate(&tmp, true, false), None);
 
         // `OptiScaler.asi` is selected when present, and `OptiScaler.dll` takes priority over `.asi`.
         let opti_asi = tmp.join("OptiScaler.asi");
-        std::fs::write(&opti_asi, &opti_modern).expect("write OptiScaler.asi");
+        std::fs::write(&opti_asi, b"stub").expect("write OptiScaler.asi");
+        assert!(file_looks_like_optiscaler(&opti_asi));
         assert_eq!(
             select_companion_mod_candidate(&tmp, true, false),
             Some("OptiScaler.asi")
         );
         let opti_dll = tmp.join("OptiScaler.dll");
-        std::fs::write(&opti_dll, &opti_modern).expect("write OptiScaler.dll");
+        std::fs::write(&opti_dll, b"stub").expect("write OptiScaler.dll");
+        assert!(file_looks_like_optiscaler(&opti_dll));
         assert_eq!(
             select_companion_mod_candidate(&tmp, true, false),
             Some("OptiScaler.dll")
@@ -18520,6 +18714,7 @@ mod tests {
             root_stuff
         );
         assert_eq!(COMPANION_MOD_CANDIDATES, ["OptiScaler.dll", "OptiScaler.asi"]);
+        assert_eq!(OPTISCALER_RUNTIME_MODULE_NAMES.len(), 6);
         assert!(OPTISCALER_RUNTIME_MODULE_NAMES.contains(&"version.dll"));
         assert!(OPTISCALER_RUNTIME_MODULE_NAMES.contains(&"d3d12.dll"));
         assert!(OPTISCALER_RUNTIME_MODULE_NAMES.contains(&"winmm.dll"));
@@ -18831,7 +19026,7 @@ mod tests {
             pp: *mut *mut c_void,
         ) -> HRESULT {
             F1_CYCLE_CALLS.fetch_add(1, Ordering::Relaxed);
-            unsafe { CreateDXGIFactory1(riid, pp) }
+            unsafe { hook_dxgi_create_factory1(riid, pp) }
         }
         unsafe extern "system" fn mock_f2_ok(
             flags: u32,
@@ -18852,7 +19047,7 @@ mod tests {
         F1_CYCLE_CALLS.store(0, Ordering::Relaxed);
         F2_FALLBACK_CALLS.store(0, Ordering::Relaxed);
         let mut out_fac: *mut c_void = std::ptr::null_mut();
-        let hr_f1 = unsafe { CreateDXGIFactory1(&IDXGIFactory4::IID, &mut out_fac) };
+        let hr_f1 = unsafe { hook_dxgi_create_factory1(&IDXGIFactory4::IID, &mut out_fac) };
         assert_eq!(hr_f1, HRESULT(0), "CreateDXGIFactory1 cycle must recover via SYS_CREATE_FACTORY2(0)");
         assert_eq!(F1_CYCLE_CALLS.load(Ordering::Relaxed), 1);
         assert_eq!(F2_FALLBACK_CALLS.load(Ordering::Relaxed), 1);
@@ -19543,288 +19738,235 @@ mod tests {
         assert_eq!(proxy_load_mode_label(false, false, true), "downstream-chain");
         assert_eq!(proxy_load_mode_label(false, false, false), "primary");
 
-        // 2. Menyoo's combined DXGI + version.dll export fingerprint MUST NEVER false-positive as OptiScaler!
-        fn build_pe64_exports(names: &[&str]) -> Vec<u8> {
-            let mut buf = vec![0u8; 0x800];
-            buf[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
-            let pe_off = 0x80usize;
-            buf[0x3C..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
-            buf[pe_off..pe_off + 4].copy_from_slice(&0x0000_4550u32.to_le_bytes());
-            buf[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664u16.to_le_bytes());
-            buf[pe_off + 6..pe_off + 8].copy_from_slice(&1u16.to_le_bytes());
-            buf[pe_off + 20..pe_off + 22].copy_from_slice(&0xF0u16.to_le_bytes());
-            let opt = pe_off + 24;
-            buf[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
-            buf[opt + 0x6C..opt + 0x70].copy_from_slice(&16u32.to_le_bytes());
-            buf[opt + 0x70..opt + 0x74].copy_from_slice(&0x1000u32.to_le_bytes());
-            let sh = opt + 0xF0;
-            buf[sh..sh + 6].copy_from_slice(b".edata");
-            buf[sh + 8..sh + 12].copy_from_slice(&0x600u32.to_le_bytes());
-            buf[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
-            buf[sh + 16..sh + 20].copy_from_slice(&0x600u32.to_le_bytes());
-            buf[sh + 20..sh + 24].copy_from_slice(&0x200u32.to_le_bytes());
-            let exp_off = 0x200usize;
-            let names_off = exp_off + 40;
-            let mut str_off = names_off + names.len() * 4;
-            buf[exp_off + 24..exp_off + 28].copy_from_slice(&(names.len() as u32).to_le_bytes());
-            buf[exp_off + 32..exp_off + 36]
-                .copy_from_slice(&(0x1000u32 + (names_off - exp_off) as u32).to_le_bytes());
-            for (i, name) in names.iter().enumerate() {
-                let rva = 0x1000u32 + (str_off - exp_off) as u32;
-                buf[names_off + i * 4..names_off + i * 4 + 4].copy_from_slice(&rva.to_le_bytes());
-                let b = name.as_bytes();
-                buf[str_off..str_off + b.len()].copy_from_slice(b);
-                buf[str_off + b.len()] = 0;
-                str_off += b.len() + 1;
+        // 2. Single-role `proxy-version` / `proxy-dxgi` / `proxy-asi` separation: Menyoo's own
+        //    filenames never match OptiScaler detection, while `OptiScaler.dll` / `.asi` do.
+        assert!(!filename_contains_optiscaler("dxgi.dll"));
+        assert!(!filename_contains_optiscaler("version.dll"));
+        assert!(!filename_contains_optiscaler("MenyooDX12.dll"));
+        assert!(filename_contains_optiscaler("OptiScaler.dll"));
+
+        // 3 & 4. Dedicated `proxy-version` build resolves ALL 17 genuine `System32\version.dll`
+        //        exports strictly outside our own module, preserves `GetLastError()`, and
+        //        executes live end-to-end Win32 calls through all naked trampolines.
+        #[cfg(feature = "proxy-version")]
+        {
+            unsafe { SetLastError(0x401A) };
+            init_real_version_exports();
+            assert_eq!(
+                unsafe { GetLastError() },
+                0x401A,
+                "init_real_version_exports must preserve GetLastError()"
+            );
+            let sys_ver_h = REAL_VERSION.load(Ordering::Acquire) as *mut c_void;
+            assert!(!sys_ver_h.is_null(), "System32\\version.dll handle must be resolved");
+
+            let all_17: [(&[u8], &AtomicUsize, usize); 17] = [
+                (b"GetFileVersionInfoA\0", &VER_GET_FILE_VERSION_INFO_A, GetFileVersionInfoA as *const () as usize),
+                (b"GetFileVersionInfoW\0", &VER_GET_FILE_VERSION_INFO_W, GetFileVersionInfoW as *const () as usize),
+                (b"GetFileVersionInfoExA\0", &VER_GET_FILE_VERSION_INFO_EX_A, GetFileVersionInfoExA as *const () as usize),
+                (b"GetFileVersionInfoExW\0", &VER_GET_FILE_VERSION_INFO_EX_W, GetFileVersionInfoExW as *const () as usize),
+                (b"GetFileVersionInfoSizeA\0", &VER_GET_FILE_VERSION_INFO_SIZE_A, GetFileVersionInfoSizeA as *const () as usize),
+                (b"GetFileVersionInfoSizeW\0", &VER_GET_FILE_VERSION_INFO_SIZE_W, GetFileVersionInfoSizeW as *const () as usize),
+                (b"GetFileVersionInfoSizeExA\0", &VER_GET_FILE_VERSION_INFO_SIZE_EX_A, GetFileVersionInfoSizeExA as *const () as usize),
+                (b"GetFileVersionInfoSizeExW\0", &VER_GET_FILE_VERSION_INFO_SIZE_EX_W, GetFileVersionInfoSizeExW as *const () as usize),
+                (b"GetFileVersionInfoByHandle\0", &VER_GET_FILE_VERSION_INFO_BY_HANDLE, GetFileVersionInfoByHandle as *const () as usize),
+                (b"VerFindFileA\0", &VER_FIND_FILE_A, VerFindFileA as *const () as usize),
+                (b"VerFindFileW\0", &VER_FIND_FILE_W, VerFindFileW as *const () as usize),
+                (b"VerInstallFileA\0", &VER_INSTALL_FILE_A, VerInstallFileA as *const () as usize),
+                (b"VerInstallFileW\0", &VER_INSTALL_FILE_W, VerInstallFileW as *const () as usize),
+                (b"VerLanguageNameA\0", &VER_LANGUAGE_NAME_A, VerLanguageNameA as *const () as usize),
+                (b"VerLanguageNameW\0", &VER_LANGUAGE_NAME_W, VerLanguageNameW as *const () as usize),
+                (b"VerQueryValueA\0", &VER_QUERY_VALUE_A, VerQueryValueA as *const () as usize),
+                (b"VerQueryValueW\0", &VER_QUERY_VALUE_W, VerQueryValueW as *const () as usize),
+            ];
+            for (name, slot, trampoline_addr) in all_17 {
+                let expected = unsafe { GetProcAddress(sys_ver_h, name.as_ptr()).map_or(0, |f| f as usize) };
+                let cached = slot.load(Ordering::Acquire);
+                let label = std::str::from_utf8(&name[..name.len() - 1]).unwrap();
+                assert_ne!(expected, 0, "System32\\version.dll must export {label}");
+                assert_eq!(cached, expected, "cached slot for {label} must match System32\\version.dll");
+                assert_ne!(trampoline_addr, expected, "trampoline for {label} must be distinct from System32 target");
             }
-            buf
+
+            #[repr(C)]
+            struct VsFixedFileInfo {
+                dw_signature: u32,
+                dw_struc_version: u32,
+                dw_file_version_ms: u32,
+                dw_file_version_ls: u32,
+                dw_product_version_ms: u32,
+                dw_product_version_ls: u32,
+                dw_file_flags_mask: u32,
+                dw_file_flags: u32,
+                dw_file_os: u32,
+                dw_file_type: u32,
+                dw_file_subtype: u32,
+                dw_file_date_ms: u32,
+                dw_file_date_ls: u32,
+            }
+            const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
+            const FILE_VER_GET_LOCALISED: u32 = 0x01;
+
+            type GetVerSizeWFn = unsafe extern "system" fn(*const u16, *mut u32) -> u32;
+            type GetVerInfoWFn = unsafe extern "system" fn(*const u16, u32, u32, *mut c_void) -> i32;
+            type GetVerSizeExWFn = unsafe extern "system" fn(u32, *const u16, *mut u32) -> u32;
+            type GetVerInfoExWFn = unsafe extern "system" fn(u32, *const u16, u32, u32, *mut c_void) -> i32;
+            type VerQueryValueWFn = unsafe extern "system" fn(*const c_void, *const u16, *mut *mut c_void, *mut u32) -> i32;
+            type GetVerSizeAFn = unsafe extern "system" fn(*const u8, *mut u32) -> u32;
+            type GetVerInfoAFn = unsafe extern "system" fn(*const u8, u32, u32, *mut c_void) -> i32;
+            type GetVerSizeExAFn = unsafe extern "system" fn(u32, *const u8, *mut u32) -> u32;
+            type GetVerInfoExAFn = unsafe extern "system" fn(u32, *const u8, u32, u32, *mut c_void) -> i32;
+            type VerQueryValueAFn = unsafe extern "system" fn(*const c_void, *const u8, *mut *mut c_void, *mut u32) -> i32;
+            type VerLangNameWFn = unsafe extern "system" fn(u32, *mut u16, u32) -> u32;
+            type VerLangNameAFn = unsafe extern "system" fn(u32, *mut u8, u32) -> u32;
+            type VerFindFileWFn = unsafe extern "system" fn(
+                u32, *const u16, *const u16, *const u16, *mut u16, *mut u32, *mut u16, *mut u32,
+            ) -> u32;
+            type VerFindFileAFn = unsafe extern "system" fn(
+                u32, *const u8, *const u8, *const u8, *mut u8, *mut u32, *mut u8, *mut u32,
+            ) -> u32;
+
+            let f_size_w: GetVerSizeWFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeW as *const ()) };
+            let f_info_w: GetVerInfoWFn = unsafe { std::mem::transmute(GetFileVersionInfoW as *const ()) };
+            let f_size_ex_w: GetVerSizeExWFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeExW as *const ()) };
+            let f_info_ex_w: GetVerInfoExWFn = unsafe { std::mem::transmute(GetFileVersionInfoExW as *const ()) };
+            let f_query_w: VerQueryValueWFn = unsafe { std::mem::transmute(VerQueryValueW as *const ()) };
+            let f_size_a: GetVerSizeAFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeA as *const ()) };
+            let f_info_a: GetVerInfoAFn = unsafe { std::mem::transmute(GetFileVersionInfoA as *const ()) };
+            let f_size_ex_a: GetVerSizeExAFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeExA as *const ()) };
+            let f_info_ex_a: GetVerInfoExAFn = unsafe { std::mem::transmute(GetFileVersionInfoExA as *const ()) };
+            let f_query_a: VerQueryValueAFn = unsafe { std::mem::transmute(VerQueryValueA as *const ()) };
+            let f_lang_w: VerLangNameWFn = unsafe { std::mem::transmute(VerLanguageNameW as *const ()) };
+            let f_lang_a: VerLangNameAFn = unsafe { std::mem::transmute(VerLanguageNameA as *const ()) };
+            let f_find_w: VerFindFileWFn = unsafe { std::mem::transmute(VerFindFileW as *const ()) };
+            let f_find_a: VerFindFileAFn = unsafe { std::mem::transmute(VerFindFileA as *const ()) };
+
+            let k32_w: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+            let root_w: Vec<u16> = "\\\0".encode_utf16().collect();
+
+            // Wide `GetFileVersionInfoSizeW` -> `GetFileVersionInfoW` -> `VerQueryValueW`
+            let mut handle = 0u32;
+            let sz_w = unsafe { f_size_w(k32_w.as_ptr(), &mut handle) };
+            assert!(sz_w >= 64, "GetFileVersionInfoSizeW(kernel32.dll) must succeed");
+            let mut buf_w = vec![0u8; sz_w as usize];
+            assert_ne!(
+                unsafe { f_info_w(k32_w.as_ptr(), handle, sz_w, buf_w.as_mut_ptr().cast()) },
+                0
+            );
+            let mut ffi_ptr: *mut c_void = std::ptr::null_mut();
+            let mut ffi_len = 0u32;
+            assert_ne!(
+                unsafe { f_query_w(buf_w.as_ptr().cast(), root_w.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
+                0
+            );
+            assert!(ffi_len as usize >= std::mem::size_of::<VsFixedFileInfo>());
+            let ffi_w = unsafe { &*(ffi_ptr as *const VsFixedFileInfo) };
+            assert_eq!(ffi_w.dw_signature, VS_FFI_SIGNATURE);
+            assert_ne!(ffi_w.dw_file_version_ms, 0);
+
+            // Wide Ex (`GetFileVersionInfoSizeExW` + `GetFileVersionInfoExW` — 5 args, 1 on stack!)
+            let sz_ex_w = unsafe { f_size_ex_w(FILE_VER_GET_LOCALISED, k32_w.as_ptr(), &mut handle) };
+            assert!(sz_ex_w >= 64);
+            let mut buf_ex_w = vec![0u8; sz_ex_w as usize];
+            assert_ne!(
+                unsafe { f_info_ex_w(FILE_VER_GET_LOCALISED, k32_w.as_ptr(), handle, sz_ex_w, buf_ex_w.as_mut_ptr().cast()) },
+                0
+            );
+            ffi_ptr = std::ptr::null_mut();
+            ffi_len = 0;
+            assert_ne!(
+                unsafe { f_query_w(buf_ex_w.as_ptr().cast(), root_w.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
+                0
+            );
+            assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
+
+            // ANSI `GetFileVersionInfoSizeA` / `GetFileVersionInfoA` / `ExA` / `VerQueryValueA`
+            let k32_a = b"kernel32.dll\0";
+            let root_a = b"\\\0";
+            let sz_a = unsafe { f_size_a(k32_a.as_ptr(), &mut handle) };
+            assert!(sz_a >= 64);
+            let mut buf_a = vec![0u8; sz_a as usize];
+            assert_ne!(
+                unsafe { f_info_a(k32_a.as_ptr(), handle, sz_a, buf_a.as_mut_ptr().cast()) },
+                0
+            );
+            ffi_ptr = std::ptr::null_mut();
+            ffi_len = 0;
+            assert_ne!(
+                unsafe { f_query_a(buf_a.as_ptr().cast(), root_a.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
+                0
+            );
+            assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
+
+            let sz_ex_a = unsafe { f_size_ex_a(FILE_VER_GET_LOCALISED, k32_a.as_ptr(), &mut handle) };
+            assert!(sz_ex_a >= 64);
+            let mut buf_ex_a = vec![0u8; sz_ex_a as usize];
+            assert_ne!(
+                unsafe { f_info_ex_a(FILE_VER_GET_LOCALISED, k32_a.as_ptr(), handle, sz_ex_a, buf_ex_a.as_mut_ptr().cast()) },
+                0
+            );
+            ffi_ptr = std::ptr::null_mut();
+            ffi_len = 0;
+            assert_ne!(
+                unsafe { f_query_a(buf_ex_a.as_ptr().cast(), root_a.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
+                0
+            );
+            assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
+
+            // `VerLanguageNameW` & `VerLanguageNameA` (`0x0409` = English (United States))
+            let mut lang_w = [0u16; 128];
+            let lw = unsafe { f_lang_w(0x0409, lang_w.as_mut_ptr(), lang_w.len() as u32) as usize };
+            assert!(lw > 0 && lw < lang_w.len());
+            let lang_w_str = String::from_utf16_lossy(&lang_w[..lw]);
+            assert!(lang_w_str.contains("English"), "unexpected VerLanguageNameW(0x0409): {lang_w_str}");
+
+            let mut lang_a = [0u8; 128];
+            let la = unsafe { f_lang_a(0x0409, lang_a.as_mut_ptr(), lang_a.len() as u32) as usize };
+            assert!(la > 0 && la < lang_a.len());
+            let lang_a_str = String::from_utf8_lossy(&lang_a[..la]);
+            assert!(lang_a_str.contains("English"), "unexpected VerLanguageNameA(0x0409): {lang_a_str}");
+
+            // 8-argument `VerFindFileW` & `VerFindFileA` (verifies Win64 stack args `[rsp+0x28]..[rsp+0x48]` survive naked trampoline!)
+            let empty_w: [u16; 1] = [0];
+            let dot_w: Vec<u16> = ".\0".encode_utf16().collect();
+            let mut cur_w = [0u16; 260];
+            let mut cur_w_len = cur_w.len() as u32;
+            let mut dst_w = [0u16; 260];
+            let mut dst_w_len = dst_w.len() as u32;
+            let _flags_w = unsafe {
+                f_find_w(
+                    0,
+                    k32_w.as_ptr(),
+                    empty_w.as_ptr(),
+                    dot_w.as_ptr(),
+                    cur_w.as_mut_ptr(),
+                    &mut cur_w_len,
+                    dst_w.as_mut_ptr(),
+                    &mut dst_w_len,
+                )
+            };
+            assert!(dst_w_len > 0, "VerFindFileW must populate destination path length cleanly");
+
+            let empty_a = b"\0";
+            let dot_a = b".\0";
+            let mut cur_a = [0u8; 260];
+            let mut cur_a_len = cur_a.len() as u32;
+            let mut dst_a = [0u8; 260];
+            let mut dst_a_len = dst_a.len() as u32;
+            let _flags_a = unsafe {
+                f_find_a(
+                    0,
+                    k32_a.as_ptr(),
+                    empty_a.as_ptr(),
+                    dot_a.as_ptr(),
+                    cur_a.as_mut_ptr(),
+                    &mut cur_a_len,
+                    dst_a.as_mut_ptr(),
+                    &mut dst_a_len,
+                )
+            };
+            assert!(dst_a_len > 0, "VerFindFileA must populate destination path length cleanly");
         }
-        let menyoo_universal = build_pe64_exports(&[
-            "CreateDXGIFactory",
-            "CreateDXGIFactory1",
-            "CreateDXGIFactory2",
-            "GetFileVersionInfoW",
-            "GetFileVersionInfoSizeW",
-            "VerQueryValueW",
-            "MenyooDX12ProxyMarker",
-        ]);
-        assert!(
-            !pe_export_names_match_optiscaler(&menyoo_universal),
-            "Menyoo universal DXGI + version.dll proxy must NEVER match OptiScaler fingerprint"
-        );
-        let menyoo_with_marker_even_extra = build_pe64_exports(&[
-            "CreateDXGIFactory1",
-            "GetFileVersionInfoW",
-            "timeGetTime",
-            "MenyooDX12ProxyMarker",
-        ]);
-        assert!(!pe_export_names_match_optiscaler(&menyoo_with_marker_even_extra));
-        let real_opti = build_pe64_exports(&[
-            "CreateDXGIFactory1",
-            "GetFileVersionInfoW",
-            "timeGetTime",
-        ]);
-        assert!(pe_export_names_match_optiscaler(&real_opti));
-
-        // 3. `init_real_version_exports()` resolves ALL 17 genuine `System32\version.dll` exports
-        //    strictly outside our own module and preserves thread `GetLastError()`.
-        unsafe { SetLastError(0x401A) };
-        init_real_version_exports();
-        assert_eq!(
-            unsafe { GetLastError() },
-            0x401A,
-            "init_real_version_exports must preserve GetLastError()"
-        );
-        let sys_ver_h = REAL_VERSION.load(Ordering::Acquire) as *mut c_void;
-        assert!(!sys_ver_h.is_null(), "System32\\version.dll handle must be resolved");
-
-        let all_17: [(&[u8], &AtomicUsize, usize); 17] = [
-            (b"GetFileVersionInfoA\0", &VER_GET_FILE_VERSION_INFO_A, GetFileVersionInfoA as *const () as usize),
-            (b"GetFileVersionInfoW\0", &VER_GET_FILE_VERSION_INFO_W, GetFileVersionInfoW as *const () as usize),
-            (b"GetFileVersionInfoExA\0", &VER_GET_FILE_VERSION_INFO_EX_A, GetFileVersionInfoExA as *const () as usize),
-            (b"GetFileVersionInfoExW\0", &VER_GET_FILE_VERSION_INFO_EX_W, GetFileVersionInfoExW as *const () as usize),
-            (b"GetFileVersionInfoSizeA\0", &VER_GET_FILE_VERSION_INFO_SIZE_A, GetFileVersionInfoSizeA as *const () as usize),
-            (b"GetFileVersionInfoSizeW\0", &VER_GET_FILE_VERSION_INFO_SIZE_W, GetFileVersionInfoSizeW as *const () as usize),
-            (b"GetFileVersionInfoSizeExA\0", &VER_GET_FILE_VERSION_INFO_SIZE_EX_A, GetFileVersionInfoSizeExA as *const () as usize),
-            (b"GetFileVersionInfoSizeExW\0", &VER_GET_FILE_VERSION_INFO_SIZE_EX_W, GetFileVersionInfoSizeExW as *const () as usize),
-            (b"GetFileVersionInfoByHandle\0", &VER_GET_FILE_VERSION_INFO_BY_HANDLE, GetFileVersionInfoByHandle as *const () as usize),
-            (b"VerFindFileA\0", &VER_FIND_FILE_A, VerFindFileA as *const () as usize),
-            (b"VerFindFileW\0", &VER_FIND_FILE_W, VerFindFileW as *const () as usize),
-            (b"VerInstallFileA\0", &VER_INSTALL_FILE_A, VerInstallFileA as *const () as usize),
-            (b"VerInstallFileW\0", &VER_INSTALL_FILE_W, VerInstallFileW as *const () as usize),
-            (b"VerLanguageNameA\0", &VER_LANGUAGE_NAME_A, VerLanguageNameA as *const () as usize),
-            (b"VerLanguageNameW\0", &VER_LANGUAGE_NAME_W, VerLanguageNameW as *const () as usize),
-            (b"VerQueryValueA\0", &VER_QUERY_VALUE_A, VerQueryValueA as *const () as usize),
-            (b"VerQueryValueW\0", &VER_QUERY_VALUE_W, VerQueryValueW as *const () as usize),
-        ];
-        for (name, slot, trampoline_addr) in all_17 {
-            let expected = unsafe { GetProcAddress(sys_ver_h, name.as_ptr()).map_or(0, |f| f as usize) };
-            let cached = slot.load(Ordering::Acquire);
-            let label = std::str::from_utf8(&name[..name.len() - 1]).unwrap();
-            assert_ne!(expected, 0, "System32\\version.dll must export {label}");
-            assert_eq!(cached, expected, "cached slot for {label} must match System32\\version.dll");
-            assert_ne!(trampoline_addr, expected, "trampoline for {label} must be distinct from System32 target");
-        }
-
-        // 4. Live end-to-end Win32 calls THROUGH our exported naked trampolines on `kernel32.dll`!
-        #[repr(C)]
-        struct VsFixedFileInfo {
-            dw_signature: u32,
-            dw_struc_version: u32,
-            dw_file_version_ms: u32,
-            dw_file_version_ls: u32,
-            dw_product_version_ms: u32,
-            dw_product_version_ls: u32,
-            dw_file_flags_mask: u32,
-            dw_file_flags: u32,
-            dw_file_os: u32,
-            dw_file_type: u32,
-            dw_file_subtype: u32,
-            dw_file_date_ms: u32,
-            dw_file_date_ls: u32,
-        }
-        const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
-        const FILE_VER_GET_LOCALISED: u32 = 0x01;
-
-        type GetVerSizeWFn = unsafe extern "system" fn(*const u16, *mut u32) -> u32;
-        type GetVerInfoWFn = unsafe extern "system" fn(*const u16, u32, u32, *mut c_void) -> i32;
-        type GetVerSizeExWFn = unsafe extern "system" fn(u32, *const u16, *mut u32) -> u32;
-        type GetVerInfoExWFn = unsafe extern "system" fn(u32, *const u16, u32, u32, *mut c_void) -> i32;
-        type VerQueryValueWFn = unsafe extern "system" fn(*const c_void, *const u16, *mut *mut c_void, *mut u32) -> i32;
-        type GetVerSizeAFn = unsafe extern "system" fn(*const u8, *mut u32) -> u32;
-        type GetVerInfoAFn = unsafe extern "system" fn(*const u8, u32, u32, *mut c_void) -> i32;
-        type GetVerSizeExAFn = unsafe extern "system" fn(u32, *const u8, *mut u32) -> u32;
-        type GetVerInfoExAFn = unsafe extern "system" fn(u32, *const u8, u32, u32, *mut c_void) -> i32;
-        type VerQueryValueAFn = unsafe extern "system" fn(*const c_void, *const u8, *mut *mut c_void, *mut u32) -> i32;
-        type VerLangNameWFn = unsafe extern "system" fn(u32, *mut u16, u32) -> u32;
-        type VerLangNameAFn = unsafe extern "system" fn(u32, *mut u8, u32) -> u32;
-        type VerFindFileWFn = unsafe extern "system" fn(
-            u32, *const u16, *const u16, *const u16, *mut u16, *mut u32, *mut u16, *mut u32,
-        ) -> u32;
-        type VerFindFileAFn = unsafe extern "system" fn(
-            u32, *const u8, *const u8, *const u8, *mut u8, *mut u32, *mut u8, *mut u32,
-        ) -> u32;
-
-        let f_size_w: GetVerSizeWFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeW as *const ()) };
-        let f_info_w: GetVerInfoWFn = unsafe { std::mem::transmute(GetFileVersionInfoW as *const ()) };
-        let f_size_ex_w: GetVerSizeExWFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeExW as *const ()) };
-        let f_info_ex_w: GetVerInfoExWFn = unsafe { std::mem::transmute(GetFileVersionInfoExW as *const ()) };
-        let f_query_w: VerQueryValueWFn = unsafe { std::mem::transmute(VerQueryValueW as *const ()) };
-        let f_size_a: GetVerSizeAFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeA as *const ()) };
-        let f_info_a: GetVerInfoAFn = unsafe { std::mem::transmute(GetFileVersionInfoA as *const ()) };
-        let f_size_ex_a: GetVerSizeExAFn = unsafe { std::mem::transmute(GetFileVersionInfoSizeExA as *const ()) };
-        let f_info_ex_a: GetVerInfoExAFn = unsafe { std::mem::transmute(GetFileVersionInfoExA as *const ()) };
-        let f_query_a: VerQueryValueAFn = unsafe { std::mem::transmute(VerQueryValueA as *const ()) };
-        let f_lang_w: VerLangNameWFn = unsafe { std::mem::transmute(VerLanguageNameW as *const ()) };
-        let f_lang_a: VerLangNameAFn = unsafe { std::mem::transmute(VerLanguageNameA as *const ()) };
-        let f_find_w: VerFindFileWFn = unsafe { std::mem::transmute(VerFindFileW as *const ()) };
-        let f_find_a: VerFindFileAFn = unsafe { std::mem::transmute(VerFindFileA as *const ()) };
-
-        let k32_w: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
-        let root_w: Vec<u16> = "\\\0".encode_utf16().collect();
-
-        // Wide `GetFileVersionInfoSizeW` -> `GetFileVersionInfoW` -> `VerQueryValueW`
-        let mut handle = 0u32;
-        let sz_w = unsafe { f_size_w(k32_w.as_ptr(), &mut handle) };
-        assert!(sz_w >= 64, "GetFileVersionInfoSizeW(kernel32.dll) must succeed");
-        let mut buf_w = vec![0u8; sz_w as usize];
-        assert_ne!(
-            unsafe { f_info_w(k32_w.as_ptr(), handle, sz_w, buf_w.as_mut_ptr().cast()) },
-            0
-        );
-        let mut ffi_ptr: *mut c_void = std::ptr::null_mut();
-        let mut ffi_len = 0u32;
-        assert_ne!(
-            unsafe { f_query_w(buf_w.as_ptr().cast(), root_w.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
-            0
-        );
-        assert!(ffi_len as usize >= std::mem::size_of::<VsFixedFileInfo>());
-        let ffi_w = unsafe { &*(ffi_ptr as *const VsFixedFileInfo) };
-        assert_eq!(ffi_w.dw_signature, VS_FFI_SIGNATURE);
-        assert_ne!(ffi_w.dw_file_version_ms, 0);
-
-        // Wide Ex (`GetFileVersionInfoSizeExW` + `GetFileVersionInfoExW` — 5 args, 1 on stack!)
-        let sz_ex_w = unsafe { f_size_ex_w(FILE_VER_GET_LOCALISED, k32_w.as_ptr(), &mut handle) };
-        assert!(sz_ex_w >= 64);
-        let mut buf_ex_w = vec![0u8; sz_ex_w as usize];
-        assert_ne!(
-            unsafe { f_info_ex_w(FILE_VER_GET_LOCALISED, k32_w.as_ptr(), handle, sz_ex_w, buf_ex_w.as_mut_ptr().cast()) },
-            0
-        );
-        ffi_ptr = std::ptr::null_mut();
-        ffi_len = 0;
-        assert_ne!(
-            unsafe { f_query_w(buf_ex_w.as_ptr().cast(), root_w.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
-            0
-        );
-        assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
-
-        // ANSI `GetFileVersionInfoSizeA` / `GetFileVersionInfoA` / `ExA` / `VerQueryValueA`
-        let k32_a = b"kernel32.dll\0";
-        let root_a = b"\\\0";
-        let sz_a = unsafe { f_size_a(k32_a.as_ptr(), &mut handle) };
-        assert!(sz_a >= 64);
-        let mut buf_a = vec![0u8; sz_a as usize];
-        assert_ne!(
-            unsafe { f_info_a(k32_a.as_ptr(), handle, sz_a, buf_a.as_mut_ptr().cast()) },
-            0
-        );
-        ffi_ptr = std::ptr::null_mut();
-        ffi_len = 0;
-        assert_ne!(
-            unsafe { f_query_a(buf_a.as_ptr().cast(), root_a.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
-            0
-        );
-        assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
-
-        let sz_ex_a = unsafe { f_size_ex_a(FILE_VER_GET_LOCALISED, k32_a.as_ptr(), &mut handle) };
-        assert!(sz_ex_a >= 64);
-        let mut buf_ex_a = vec![0u8; sz_ex_a as usize];
-        assert_ne!(
-            unsafe { f_info_ex_a(FILE_VER_GET_LOCALISED, k32_a.as_ptr(), handle, sz_ex_a, buf_ex_a.as_mut_ptr().cast()) },
-            0
-        );
-        ffi_ptr = std::ptr::null_mut();
-        ffi_len = 0;
-        assert_ne!(
-            unsafe { f_query_a(buf_ex_a.as_ptr().cast(), root_a.as_ptr(), &mut ffi_ptr, &mut ffi_len) },
-            0
-        );
-        assert_eq!(unsafe { (*(ffi_ptr as *const VsFixedFileInfo)).dw_signature }, VS_FFI_SIGNATURE);
-
-        // `VerLanguageNameW` & `VerLanguageNameA` (`0x0409` = English (United States))
-        let mut lang_w = [0u16; 128];
-        let lw = unsafe { f_lang_w(0x0409, lang_w.as_mut_ptr(), lang_w.len() as u32) as usize };
-        assert!(lw > 0 && lw < lang_w.len());
-        let lang_w_str = String::from_utf16_lossy(&lang_w[..lw]);
-        assert!(lang_w_str.contains("English"), "unexpected VerLanguageNameW(0x0409): {lang_w_str}");
-
-        let mut lang_a = [0u8; 128];
-        let la = unsafe { f_lang_a(0x0409, lang_a.as_mut_ptr(), lang_a.len() as u32) as usize };
-        assert!(la > 0 && la < lang_a.len());
-        let lang_a_str = String::from_utf8_lossy(&lang_a[..la]);
-        assert!(lang_a_str.contains("English"), "unexpected VerLanguageNameA(0x0409): {lang_a_str}");
-
-        // 8-argument `VerFindFileW` & `VerFindFileA` (verifies Win64 stack args `[rsp+0x28]..[rsp+0x48]` survive naked trampoline!)
-        let empty_w: [u16; 1] = [0];
-        let dot_w: Vec<u16> = ".\0".encode_utf16().collect();
-        let mut cur_w = [0u16; 260];
-        let mut cur_w_len = cur_w.len() as u32;
-        let mut dst_w = [0u16; 260];
-        let mut dst_w_len = dst_w.len() as u32;
-        let _flags_w = unsafe {
-            f_find_w(
-                0,
-                k32_w.as_ptr(),
-                empty_w.as_ptr(),
-                dot_w.as_ptr(),
-                cur_w.as_mut_ptr(),
-                &mut cur_w_len,
-                dst_w.as_mut_ptr(),
-                &mut dst_w_len,
-            )
-        };
-        assert!(dst_w_len > 0, "VerFindFileW must populate destination path length cleanly");
-
-        let empty_a = b"\0";
-        let dot_a = b".\0";
-        let mut cur_a = [0u8; 260];
-        let mut cur_a_len = cur_a.len() as u32;
-        let mut dst_a = [0u8; 260];
-        let mut dst_a_len = dst_a.len() as u32;
-        let _flags_a = unsafe {
-            f_find_a(
-                0,
-                k32_a.as_ptr(),
-                empty_a.as_ptr(),
-                dot_a.as_ptr(),
-                cur_a.as_mut_ptr(),
-                &mut cur_a_len,
-                dst_a.as_mut_ptr(),
-                &mut dst_a_len,
-            )
-        };
-        assert!(dst_a_len > 0, "VerFindFileA must populate destination path length cleanly");
     }
 
     #[test]
@@ -20192,40 +20334,9 @@ mod tests {
             "standard Rust test exe without hid.dll / ReadFile+GetOverlappedResult must skip main-exe file I/O hooks"
         );
 
-        // 5. OptiScaler `#1373` WARP-first late-attach probe policy + D3D12CreateDevice fingerprint!
+        // 5. OptiScaler `#1373` WARP-first late-attach probe policy!
         assert!(should_prefer_warp_for_late_probe(true));
         assert!(!should_prefer_warp_for_late_probe(false));
-        let mut opti_d3d12_pe = vec![0u8; 0x600];
-        opti_d3d12_pe[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
-        opti_d3d12_pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
-        opti_d3d12_pe[0x80..0x84].copy_from_slice(&0x0000_4550u32.to_le_bytes());
-        opti_d3d12_pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
-        opti_d3d12_pe[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes()); // SizeOfOptionalHeader
-        opti_d3d12_pe[0x98..0x9A].copy_from_slice(&0x020Bu16.to_le_bytes()); // PE32+
-        opti_d3d12_pe[0x104..0x108].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
-        opti_d3d12_pe[0x108..0x10C].copy_from_slice(&0x200u32.to_le_bytes()); // Export RVA
-        // Single section header at 0x98 + 0xF0 = 0x188: VA=0x200, VSize=0x400, RSize=0x400, RPtr=0x200
-        opti_d3d12_pe[0x190..0x194].copy_from_slice(&0x400u32.to_le_bytes());
-        opti_d3d12_pe[0x194..0x198].copy_from_slice(&0x200u32.to_le_bytes());
-        opti_d3d12_pe[0x198..0x19C].copy_from_slice(&0x400u32.to_le_bytes());
-        opti_d3d12_pe[0x19C..0x1A0].copy_from_slice(&0x200u32.to_le_bytes());
-        // Export dir at 0x200: NumberOfNames=3 (+24), AddressOfNames=0x240 (+32)
-        opti_d3d12_pe[0x218..0x21C].copy_from_slice(&3u32.to_le_bytes());
-        opti_d3d12_pe[0x220..0x224].copy_from_slice(&0x240u32.to_le_bytes());
-        let names = [
-            (0x280usize, b"CreateDXGIFactory1\0".as_slice()),
-            (0x2A0usize, b"GetFileVersionInfoW\0".as_slice()),
-            (0x2C0usize, b"D3D12CreateDevice\0".as_slice()),
-        ];
-        for (idx, &(off, s)) in names.iter().enumerate() {
-            opti_d3d12_pe[0x240 + idx * 4..0x244 + idx * 4]
-                .copy_from_slice(&(off as u32).to_le_bytes());
-            opti_d3d12_pe[off..off + s.len()].copy_from_slice(s);
-        }
-        assert!(
-            pe_export_names_match_optiscaler(&opti_d3d12_pe),
-            "OptiScaler PE with CreateDXGIFactory1 + GetFileVersionInfoW + D3D12CreateDevice must match"
-        );
 
         // Live Windows check: WARP adapter probe yields IDENTICAL `ID3D12CommandQueue` &
         // `IDXGISwapChain3` COM vtable pointers as the hardware GPU adapter!
@@ -21148,5 +21259,516 @@ mod tests {
                 "executable '{allowed}' must NOT be excluded from Menyoo"
             );
         }
+    }
+
+    #[test]
+    fn v431_gh156_proxy_alt_f4_never_swallowed_across_all_hooks() {
+        let _guard = TEST_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target"));
+        let tmp = base_dir.join(format!("menyoo_proxy_gh156_alt_f4_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        assert!(menyoo_dx12::enable_proxy_mode(Some(tmp.clone())));
+
+        // 1. Pure Win32 Alt-chord classification (including plain F10 `WM_SYSKEYDOWN` exception).
+        assert!(is_win32_alt_modified_key_msg(WM_SYSKEYDOWN, 0x73, 1isize << 29, false));
+        assert!(is_win32_alt_modified_key_msg(WM_SYSKEYUP, 0x73, 0, false));
+        assert!(is_win32_alt_modified_key_msg(WM_KEYDOWN, 0x73, 0, true));
+        assert!(!is_win32_alt_modified_key_msg(WM_KEYDOWN, 0x73, 0, false));
+        assert!(
+            !is_win32_alt_modified_key_msg(WM_SYSKEYDOWN, 0x79, 0, false),
+            "plain F10 arrives as WM_SYSKEYDOWN with KF_ALTDOWN=0 and must still work as open key"
+        );
+        assert!(is_win32_alt_modified_key_msg(WM_SYSKEYDOWN, 0x79, 1isize << 29, false));
+
+        // Save all global state mutated by this test.
+        let prev_open_vk = menyoo_dx12::menu::BRIDGE.open_vk.swap(0x73, Ordering::Relaxed); // VK_F4
+        let prev_det_vk = menyoo_dx12::menu::BRIDGE
+            .detached_cam_hotkey_vk
+            .swap(0x73, Ordering::Relaxed); // VK_F4
+        let prev_menu_open = menyoo_dx12::menu::BRIDGE.menu_open.swap(false, Ordering::Relaxed);
+        let prev_text_prompt = menyoo_dx12::menu::BRIDGE
+            .text_prompt_active
+            .swap(false, Ordering::Relaxed);
+        let prev_block = menyoo_dx12::block_all_game_input_while_open();
+        let prev_orig_gks = ORIG_GET_KEYBOARD_STATE.load(Ordering::Acquire);
+        let prev_orig_sdl_kbd = ORIG_SDL_GET_KEYBOARD_STATE.load(Ordering::Acquire);
+        let prev_fast_hwnd = FAST_WNDPROC_HWND.load(Ordering::Acquire);
+        let prev_fast_fn = FAST_WNDPROC_FN.load(Ordering::Relaxed);
+        clear_all_swallowed_input_bitmaps();
+
+        static MOCK_WNDPROC_CALLS: AtomicU32 = AtomicU32::new(0);
+        unsafe extern "system" fn mock_orig_wndproc(
+            _hwnd: HWND,
+            _msg: u32,
+            _wparam: WPARAM,
+            _lparam: LPARAM,
+        ) -> LRESULT {
+            MOCK_WNDPROC_CALLS.fetch_add(1, Ordering::Relaxed);
+            777
+        }
+        let fake_hwnd = 0x2234_5678usize as HWND;
+        if let Ok(mut map) = orig_wndprocs().lock() {
+            map.insert(fake_hwnd as usize, mock_orig_wndproc as *const () as isize);
+        }
+        FAST_WNDPROC_FN.store(mock_orig_wndproc as *const () as usize, Ordering::Relaxed);
+        FAST_WNDPROC_HWND.store(fake_hwnd as usize, Ordering::Release);
+
+        // 2. `PeekMessageW` / `GetMessageW` filter (`filter_win32_message_key`):
+        //    Closed, Open (`block_all=true`), and TextPrompt states must ALL leave `Alt+F4`
+        //    (`WM_SYSKEYDOWN(VK_F4)` and `WM_SYSKEYUP(VK_F4)`) 100% intact, while plain `F4`
+        //    (`WM_KEYDOWN` / `WM_KEYUP`) is neutralized to `WM_NULL`!
+        let make_msg = |message: u32, vk: u32, lparam: isize| WinMsg {
+            hwnd: fake_hwnd,
+            message,
+            _pad0: 0,
+            wparam: vk as WPARAM,
+            lparam,
+            time: 0,
+            pt_x: 0,
+            pt_y: 0,
+            _pad1: 0,
+        };
+        for &(menu_open, text_prompt, label) in &[
+            (false, false, "closed"),
+            (true, false, "menu_open+block_all"),
+            (true, true, "text_prompt"),
+        ] {
+            menyoo_dx12::menu::BRIDGE.menu_open.store(menu_open, Ordering::Relaxed);
+            menyoo_dx12::menu::BRIDGE
+                .text_prompt_active
+                .store(text_prompt, Ordering::Relaxed);
+            menyoo_dx12::set_block_all_game_input_while_open(true);
+            clear_all_swallowed_input_bitmaps();
+
+            let mut sys_down = make_msg(WM_SYSKEYDOWN, 0x73, 1isize << 29);
+            unsafe { peek_message_filter_open_key(&mut sys_down, 0x0001, 1) };
+            assert_eq!(sys_down.message, WM_SYSKEYDOWN, "PeekMessage must never rewrite Alt+F4 DOWN ({label})");
+            assert_eq!(sys_down.wparam, 0x73);
+
+            let mut sys_up = make_msg(WM_SYSKEYUP, 0x73, 1isize << 29);
+            unsafe { peek_message_filter_open_key(&mut sys_up, 0x0001, 1) };
+            assert_eq!(sys_up.message, WM_SYSKEYUP, "PeekMessage must never rewrite Alt+F4 UP ({label})");
+            assert_eq!(sys_up.wparam, 0x73);
+
+            // 3. `proxy_wndproc`: `Alt+F4` DOWN/UP always reaches `orig_wndproc` (`777`)!
+            MOCK_WNDPROC_CALLS.store(0, Ordering::Relaxed);
+            assert_eq!(
+                unsafe { proxy_wndproc(fake_hwnd, WM_SYSKEYDOWN, 0x73, 1isize << 29) },
+                777,
+                "WndProc must never swallow Alt+F4 DOWN ({label})"
+            );
+            assert_eq!(
+                unsafe { proxy_wndproc(fake_hwnd, WM_SYSKEYUP, 0x73, 1isize << 29) },
+                777,
+                "WndProc must never swallow Alt+F4 UP ({label})"
+            );
+            assert_eq!(MOCK_WNDPROC_CALLS.load(Ordering::Relaxed), 2);
+
+            // 4. RawInput: `WM_SYSKEYDOWN(F4)` and `WM_SYSKEYUP(F4)` stay untouched!
+            let mut raw_sys_down = RawInputKeyboardPacket {
+                header: RawInputHeader {
+                    dw_type: RIM_TYPEKEYBOARD,
+                    dw_size: std::mem::size_of::<RawInputKeyboardPacket>() as u32,
+                    h_device: std::ptr::null_mut(),
+                    w_param: 0,
+                },
+                keyboard: RawKeyboard {
+                    make_code: 0x3E,
+                    flags: 0,
+                    reserved: 0,
+                    vkey: 0x73,
+                    message: WM_SYSKEYDOWN,
+                    extra_information: 0,
+                },
+            };
+            unsafe {
+                filter_raw_input_packet(
+                    (&mut raw_sys_down as *mut RawInputKeyboardPacket).cast(),
+                    std::mem::size_of::<RawInputKeyboardPacket>(),
+                );
+            }
+            assert_eq!(raw_sys_down.keyboard.vkey, 0x73, "RawInput must never swallow Alt+F4 DOWN ({label})");
+            assert_eq!(raw_sys_down.keyboard.message, WM_SYSKEYDOWN);
+
+            let mut raw_sys_up = raw_sys_down;
+            raw_sys_up.keyboard.flags = 0x0001; // RI_KEY_BREAK
+            raw_sys_up.keyboard.message = WM_SYSKEYUP;
+            unsafe {
+                filter_raw_input_packet(
+                    (&mut raw_sys_up as *mut RawInputKeyboardPacket).cast(),
+                    std::mem::size_of::<RawInputKeyboardPacket>(),
+                );
+            }
+            assert_eq!(raw_sys_up.keyboard.vkey, 0x73, "RawInput must never swallow Alt+F4 UP ({label})");
+            assert_eq!(raw_sys_up.keyboard.message, WM_SYSKEYUP);
+
+            // 5. SDL3 & SDL2 `SDL_EVENT_KEY_DOWN` / `SDL_EVENT_KEY_UP` with `SDL_KMOD_LALT` (`0x0100`):
+            let mut ev3_down = [0u8; SDL3_EVENT_STRIDE];
+            ev3_down[0..4].copy_from_slice(&SDL_EVENT_KEY_DOWN.to_le_bytes());
+            ev3_down[24..28].copy_from_slice(&61u32.to_le_bytes()); // SDL_SCANCODE_F4
+            ev3_down[32..34].copy_from_slice(&0x0100u16.to_le_bytes()); // SDL_KMOD_LALT
+            assert!(
+                !unsafe { should_swallow_sdl_event(ev3_down.as_ptr().cast(), false, true) },
+                "SDL3 Alt+F4 DOWN must never be swallowed ({label})"
+            );
+            ev3_down[0..4].copy_from_slice(&SDL_EVENT_KEY_UP.to_le_bytes());
+            assert!(
+                !unsafe { should_swallow_sdl_event(ev3_down.as_ptr().cast(), false, true) },
+                "SDL3 Alt+F4 UP must never be swallowed ({label})"
+            );
+
+            let mut ev2_down = [0u8; SDL2_EVENT_STRIDE];
+            ev2_down[0..4].copy_from_slice(&SDL_EVENT_KEY_DOWN.to_le_bytes());
+            ev2_down[16..20].copy_from_slice(&61u32.to_le_bytes()); // SDL_SCANCODE_F4
+            ev2_down[24..26].copy_from_slice(&0x0200u16.to_le_bytes()); // KMOD_RALT
+            assert!(
+                !unsafe { should_swallow_sdl_event(ev2_down.as_ptr().cast(), true, true) },
+                "SDL2 Alt+F4 DOWN must never be swallowed ({label})"
+            );
+            ev2_down[0..4].copy_from_slice(&SDL_EVENT_KEY_UP.to_le_bytes());
+            assert!(
+                !unsafe { should_swallow_sdl_event(ev2_down.as_ptr().cast(), true, true) },
+                "SDL2 Alt+F4 UP must never be swallowed ({label})"
+            );
+        }
+
+        // 6. Plain F4 (no Alt) when `open_key_vk == F4` IS still swallowed across PeekMessage, WndProc, RawInput & SDL!
+        menyoo_dx12::menu::BRIDGE.menu_open.store(false, Ordering::Relaxed);
+        menyoo_dx12::menu::BRIDGE.text_prompt_active.store(false, Ordering::Relaxed);
+        clear_all_swallowed_input_bitmaps();
+        let mut plain_down = make_msg(WM_KEYDOWN, 0x73, 1isize << 30); // repeat bit set so no live toggle queued
+        unsafe { peek_message_filter_open_key(&mut plain_down, 0x0001, 1) };
+        assert_eq!(plain_down.message, 0, "plain F4 open_key DOWN must still neutralize to WM_NULL");
+        let mut plain_up = make_msg(WM_KEYUP, 0x73, 0);
+        unsafe { peek_message_filter_open_key(&mut plain_up, 0x0001, 1) };
+        assert_eq!(plain_up.message, 0, "plain F4 open_key UP must still neutralize to WM_NULL");
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, WM_KEYDOWN, 0x73, 1isize << 30) }, 0);
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, WM_KEYUP, 0x73, 0) }, 0);
+
+        // 7. `GetKeyboardState` and `SDL_GetKeyboardState` preserve `F4` while `Alt` is set in the buffer!
+        static MOCK_KS_ALT: AtomicBool = AtomicBool::new(true);
+        unsafe extern "system" fn mock_get_kbd_state(buf: *mut u8) -> i32 {
+            unsafe {
+                std::ptr::write_bytes(buf, 0, 256);
+                *buf.add(0x73) = 0x80; // VK_F4
+                if MOCK_KS_ALT.load(Ordering::Relaxed) {
+                    *buf.add(0x12) = 0x80; // VK_MENU
+                }
+            }
+            1
+        }
+        ORIG_GET_KEYBOARD_STATE.store(mock_get_kbd_state as *const () as usize, Ordering::Release);
+        menyoo_dx12::menu::BRIDGE.menu_open.store(true, Ordering::Relaxed);
+        menyoo_dx12::set_block_all_game_input_while_open(true);
+        let mut ks = [0u8; 256];
+        MOCK_KS_ALT.store(true, Ordering::Relaxed);
+        assert_eq!(unsafe { hook_get_keyboard_state(ks.as_mut_ptr()) }, 1);
+        assert_eq!(ks[0x73], 0x80, "GetKeyboardState must keep VK_F4 when VK_MENU is set");
+        MOCK_KS_ALT.store(false, Ordering::Relaxed);
+        assert_eq!(unsafe { hook_get_keyboard_state(ks.as_mut_ptr()) }, 1);
+        assert_eq!(ks[0x73], 0, "GetKeyboardState must zero plain VK_F4 when open_vk == F4");
+
+        static MOCK_SDL_KBD_GH156: Mutex<[u8; 512]> = Mutex::new([0u8; 512]);
+        unsafe extern "C" fn mock_sdl_kbd_gh156(numkeys: *mut i32) -> *const u8 {
+            if !numkeys.is_null() {
+                unsafe { *numkeys = 512 };
+            }
+            static mut BUF: [u8; 512] = [0u8; 512];
+            if let Ok(g) = MOCK_SDL_KBD_GH156.lock() {
+                unsafe { BUF = *g };
+            }
+            std::ptr::addr_of!(BUF) as *const u8
+        }
+        ORIG_SDL_GET_KEYBOARD_STATE.store(mock_sdl_kbd_gh156 as *const () as usize, Ordering::Release);
+        {
+            let mut k = MOCK_SDL_KBD_GH156.lock().unwrap();
+            k.fill(0);
+            k[61] = 1;  // SDL_SCANCODE_F4
+            k[226] = 1; // SDL_SCANCODE_LALT
+        }
+        let mut nk = 0i32;
+        let ptr_alt = unsafe { hook_sdl_get_keyboard_state(&mut nk) };
+        assert_eq!(unsafe { *ptr_alt.add(61) }, 1, "SDL_GetKeyboardState must keep F4 when LAlt is set");
+        {
+            let mut k = MOCK_SDL_KBD_GH156.lock().unwrap();
+            k[226] = 0;
+        }
+        let ptr_plain = unsafe { hook_sdl_get_keyboard_state(&mut nk) };
+        assert_eq!(unsafe { *ptr_plain.add(61) }, 0, "SDL_GetKeyboardState must zero plain F4 when open_vk == F4");
+
+        // Restore all globals cleanly!
+        ORIG_GET_KEYBOARD_STATE.store(prev_orig_gks, Ordering::Release);
+        ORIG_SDL_GET_KEYBOARD_STATE.store(prev_orig_sdl_kbd, Ordering::Release);
+        FAST_WNDPROC_FN.store(prev_fast_fn, Ordering::Relaxed);
+        FAST_WNDPROC_HWND.store(prev_fast_hwnd, Ordering::Release);
+        if let Ok(mut map) = orig_wndprocs().lock() {
+            map.remove(&(fake_hwnd as usize));
+        }
+        menyoo_dx12::set_block_all_game_input_while_open(prev_block);
+        menyoo_dx12::menu::BRIDGE.text_prompt_active.store(prev_text_prompt, Ordering::Relaxed);
+        menyoo_dx12::menu::BRIDGE.menu_open.store(prev_menu_open, Ordering::Relaxed);
+        menyoo_dx12::menu::BRIDGE.detached_cam_hotkey_vk.store(prev_det_vk, Ordering::Relaxed);
+        menyoo_dx12::menu::BRIDGE.open_vk.store(prev_open_vk, Ordering::Relaxed);
+        clear_all_swallowed_input_bitmaps();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn v431_launcher_and_webview_passthrough_protects_desktop_frontends_not_runners() {
+        // 1. WebView2 / CEF / Crashpad / desktop launcher / script-runtime EXE names pass through!
+        for skipped in [
+            "msedgewebview2.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe",
+            "WebView2Helper.exe",
+            "crashpad_handler.exe",
+            "crashpad_handler_x64.exe",
+            "cefclient.exe",
+            "CefSharp.BrowserSubprocess.exe",
+            "Launcher.exe",
+            "DesktopLauncher.exe",
+            "MyMod_Launcher64.exe",
+            "python.exe",
+            "pythonw.exe",
+            "python3.exe",
+            "python3.12.exe",
+            "pythonw3.12.exe",
+            "node.exe",
+            "electron.exe",
+        ] {
+            assert!(
+                should_passthrough_host_exe_name(skipped),
+                "desktop launcher/WebView/runtime '{skipped}' must pass through transparently"
+            );
+        }
+
+        // 2. Genuine game & translation-runner EXEs are NEVER excluded by name!
+        for allowed in [
+            "runner.exe",
+            "dx12_runner.exe",
+            "game_master.exe",
+            "GameTitle-Win64-Shipping.exe",
+            "CustomHostApp.exe",
+            "PythonQuest.exe",
+            r"D:\FrontEnd\engines\alpha\bin\runner.exe",
+        ] {
+            assert!(
+                !should_passthrough_host_exe_name(allowed),
+                "genuine runner/game '{allowed}' must NOT be excluded by name"
+            );
+        }
+
+        // 3. Staged directory layout tests (strictly under CARGO_TARGET_DIR / D:, testing BOTH
+        //    Path-based helper AND zero-heap Win32 `GetFileAttributesW` stack probe!).
+        let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target"));
+        let root = base_dir.join(format!("menyoo_proxy_v431_launcher_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = TempDirGuard(root.clone());
+
+        let eval_stack_probe = |exe_path: &Path| -> bool {
+            let dir = exe_path.parent().unwrap();
+            let mut dir_w: Vec<u16> = dir.as_os_str().to_string_lossy().encode_utf16().collect();
+            if dir_w.last().copied() != Some(b'\\' as u16) {
+                dir_w.push(b'\\' as u16);
+            }
+            let name = exe_path.file_name().unwrap().to_string_lossy();
+            let markers = detect_host_dir_markers_from_utf16(&dir_w);
+            should_passthrough_host_exe_with_markers(&name, markers)
+        };
+
+        // 3a. PyInstaller + WebView2 launcher root (`Frontend.exe` beside `_internal\`, `WebView2Loader.dll`, `engines\demo\bin\runner.exe`):
+        let py_root = root.join("py_launcher_root");
+        let engine_bin = py_root.join("engines").join("demo").join("bin");
+        std::fs::create_dir_all(py_root.join("_internal")).unwrap();
+        std::fs::create_dir_all(&engine_bin).unwrap();
+        std::fs::write(py_root.join("WebView2Loader.dll"), b"stub").unwrap();
+        let frontend_exe = py_root.join("Frontend.exe");
+        let nested_runner_exe = engine_bin.join("runner.exe");
+        assert!(should_passthrough_host_exe_path(&frontend_exe));
+        assert!(eval_stack_probe(&frontend_exe));
+        assert!(
+            !should_passthrough_host_exe_path(&nested_runner_exe),
+            "engine runner in engines\\demo\\bin\\ must still hook normally"
+        );
+        assert!(!eval_stack_probe(&nested_runner_exe));
+
+        // 3b. Launcher root with ONLY `engines\` subfolder (`Hub.exe`):
+        let engines_only = root.join("engines_only_root");
+        std::fs::create_dir_all(engines_only.join("engines")).unwrap();
+        let hub_exe = engines_only.join("Hub.exe");
+        assert!(should_passthrough_host_exe_path(&hub_exe));
+        assert!(eval_stack_probe(&hub_exe));
+
+        // 3c. Launcher root with ONLY `_internal\` dir (`DesktopApp.exe`):
+        let internal_only = root.join("internal_only_root");
+        std::fs::create_dir_all(internal_only.join("_internal")).unwrap();
+        let desktop_exe = internal_only.join("DesktopApp.exe");
+        assert!(should_passthrough_host_exe_path(&desktop_exe));
+        assert!(eval_stack_probe(&desktop_exe));
+
+        // 3d. Electron launcher root (`resources\app.asar`):
+        let electron_root = root.join("electron_root");
+        std::fs::create_dir_all(electron_root.join("resources")).unwrap();
+        std::fs::write(electron_root.join("resources").join("app.asar"), b"stub").unwrap();
+        let elec_exe = electron_root.join("ModHub.exe");
+        assert!(should_passthrough_host_exe_path(&elec_exe));
+        assert!(eval_stack_probe(&elec_exe));
+
+        // 3e. Standalone runner folder (`bin\runner.exe` with no launcher markers):
+        let runner_dir = root.join("standalone_runner").join("bin");
+        std::fs::create_dir_all(&runner_dir).unwrap();
+        let standalone_runner = runner_dir.join("runner.exe");
+        assert!(!should_passthrough_host_exe_path(&standalone_runner));
+        assert!(!eval_stack_probe(&standalone_runner));
+
+        // 3f. Real game root that bundles `WebView2Loader.dll` next to `steam_api64.dll` or `game_master.exe`:
+        let game_root = root.join("real_game_root");
+        std::fs::create_dir_all(&game_root).unwrap();
+        std::fs::write(game_root.join("WebView2Loader.dll"), b"stub").unwrap();
+        let explicit_game_exe = game_root.join("game_master.exe");
+        assert!(
+            !should_passthrough_host_exe_path(&explicit_game_exe),
+            "explicit game_*.exe must still hook even if WebView2Loader.dll sits beside it"
+        );
+        assert!(!eval_stack_probe(&explicit_game_exe));
+
+        std::fs::write(game_root.join("steam_api64.dll"), b"stub").unwrap();
+        let generic_game_exe = game_root.join("MyTitle.exe");
+        assert!(
+            !should_passthrough_host_exe_path(&generic_game_exe),
+            "real game dir with steam_api64.dll must still hook even with WebView2Loader.dll"
+        );
+        assert!(!eval_stack_probe(&generic_game_exe));
+
+        let launcher_in_game_dir = game_root.join("MyTitleLauncher.exe");
+        assert!(
+            should_passthrough_host_exe_path(&launcher_in_game_dir),
+            "*Launcher*.exe must ALWAYS pass through even inside a game directory"
+        );
+        assert!(eval_stack_probe(&launcher_in_game_dir));
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_scorty_spooner_proxy_blocks_f_space_lmb_rmb_keeps_alt_f4_and_esc() {
+        let _guard = TEST_HOOK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("target"));
+        let tmp = base_dir.join(format!("menyoo_proxy_scorty_spooner_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        assert!(menyoo_dx12::enable_proxy_mode(Some(tmp.clone())));
+
+        let prev_sc = menyoo_dx12::hook::is_spooner_cam_active();
+        let prev_ex = menyoo_dx12::hook::active_loop_mask_ex();
+        let prev_open = menyoo_dx12::menu::BRIDGE.menu_open.swap(false, Ordering::Relaxed);
+        let prev_orig_sdl_kbd = ORIG_SDL_GET_KEYBOARD_STATE.load(Ordering::Acquire);
+        let prev_fast_hwnd = FAST_WNDPROC_HWND.load(Ordering::Acquire);
+        let prev_fast_fn = FAST_WNDPROC_FN.load(Ordering::Relaxed);
+        clear_all_swallowed_input_bitmaps();
+
+        unsafe extern "system" fn mock_orig_wndproc(
+            _hwnd: HWND,
+            _msg: u32,
+            _wparam: WPARAM,
+            _lparam: LPARAM,
+        ) -> LRESULT {
+            777
+        }
+        let fake_hwnd = 0x3234_5678usize as HWND;
+        if let Ok(mut map) = orig_wndprocs().lock() {
+            map.insert(fake_hwnd as usize, mock_orig_wndproc as *const () as isize);
+        }
+        FAST_WNDPROC_FN.store(mock_orig_wndproc as *const () as usize, Ordering::Relaxed);
+        FAST_WNDPROC_HWND.store(fake_hwnd as usize, Ordering::Release);
+
+        menyoo_dx12::hook::set_spooner_cam_active(true);
+        menyoo_dx12::hook::set_loop_mask_ex(prev_ex | menyoo_dx12::hook::LOOP_EX_DETACHED_CAM);
+
+        // 1. WndProc swallows F (0x46), Space (0x20), LMB (0x0201), RMB (0x0204), Wheel, and MouseMove
+        //    while passing Esc (0x1B) and Alt+F4 (`WM_SYSKEYDOWN VK_F4`) cleanly to `orig_wndproc` (`777`)!
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, WM_KEYDOWN, 0x46, 0) }, 0);
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, WM_KEYDOWN, 0x20, 0) }, 0);
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, 0x0201, 1, 0) }, 0); // LMB down
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, 0x0202, 0, 0) }, 0); // LMB up
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, 0x0204, 2, 0) }, 0); // RMB down
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, 0x0205, 0, 0) }, 0); // RMB up
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, 0x0200, 0, 0) }, 0); // MouseMove
+        assert_eq!(unsafe { proxy_wndproc(fake_hwnd, WM_KEYDOWN, 0x1B, 0) }, 777); // Esc passes!
+        assert_eq!(
+            unsafe { proxy_wndproc(fake_hwnd, WM_SYSKEYDOWN, 0x73, 1isize << 29) },
+            777
+        ); // Alt+F4 passes!
+
+        // 2. SDL_GetKeyboardState closed fast path does NOT bypass Spooner Camera: zeroes F (sc=9) & Space (sc=44)!
+        static MOCK_SDL_KBD_SCORTY: Mutex<[u8; 512]> = Mutex::new([0u8; 512]);
+        unsafe extern "C" fn mock_sdl_kbd_scorty(numkeys: *mut i32) -> *const u8 {
+            if !numkeys.is_null() {
+                unsafe { *numkeys = 512 };
+            }
+            static mut BUF: [u8; 512] = [0u8; 512];
+            if let Ok(g) = MOCK_SDL_KBD_SCORTY.lock() {
+                unsafe { BUF = *g };
+            }
+            std::ptr::addr_of!(BUF) as *const u8
+        }
+        ORIG_SDL_GET_KEYBOARD_STATE.store(mock_sdl_kbd_scorty as *const () as usize, Ordering::Release);
+        {
+            let mut k = MOCK_SDL_KBD_SCORTY.lock().unwrap();
+            k.fill(0);
+            k[9] = 1;  // F
+            k[44] = 1; // Space
+            k[41] = 1; // Esc
+        }
+        let mut nk = 0i32;
+        let p = unsafe { hook_sdl_get_keyboard_state(&mut nk) };
+        assert_eq!(unsafe { *p.add(9) }, 0, "SDL_GetKeyboardState must zero F during F9 Spooner");
+        assert_eq!(unsafe { *p.add(44) }, 0, "SDL_GetKeyboardState must zero Space during F9 Spooner");
+        assert_eq!(unsafe { *p.add(41) }, 1, "SDL_GetKeyboardState must keep Esc unblocked");
+
+        // 3. RawInput mouse motion & buttons zeroed for game while F9 Spooner is active!
+        let mut mpkt = RawInputMousePacket {
+            header: RawInputHeader {
+                dw_type: RIM_TYPEMOUSE,
+                dw_size: std::mem::size_of::<RawInputMousePacket>() as u32,
+                h_device: std::ptr::null_mut(),
+                w_param: 0,
+            },
+            mouse: RawMouse {
+                us_flags: 0,
+                _pad: 0,
+                ul_buttons: 0x0001, // RI_MOUSE_LEFT_BUTTON_DOWN
+                ul_raw_buttons: 1,
+                l_last_x: 42,
+                l_last_y: -18,
+                ul_extra_information: 0,
+            },
+        };
+        unsafe {
+            filter_raw_input_packet(
+                (&mut mpkt as *mut RawInputMousePacket).cast(),
+                std::mem::size_of::<RawInputMousePacket>(),
+            );
+        }
+        assert_eq!(mpkt.mouse.ul_buttons, 0);
+        assert_eq!(mpkt.mouse.l_last_x, 0);
+        assert_eq!(mpkt.mouse.l_last_y, 0);
+
+        // Restore all globals cleanly
+        ORIG_SDL_GET_KEYBOARD_STATE.store(prev_orig_sdl_kbd, Ordering::Release);
+        FAST_WNDPROC_FN.store(prev_fast_fn, Ordering::Relaxed);
+        FAST_WNDPROC_HWND.store(prev_fast_hwnd, Ordering::Release);
+        if let Ok(mut map) = orig_wndprocs().lock() {
+            map.remove(&(fake_hwnd as usize));
+        }
+        menyoo_dx12::hook::set_spooner_cam_active(prev_sc);
+        menyoo_dx12::hook::set_loop_mask_ex(prev_ex);
+        menyoo_dx12::menu::BRIDGE.menu_open.store(prev_open, Ordering::Relaxed);
+        clear_all_swallowed_input_bitmaps();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

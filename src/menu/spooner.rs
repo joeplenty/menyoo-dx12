@@ -317,89 +317,7 @@ impl MenyooState {
 
             SubmenuId::SpoonerEntityProps => {
                 let p = hook::spooner_target_props_snapshot();
-                let att_tgt = (p.attach_target as usize) % SPOONER_ATTACH_TARGETS.len();
-                let kind_lbl = match p.kind {
-                    1 => "Vehicle",
-                    2 => "Ped",
-                    0 => "Object",
-                    _ => "None",
-                };
-                items.push(MenuItem::sep("---Target Entity---"));
-                if !p.valid {
-                    items.push(MenuItem::tag(
-                        "No Entity Inspected",
-                        "Aim + RMB".into(),
-                        "Aim at any Object, Vehicle or Ped in Spooner Camera [F9] and click RMB!",
-                        true,
-                    ));
-                    items.push(MenuItem::option(
-                        "Inspect Aimed Entity",
-                        Action::SpoonerInspectHovered,
-                        "Captures the entity currently under your Spooner crosshair for editing!",
-                        true,
-                    ));
-                } else {
-                    let name_tag = if !p.name.is_empty() {
-                        truncate_menu_label(&p.name, 20)
-                    } else {
-                        format!("0x{:08X}", (p.hash64 >> 32) as u32)
-                    };
-                    items.push(MenuItem::tag(
-                        &format!("{kind_lbl} Target"),
-                        name_tag,
-                        "Live entity inspected in Classic Object Spooner (stays in Spooner Camera).",
-                        true,
-                    ));
-                    items.push(MenuItem::toggle(
-                        "Entity Is In Database",
-                        p.in_db,
-                        Action::SpoonerTargetToggleDb,
-                        "Adds or removes this entity from the Spooner Database for scene saving.",
-                        true,
-                    ));
-                    items.push(MenuItem::option("Copy", Action::SpoonerTargetClone, "Clones this entity in place at its exact pose and scale!", true));
-                    items.push(MenuItem::option("Delete", Action::SpoonerTargetDelete, "Deletes this entity cleanly from the world and Spooner Database.", true));
-                    items.push(MenuItem::sep("---Physics & State---"));
-                    items.push(MenuItem::toggle("Dynamic", p.dynamic, Action::SpoonerTargetToggleDynamic, "Toggles dynamic physics simulation on this entity.", true));
-                    items.push(MenuItem::toggle("Frozen In Place", p.frozen, Action::SpoonerTargetToggleFrozen, "Freezes or unfreezes entity position and rotation in mid-air.", true));
-                    items.push(MenuItem::slider("Health", format!("{:.0} / {:.0}", p.health, p.max_health.max(1.0)), Action::SpoonerTargetAdjustHealth, "Adjusts live entity health (+/- 50 HP).", true));
-                    items.push(MenuItem::toggle("Invincible", p.invincible, Action::SpoonerTargetToggleInvincible, "Makes this entity indestructible against bullets, crashes & explosions.", true));
-                    items.push(MenuItem::toggle("Fireproof", p.fireproof, Action::SpoonerTargetToggleFireproof, "Protects this entity from fire damage.", true));
-                    items.push(MenuItem::toggle("Is On Fire", p.on_fire, Action::SpoonerTargetToggleOnFire, "Ignites or extinguishes fire on this entity.", true));
-                    items.push(MenuItem::toggle("Visible", p.visible, Action::SpoonerTargetToggleVisible, "Toggles render visibility for this entity.", true));
-                    items.push(MenuItem::slider("Opacity", format!("{}", p.opacity), Action::SpoonerTargetAdjustOpacity, "Adjusts entity opacity (0 Invisible - 255 Solid).", true));
-                    items.push(MenuItem::toggle("Collision", p.collision, Action::SpoonerTargetToggleCollision, "Enables or disables real physics collision on this entity.", true));
-                    items.push(MenuItem::toggle("Gravity", p.gravity, Action::SpoonerTargetToggleGravity, "Enables or disables gravity on this entity.", true));
-                    items.push(MenuItem::slider("Scale", format!("{:.2}x", p.scale.max(0.05)), Action::SpoonerTargetAdjustScale, "Adjusts 3D entity scale (0.25x - 4.00x).", true));
-                    items.push(MenuItem::sep("---Movement & Attach---"));
-                    items.push(MenuItem::option("Go To Entity", Action::SpoonerTargetGoTo, "Teleports your player cleanly beside this entity.", true));
-                    items.push(MenuItem::option("Bring To Camera", Action::SpoonerTargetBringToCam, "Moves this entity straight in front of the Spooner Camera.", true));
-                    items.push(MenuItem::slider(
-                        "Attach To...",
-                        SPOONER_ATTACH_TARGETS[att_tgt].into(),
-                        Action::SpoonerTargetAttachTo,
-                        "Left/Right cycles Player, Vehicle, or Prev Entity; Enter attaches cleanly!",
-                        true,
-                    ));
-                    if p.kind == 1 {
-                        items.push(MenuItem::sep("---Vehicle Quick-Edit---"));
-                        items.push(MenuItem::option("Repair Vehicle", Action::SpoonerTargetVehAction(0), "Repairs body & engine damage on this vehicle immediately!", true));
-                        items.push(MenuItem::option("Max Upgrade Vehicle", Action::SpoonerTargetVehAction(1), "Applies max tuning, turbo, nitro & repairs on this vehicle!", true));
-                        items.push(MenuItem::option("Max Performance Only", Action::SpoonerTargetVehAction(2), "Maxes performance parts on this vehicle while keeping exterior stock!", true));
-                        items.push(MenuItem::option("Flip Upright", Action::SpoonerTargetVehAction(3), "Flips this vehicle upright cleanly onto its wheels.", true));
-                        items.push(MenuItem::option("Toggle Door Lock", Action::SpoonerTargetVehAction(4), "Locks or unlocks doors on this vehicle.", true));
-                        items.push(MenuItem::option("Toggle Engine", Action::SpoonerTargetVehAction(5), "Turns this vehicle's engine ON or OFF.", true));
-                        items.push(MenuItem::option("Warp Into Driver Seat", Action::SpoonerTargetVehAction(6), "Warps your player into this vehicle's driver seat.", true));
-                        items.push(MenuItem::option("Wash & Clean Vehicle", Action::SpoonerTargetVehAction(7), "Washes dirt and mud cleanly off this vehicle.", true));
-                    } else if p.kind == 2 {
-                        items.push(MenuItem::sep("---Ped Options---"));
-                        items.push(MenuItem::option("Give Weapon", Action::SpoonerTargetPedGiveWeapon, "Equips this ped with an assault rifle immediately.", true));
-                        items.push(MenuItem::option("Play Scenario", Action::SpoonerTargetPedScenario, "Starts a realistic ambient scenario on this ped.", true));
-                        items.push(MenuItem::option("Play Animation", Action::SpoonerTargetPedPlayAnim, "Plays a waving/idle animation on this ped.", true));
-                        items.push(MenuItem::option("Companion / Bodyguard", Action::SpoonerTargetPedMakeCompanion, "Recruits this ped as your loyal armed bodyguard!", true));
-                        items.push(MenuItem::toggle("Stand Still / Ignore Everything", p.stand_still, Action::SpoonerTargetPedStandStill, "Freezes ped AI reactions so it stands calmly in place.", true));
-                    }
-                }
+                items = self.build_spooner_entity_props_items(&p);
             }
 
             SubmenuId::SpoonerMarkers => {
@@ -503,5 +421,275 @@ impl MenyooState {
             _ => return None,
         }
         Some(items)
+    }
+
+    pub(super) fn build_spooner_entity_props_items(
+        &self,
+        p: &hook::SpoonerEntityPropsSnapshot,
+    ) -> Vec<MenuItem> {
+        let mut items = Vec::with_capacity(32);
+        let att_tgt = (p.attach_target as usize) % SPOONER_ATTACH_TARGETS.len();
+        let kind_lbl = match p.kind {
+            1 => "Vehicle",
+            2 => "Ped",
+            0 => "Object",
+            _ => "None",
+        };
+        items.push(MenuItem::sep("---Target Entity---"));
+        if !p.valid {
+            items.push(MenuItem::tag(
+                "No Entity Inspected",
+                "Aim + RMB".into(),
+                "Aim at any Object, Vehicle or Ped in Spooner Camera [F9] and click RMB!",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Inspect Aimed Entity",
+                Action::SpoonerInspectHovered,
+                "Captures the entity currently under your Spooner crosshair for editing!",
+                true,
+            ));
+            return items;
+        }
+        let name_tag = if !p.name.is_empty() {
+            truncate_menu_label(&p.name, 20)
+        } else {
+            format!("0x{:08X}", (p.hash64 >> 32) as u32)
+        };
+        items.push(MenuItem::tag(
+            &format!("{kind_lbl} Target"),
+            name_tag,
+            "Live entity inspected in Classic Object Spooner (stays in Spooner Camera).",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Entity Is In Database",
+            p.in_db,
+            Action::SpoonerTargetToggleDb,
+            "Adds or removes this entity from the Spooner Database for scene saving.",
+            true,
+        ));
+        items.push(MenuItem::option(
+            "Copy",
+            Action::SpoonerTargetClone,
+            "Clones this entity in place at its exact pose and scale!",
+            true,
+        ));
+        items.push(MenuItem::option(
+            "Delete",
+            Action::SpoonerTargetDelete,
+            "Deletes this entity cleanly from the world and Spooner Database.",
+            true,
+        ));
+        items.push(MenuItem::sep("---Physics & State---"));
+        items.push(MenuItem::toggle(
+            "Dynamic",
+            p.dynamic,
+            Action::SpoonerTargetToggleDynamic,
+            "Toggles dynamic physics simulation on this entity.",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Frozen In Place",
+            p.frozen,
+            Action::SpoonerTargetToggleFrozen,
+            "Freezes or unfreezes entity position and rotation in mid-air.",
+            true,
+        ));
+        items.push(MenuItem::slider(
+            "Health",
+            format!("{:.0} / {:.0}", p.health, p.max_health.max(1.0)),
+            Action::SpoonerTargetAdjustHealth,
+            "Adjusts live entity health (+/- 50 HP).",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Invincible",
+            p.invincible,
+            Action::SpoonerTargetToggleInvincible,
+            "Makes this entity indestructible against bullets, crashes & explosions.",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Fireproof",
+            p.fireproof,
+            Action::SpoonerTargetToggleFireproof,
+            "Protects this entity from fire damage.",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Is On Fire",
+            p.on_fire,
+            Action::SpoonerTargetToggleOnFire,
+            "Ignites or extinguishes fire on this entity.",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Visible",
+            p.visible,
+            Action::SpoonerTargetToggleVisible,
+            "Toggles render visibility for this entity.",
+            true,
+        ));
+        items.push(MenuItem::slider(
+            "Opacity",
+            format!("{}", p.opacity),
+            Action::SpoonerTargetAdjustOpacity,
+            "Adjusts entity opacity (0 Invisible - 255 Solid).",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Collision",
+            p.collision,
+            Action::SpoonerTargetToggleCollision,
+            "Enables or disables real physics collision on this entity.",
+            true,
+        ));
+        items.push(MenuItem::toggle(
+            "Gravity",
+            p.gravity,
+            Action::SpoonerTargetToggleGravity,
+            "Enables or disables gravity on this entity.",
+            true,
+        ));
+        items.push(MenuItem::slider(
+            "Scale",
+            format!("{:.2}x", p.scale.max(0.05)),
+            Action::SpoonerTargetAdjustScale,
+            "Adjusts 3D entity scale (0.25x - 4.00x).",
+            true,
+        ));
+        items.push(MenuItem::sep("---Movement & Attach---"));
+        items.push(MenuItem::option(
+            "Go To Entity",
+            Action::SpoonerTargetGoTo,
+            "Teleports your player cleanly beside this entity.",
+            true,
+        ));
+        items.push(MenuItem::option(
+            "Bring To Camera",
+            Action::SpoonerTargetBringToCam,
+            "Moves this entity straight in front of the Spooner Camera.",
+            true,
+        ));
+        items.push(MenuItem::slider(
+            "Attach To...",
+            SPOONER_ATTACH_TARGETS[att_tgt].into(),
+            Action::SpoonerTargetAttachTo,
+            "Left/Right cycles Player, Vehicle, or Prev Entity; Enter attaches cleanly!",
+            true,
+        ));
+        if p.kind == 1 {
+            items.push(MenuItem::sep("---Vehicle Quick-Edit---"));
+            items.push(MenuItem::slider(
+                "Primary Paint",
+                format_classic_paint_name(self.spooner_target_veh_primary),
+                Action::SpoonerTargetVehPrimaryPaint,
+                "Cycles primary paint color (Left/Right or Enter applies live!).",
+                true,
+            ));
+            items.push(MenuItem::slider(
+                "Secondary Paint",
+                format_classic_paint_name(self.spooner_target_veh_secondary),
+                Action::SpoonerTargetVehSecondaryPaint,
+                "Cycles secondary paint color (Left/Right or Enter applies live!).",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Repair Vehicle",
+                Action::SpoonerTargetVehAction(0),
+                "Repairs body & engine damage on this vehicle immediately!",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Max Upgrade Vehicle",
+                Action::SpoonerTargetVehAction(1),
+                "Applies max tuning, turbo, nitro & repairs on this vehicle!",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Max Performance Only",
+                Action::SpoonerTargetVehAction(2),
+                "Maxes performance parts on this vehicle while keeping exterior stock!",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Flip Upright",
+                Action::SpoonerTargetVehAction(3),
+                "Flips this vehicle upright cleanly onto its wheels.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Toggle Door Lock",
+                Action::SpoonerTargetVehAction(4),
+                "Locks or unlocks doors on this vehicle.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Toggle Engine",
+                Action::SpoonerTargetVehAction(5),
+                "Turns this vehicle's engine ON or OFF.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Warp Into Driver Seat",
+                Action::SpoonerTargetVehAction(6),
+                "Warps your player into this vehicle's driver seat.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Wash & Clean Vehicle",
+                Action::SpoonerTargetVehAction(7),
+                "Washes dirt and mud cleanly off this vehicle.",
+                true,
+            ));
+        } else if p.kind == 2 {
+            let rel_lbl = SPOONER_PED_RELATIONSHIPS
+                [(self.spooner_target_ped_rel_idx as usize) % SPOONER_PED_RELATIONSHIPS.len()];
+            let wep_lbl = SPOONER_PED_WEAPONS
+                [self.spooner_target_ped_wep_idx % SPOONER_PED_WEAPONS.len()]
+            .0;
+            items.push(MenuItem::sep("---Ped Options---"));
+            items.push(MenuItem::slider(
+                "Relationship",
+                rel_lbl.into(),
+                Action::SpoonerTargetPedRelationship,
+                "Sets ped allegiance: Neutral, Friendly, Hostile, or Bodyguard.",
+                true,
+            ));
+            items.push(MenuItem::slider(
+                "Weapon",
+                wep_lbl.into(),
+                Action::SpoonerTargetPedGiveWeapon,
+                "Selects weapon (Unarmed disarms); Left/Right or Enter applies live!",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Play Scenario",
+                Action::SpoonerTargetPedScenario,
+                "Starts a realistic ambient scenario on this ped.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Play Animation",
+                Action::SpoonerTargetPedPlayAnim,
+                "Plays a waving/idle animation on this ped.",
+                true,
+            ));
+            items.push(MenuItem::option(
+                "Clear Tasks / Stop Anim",
+                Action::SpoonerTargetPedClearTasks,
+                "Clears active animations and AI tasks so this ped returns to idle.",
+                true,
+            ));
+            items.push(MenuItem::toggle(
+                "Stand Still / Ignore Everything",
+                p.stand_still,
+                Action::SpoonerTargetPedStandStill,
+                "Freezes ped AI reactions so it stands calmly in place.",
+                true,
+            ));
+        }
+        items
     }
 }

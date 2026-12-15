@@ -1978,9 +1978,13 @@ pub enum Action {
     SpoonerTargetBringToCam,
     SpoonerTargetAttachTo,
     SpoonerTargetVehAction(u8),
+    SpoonerTargetVehPrimaryPaint,
+    SpoonerTargetVehSecondaryPaint,
+    SpoonerTargetPedRelationship,
     SpoonerTargetPedGiveWeapon,
     SpoonerTargetPedScenario,
     SpoonerTargetPedPlayAnim,
+    SpoonerTargetPedClearTasks,
     SpoonerTargetPedMakeCompanion,
     SpoonerTargetPedStandStill,
     SpoonerPlaceMarkerNow,
@@ -3603,6 +3607,29 @@ pub(super) const WARDROBE_FOLDER_DEFS: &[(&str, &[&str])] = &[
     ("All Items", &[]),
 ];
 
+/// Curated Spooner Right-Click Ped Relationship modes (`0..=3`).
+pub const SPOONER_PED_RELATIONSHIPS: [&str; 4] = [
+    "Neutral",
+    "Friendly",
+    "Hostile",
+    "Bodyguard",
+];
+
+/// Curated Spooner Right-Click Ped Weapon presets (`0` = Unarmed / Disarm all weapons).
+pub const SPOONER_PED_WEAPONS: [(&str, u32); 11] = [
+    ("Unarmed (Disarm)", 0),
+    ("Pistol", 0x7F02_43FE),
+    ("Revolver", 0x6390_0E61),
+    ("SMG", 0x78F7_8BAD),
+    ("Shotgun", 0xE33B_F980),
+    ("Assault Rifle", 0xA13B_CF8E),
+    ("Carbine", 0x298D_4E30),
+    ("Sniper Rifle", 0x29EB_8AE0),
+    ("RPG", 0x1FEF_3CBD),
+    ("Baseball Bat", 0x29E4_8687),
+    ("Knife", 0x4969_611C),
+];
+
 /// Complete 160-entry classic paint palette (`0..=159`) so paint sliders show clear human names
 /// instead of cryptic `Paint #38` / `Pearl #135` numbers.
 pub const CLASSIC_PAINT_NAMES: [&str; 160] = [
@@ -4378,9 +4405,17 @@ pub struct MenyooState {
     pub coop_uid_revealed: bool,
     /// `v4.2.9` (`GH #148`): Selected preset index into `POLICE_RESPONSE_DELAY_PRESETS`.
     pub police_response_delay_idx: usize,
-    /// `v4.2.9` (`@scortyshow`): Attach target cycle index inside `SpoonerEntityProps`.
+    /// Attach target cycle index inside `SpoonerEntityProps`.
     pub spooner_target_attach_idx: usize,
-    /// `v4.2.9` (`@scortyshow`): Currently previewed `(kind, hash64)` in Classic Spooner crosshair preview.
+    /// Ped Relationship slider index (`0=Neutral, 1=Friendly, 2=Hostile, 3=Bodyguard`) inside `SpoonerEntityProps`.
+    pub spooner_target_ped_rel_idx: u8,
+    /// Ped Weapon slider index into `SPOONER_PED_WEAPONS` (`0=Unarmed / Disarm`) inside `SpoonerEntityProps`.
+    pub spooner_target_ped_wep_idx: usize,
+    /// Vehicle Primary Paint index (`0..=159`) inside `SpoonerEntityProps`.
+    pub spooner_target_veh_primary: u8,
+    /// Vehicle Secondary Paint index (`0..=159`) inside `SpoonerEntityProps`.
+    pub spooner_target_veh_secondary: u8,
+    /// Currently previewed `(kind, hash64)` in Classic Spooner crosshair preview.
     last_spooner_preview: (u8, u64),
     // v3.4.4 Wave 2: Named JSON Weapon Loadouts (`menyooStuff/Loadouts/*.json`) & RPG Attribute Ranks
     pub saved_weapon_loadouts: Vec<String>,
@@ -4391,6 +4426,7 @@ pub struct MenyooState {
     // v3.4.5 Wave 3: Manual Transmission & live Auto-Pilot AI status watcher
     pub veh_manual_transmission: bool,
     pub seen_autopilot_status: u8,
+    pub seen_autopilot_seq: u64,
     // v3.7.1 Wave 8 (`GH #77` + Host-Authoritative Room World Policy)
     pub manual_trans_pad_toggle: bool,
     pub fp_pad_toggle: bool,
@@ -4501,11 +4537,6 @@ impl MenyooState {
         let permanent_skin_enabled = cfg.permanent_skin_enabled;
         let permanent_skin_hash64 = cfg.permanent_skin_hash64;
         let disable_clone_key = cfg.disable_clone_key;
-        let initial_tp_fov = if !cfg.third_person_fov.is_finite() || cfg.third_person_fov <= 1.0 {
-            0.0
-        } else {
-            cfg.third_person_fov.clamp(20.0, 115.0)
-        };
         let saved_part_presets = trainer::load_saved_part_presets(&stuff_dir);
         let wardrobe_items_catalog = crate::names::wardrobe_items();
         let anim_catalog = crate::names::animations();
@@ -4760,7 +4791,7 @@ impl MenyooState {
             weather_intensity: 0.5,
             native_nightvision: false,
             native_thermalvision: false,
-            cam_fov_deg: initial_tp_fov,
+            cam_fov_deg: 0.0,
             spooner_sel_alpha: 255,
             spooner_sel_scale: 1.0,
             spooner_sel_collision: true,
@@ -5042,6 +5073,10 @@ impl MenyooState {
             coop_uid_revealed: false,
             police_response_delay_idx: 0,
             spooner_target_attach_idx: 0,
+            spooner_target_ped_rel_idx: 0,
+            spooner_target_ped_wep_idx: 0,
+            spooner_target_veh_primary: 0,
+            spooner_target_veh_secondary: 0,
             last_spooner_preview: (255, 0),
             saved_weapon_loadouts,
             saved_loadout_delete_mode: false,
@@ -5050,6 +5085,7 @@ impl MenyooState {
             rpg_attr_ranks: [5; 6],
             veh_manual_transmission: false,
             seen_autopilot_status: hook::AUTOPILOT_STATUS_IDLE,
+            seen_autopilot_seq: hook::autopilot_status_seq(),
             manual_trans_pad_toggle: false,
             fp_pad_toggle: false,
             native_fp_fov_deg: 0.0,
@@ -5243,6 +5279,7 @@ impl MenyooState {
         BRIDGE.custom_binds_any.store(any_custom, Ordering::Relaxed);
         BRIDGE.awaiting_rebind.store(self.pending_rebind.is_some(), Ordering::Relaxed);
         BRIDGE.text_prompt_active.store(self.text_prompt.is_some(), Ordering::Release);
+        self.sync_spooner_live_cam_flag();
         BRIDGE.proxy_log_enabled.store(self.cfg.proxy_log_enabled, Ordering::Relaxed);
         BRIDGE
             .display_telemetry
@@ -6884,6 +6921,7 @@ impl MenyooState {
         }
         BRIDGE.text_prompt_active.store(true, Ordering::Release);
         BRIDGE.overlay_active.store(true, Ordering::Release);
+        self.sync_spooner_live_cam_flag();
         self.dirty = true;
     }
 
@@ -6903,6 +6941,7 @@ impl MenyooState {
             }
             self.coop_pending_pw_room_code = None;
             BRIDGE.text_prompt_active.store(false, Ordering::Release);
+            self.sync_spooner_live_cam_flag();
             sound::play(MenuSound::Back);
             self.dirty = true;
             return;
@@ -6914,6 +6953,7 @@ impl MenyooState {
                 }
                 BRIDGE.text_prompt_active.store(false, Ordering::Release);
                 self.commit_text_prompt(prompt);
+                self.sync_spooner_live_cam_flag();
                 self.dirty = true;
             }
             return;
@@ -8754,7 +8794,9 @@ impl MenyooState {
                 cutscene_hook: true,
             });
         }
-        // GH #86: Restore persisted Third-Person FOV & `[Persistent]` pinned toggles cleanly on boot!
+        // GH #86 / GH #158: Restore persisted Dedicated Third-Person FOV strictly via
+        // `config::set_third_person_fov` (never hijacking global `cam_fov_deg` / `LOOP_EX_CAM_FOV_LOCK`)
+        // so Dedicated 3P FOV cleanly yields during ATMs, safehouses, cutscenes, and 1st-Person!
         let persisted_tp_fov = if !self.cfg.third_person_fov.is_finite()
             || self.cfg.third_person_fov <= 1.0
         {
@@ -8764,10 +8806,6 @@ impl MenyooState {
         };
         crate::config::set_tp_cam_auto_pause_aim_scope(self.cfg.tp_cam_auto_pause_aim_scope);
         crate::config::set_third_person_fov(persisted_tp_fov);
-        if persisted_tp_fov > 1.0 {
-            self.cam_fov_deg = persisted_tp_fov;
-            let _ = hook::enqueue(MainThreadCmd::SetCameraFov(persisted_tp_fov));
-        }
         let p = self.cfg.persistent.clone();
         if p.god_mode {
             self.player_invincible = true;
@@ -8810,8 +8848,7 @@ impl MenyooState {
             self.cfg.tp_cam_enabled = true;
         }
         if p.third_person_fov && persisted_tp_fov > 1.0 {
-            self.cam_fov_deg = persisted_tp_fov;
-            let _ = hook::enqueue(MainThreadCmd::SetCameraFov(persisted_tp_fov));
+            crate::config::set_third_person_fov(persisted_tp_fov);
         }
         if p.no_gym_cooldown {
             self.cfg.no_gym_cooldown = true;
@@ -9647,43 +9684,8 @@ impl MenyooState {
             self.dirty = true;
         }
         let ap_st = hook::autopilot_status();
-        if ap_st != self.seen_autopilot_status {
-            self.seen_autopilot_status = ap_st;
-            match ap_st {
-                hook::AUTOPILOT_STATUS_ARRIVED => {
-                    sound::play(MenuSound::Select);
-                    self.push_toast(
-                        "Auto-Pilot AI",
-                        "Arrived!",
-                        "Reached your map waypoint and released vehicle control cleanly!",
-                        Duration::from_secs(4),
-                        true,
-                    );
-                }
-                hook::AUTOPILOT_STATUS_NO_WAYPOINT => {
-                    sound::play(MenuSound::Error);
-                    self.push_toast(
-                        "Auto-Pilot AI",
-                        "No Waypoint Set",
-                        "Place a waypoint on the Pause Map first before starting Auto-Pilot!",
-                        Duration::from_secs(4),
-                        false,
-                    );
-                }
-                hook::AUTOPILOT_STATUS_NO_VEHICLE => {
-                    sound::play(MenuSound::Error);
-                    self.push_toast(
-                        "Auto-Pilot AI",
-                        "No Vehicle",
-                        "Get inside a vehicle first before starting Auto-Pilot!",
-                        Duration::from_secs(4),
-                        false,
-                    );
-                }
-                _ => {}
-            }
-            self.dirty = true;
-        }
+        let ap_seq = hook::autopilot_status_seq();
+        self.poll_autopilot_status_toast(ap_st, ap_seq);
         for (title, sub, body) in crate::plugins::drain_notifications() {
             self.push_toast(&title, &sub, &body, Duration::from_secs(4), true);
         }
@@ -10062,6 +10064,89 @@ impl MenyooState {
         }
     }
 
+    #[inline]
+    pub(super) fn autopilot_status_label(status: u8) -> &'static str {
+        match status {
+            hook::AUTOPILOT_STATUS_WAYPOINT => "Driving to Waypoint",
+            hook::AUTOPILOT_STATUS_CRUISE => "Cruising",
+            hook::AUTOPILOT_STATUS_ARRIVED => "Arrived",
+            hook::AUTOPILOT_STATUS_NO_WAYPOINT => "No Waypoint Set",
+            hook::AUTOPILOT_STATUS_NO_VEHICLE => "Enter a Vehicle",
+            hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH => "Road Vehicles Only",
+            _ => "Idle",
+        }
+    }
+
+    fn poll_autopilot_status_toast(&mut self, ap_st: u8, ap_seq: u64) {
+        if ap_st == self.seen_autopilot_status && ap_seq == self.seen_autopilot_seq {
+            return;
+        }
+        self.seen_autopilot_status = ap_st;
+        self.seen_autopilot_seq = ap_seq;
+        match ap_st {
+            hook::AUTOPILOT_STATUS_WAYPOINT => {
+                self.push_toast(
+                    "Auto-Drive",
+                    "Driving to Waypoint",
+                    "Auto-Drive engaged toward your active map waypoint!",
+                    Duration::from_secs(4),
+                    true,
+                );
+            }
+            hook::AUTOPILOT_STATUS_CRUISE => {
+                self.push_toast(
+                    "Auto-Drive",
+                    "Scenic Cruise",
+                    "Auto-Drive scenic city cruising engaged!",
+                    Duration::from_secs(4),
+                    true,
+                );
+            }
+            hook::AUTOPILOT_STATUS_ARRIVED => {
+                sound::play(MenuSound::Select);
+                self.push_toast(
+                    "Auto-Drive",
+                    "Arrived!",
+                    "Reached your map waypoint and released vehicle control cleanly!",
+                    Duration::from_secs(4),
+                    true,
+                );
+            }
+            hook::AUTOPILOT_STATUS_NO_WAYPOINT => {
+                sound::play(MenuSound::Error);
+                self.push_toast(
+                    "Auto-Drive",
+                    "No Waypoint Set",
+                    "Place a waypoint on the Pause Map first before starting Auto-Drive!",
+                    Duration::from_secs(4),
+                    false,
+                );
+            }
+            hook::AUTOPILOT_STATUS_NO_VEHICLE => {
+                sound::play(MenuSound::Error);
+                self.push_toast(
+                    "Auto-Drive",
+                    "No Vehicle",
+                    "Get inside a road vehicle first before starting Auto-Drive!",
+                    Duration::from_secs(4),
+                    false,
+                );
+            }
+            hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH => {
+                sound::play(MenuSound::Error);
+                self.push_toast(
+                    "Auto-Drive",
+                    "Road Vehicles Only",
+                    "Auto-Drive only supports road vehicles (not boats, aircraft, or trains).",
+                    Duration::from_secs(4),
+                    false,
+                );
+            }
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
     pub fn toggle_open(&mut self, via_controller: bool) {
         self.using_controller = via_controller;
         if self.is_open {
@@ -10135,6 +10220,7 @@ impl MenyooState {
         self.search_btn_glint_at = None;
         self.last_ui_anim_tick = None;
         self.clear_ghost_vehicle_preview();
+        self.clear_spooner_spawn_preview();
         sound::play(MenuSound::Back);
         self.sync_bridge();
         self.dirty = true;
@@ -10147,19 +10233,39 @@ impl MenyooState {
         }
     }
 
+    #[inline]
+    pub(crate) fn is_spooner_live_cam_submenu(sub: SubmenuId) -> bool {
+        matches!(
+            sub,
+            SubmenuId::ObjectSpooner
+                | SubmenuId::SpoonerSpawnVehicles
+                | SubmenuId::SpoonerSpawnPeds
+                | SubmenuId::SpoonerEntityProps
+        )
+    }
+
+    #[inline]
+    fn sync_spooner_live_cam_flag(&self) {
+        let active = self.is_open
+            && hook::is_spooner_cam_active()
+            && Self::is_spooner_live_cam_submenu(self.current_sub)
+            && self.text_prompt.is_none()
+            && self.pending_rebind.is_none();
+        hook::set_spooner_live_cam_with_menu(active);
+    }
+
     fn clear_spooner_spawn_preview(&mut self) {
-        if self.last_spooner_preview != (255, 0) {
-            self.last_spooner_preview = (255, 0);
-            let _ = hook::enqueue(MainThreadCmd::SpoonerSetSpawnPreview {
-                kind: 255,
-                hash64: 0,
-            });
-        }
+        self.last_spooner_preview = (255, 0);
+        let _ = hook::enqueue(MainThreadCmd::SpoonerSetSpawnPreview {
+            kind: 0,
+            hash64: 0,
+        });
     }
 
     fn sync_ghost_vehicle_preview(&mut self) {
-        // `v4.2.9` (`@scortyshow`): When Classic Spooner Camera is active & menu is open, drive
-        // live crosshair Spawn Preview across Objects (`0`), Vehicles (`1`), and Peds (`2`)!
+        self.sync_spooner_live_cam_flag();
+        // When Classic Spooner Camera is active & menu is open in a Spooner spawn submenu,
+        // drive live crosshair Spawn Preview across Objects (`0`), Vehicles (`1`), and Peds (`2`)!
         if self.is_open && hook::is_spooner_cam_active() {
             self.clear_ghost_vehicle_preview();
             let items = self.build_items();
@@ -10189,7 +10295,11 @@ impl MenyooState {
                     .unwrap_or((255, 0)),
                 _ => (255, 0),
             };
-            if desired != self.last_spooner_preview {
+            if desired.1 == 0 {
+                if self.last_spooner_preview != (255, 0) {
+                    self.clear_spooner_spawn_preview();
+                }
+            } else if desired != self.last_spooner_preview {
                 self.last_spooner_preview = desired;
                 let _ = hook::enqueue(MainThreadCmd::SpoonerSetSpawnPreview {
                     kind: desired.0,
@@ -10198,7 +10308,9 @@ impl MenyooState {
             }
             return;
         }
-        self.clear_spooner_spawn_preview();
+        if self.last_spooner_preview != (255, 0) {
+            self.clear_spooner_spawn_preview();
+        }
         if !self.is_open || !self.veh_ghost_preview || self.current_sub != SubmenuId::VehicleSpawner {
             self.clear_ghost_vehicle_preview();
             return;
@@ -10621,6 +10733,7 @@ impl MenyooState {
             self.clamp_selection(true);
             self.sync_ghost_vehicle_preview();
             self.sync_wardrobe_preview_cam();
+            self.sync_spooner_live_cam_flag();
             sound::play(MenuSound::Back);
             self.dirty = true;
         } else {
@@ -10875,6 +10988,7 @@ impl MenyooState {
         self.clamp_selection(true);
         self.sync_ghost_vehicle_preview();
         self.sync_wardrobe_preview_cam();
+        self.sync_spooner_live_cam_flag();
     }
 
     fn clamp_selection(&mut self, forward: bool) {
@@ -11824,6 +11938,7 @@ impl MenyooState {
             self.clear_spooner_spawn_preview();
             BRIDGE.menu_open.store(false, Ordering::Release);
             BRIDGE.overlay_active.store(self.has_visible_hud(), Ordering::Release);
+            self.sync_spooner_live_cam_flag();
             sound::play(MenuSound::Back);
         } else {
             self.stack.clear();
@@ -11835,12 +11950,13 @@ impl MenyooState {
             BRIDGE.overlay_active.store(true, Ordering::Release);
             self.clamp_selection(true);
             self.sync_ghost_vehicle_preview();
+            self.sync_spooner_live_cam_flag();
             sound::play(MenuSound::Select);
         }
         self.dirty = true;
     }
 
-    /// `v4.2.9` (`@scortyshow`): `RMB` click inside Classic Spooner Camera inspects the hovered entity
+    /// `RMB` click inside Classic Spooner Camera inspects the hovered entity
     /// and opens `SpoonerEntityProps` right on screen WITHOUT exiting Spooner Camera!
     #[cfg_attr(feature = "coop-standalone", allow(dead_code))]
     pub fn open_spooner_entity_props_in_cam(&mut self) {
@@ -11858,6 +11974,7 @@ impl MenyooState {
         BRIDGE.menu_open.store(true, Ordering::Release);
         BRIDGE.overlay_active.store(true, Ordering::Release);
         self.clamp_selection(true);
+        self.sync_spooner_live_cam_flag();
         sound::play(MenuSound::Select);
         self.dirty = true;
     }
@@ -11885,6 +12002,39 @@ impl MenyooState {
                 self.cam_fov_deg = live_fov.clamp(15.0, 120.0);
             }
         }
+    }
+
+    /// Clears any active Free Cam / No-Clip / Object Spooner camera state before activating
+    /// First-Person (Custom FP, Native FP, or Vehicle-Only FP) so stale `NOCLIP_ANCHOR` or
+    /// `SPOONER_CAM_ACTIVE` state can never lock 1st-Person to one fixed point (`GH #158`).
+    fn clear_freecam_and_spooner_for_fp(&mut self) {
+        if self.detached_cam_mode {
+            self.detached_cam_mode = false;
+            self.apply_detached_cam_hud_transition(false);
+        }
+        if self.freecam_enabled {
+            self.freecam_enabled = false;
+            let _ = hook::enqueue(MainThreadCmd::SetEntityFrozen(false));
+        }
+        let had_spooner = self.spooner_mode || hook::is_spooner_cam_active();
+        self.spooner_mode = false;
+        hook::set_spooner_cam_active(false);
+        if had_spooner {
+            let _ = hook::enqueue(MainThreadCmd::SpoonerSetCamActive(false));
+            self.clear_spooner_spawn_preview();
+        }
+        self.freeze_world_photo = false;
+        hook::reset_detached_cam_seed();
+    }
+
+    #[inline]
+    fn waypoint_teleport_cmd() -> MainThreadCmd {
+        MainThreadCmd::TeleportToWaypointSafe
+    }
+
+    #[inline]
+    fn photo_cam_teleport_cmd(pos: [f32; 3]) -> MainThreadCmd {
+        MainThreadCmd::TeleportExact3D(pos)
     }
 
     /// Global Waypoint quick hotkey (`F6` = instant warp to active waypoint; `Shift+F6` = open
@@ -13250,7 +13400,7 @@ impl MenyooState {
                     let safe_z = trainer::resolve_safe_waypoint_z(base, &self.rvas, wp, fallback_z);
                     let target = [wp[0], wp[1], safe_z];
                     self.custom_coords = target;
-                    let res = if hook::enqueue(MainThreadCmd::TeleportSafe(wp)) {
+                    let res = if hook::enqueue(Self::waypoint_teleport_cmd()) {
                         Ok(())
                     } else {
                         trainer::direct_teleport(base, &self.rvas, target)
@@ -14099,9 +14249,9 @@ impl MenyooState {
             Action::SpoonerSpawnLiveProp(idx) => {
                 if let Some(p) = self.live_props.get(idx).cloned() {
                     self.last_spawned_prop_hash64 = p.hash64;
-                    // In Classic Spooner Camera with active crosshair preview, promote preview cleanly (zero double-spawn)!
+                    // In Classic Spooner Camera with active crosshair preview, promote preview cleanly
+                    // while keeping the spawn list open & preview target armed for rapid stamping!
                     if hook::is_spooner_cam_active() && self.last_spooner_preview == (0, p.hash64) {
-                        self.last_spooner_preview = (255, 0);
                         let _ = hook::enqueue(MainThreadCmd::SpoonerCommitSpawnPreview);
                         self.push_toast(
                             "Object Spooner",
@@ -14355,11 +14505,9 @@ impl MenyooState {
                     }
                 };
                 self.cfg.third_person_fov = next;
-                self.cam_fov_deg = next;
                 crate::config::set_third_person_fov(next);
                 let _ = self.cfg.save(&self.stuff_dir);
                 self.sync_hook_loops();
-                let _ = hook::enqueue(MainThreadCmd::SetCameraFov(next));
             }
             Action::ResetTpCamCustom => {
                 self.cfg.tp_cam_enabled = false;
@@ -14367,9 +14515,7 @@ impl MenyooState {
                 self.cfg.tp_cam_offset_y = 0.0;
                 self.cfg.tp_cam_offset_z = 0.0;
                 self.cfg.third_person_fov = 0.0;
-                self.cam_fov_deg = 0.0;
                 crate::config::set_third_person_fov(0.0);
-                let _ = hook::enqueue(MainThreadCmd::SetCameraFov(0.0));
                 let _ = self.cfg.save(&self.stuff_dir);
                 self.sync_hook_loops();
                 self.push_toast(
@@ -14612,10 +14758,7 @@ impl MenyooState {
                 self.first_person_in_vehicle_only = false;
                 self.cfg.first_person_in_vehicle_only = false;
                 if next != 0 {
-                    if self.detached_cam_mode {
-                        self.detached_cam_mode = false;
-                        self.apply_detached_cam_hud_transition(false);
-                    }
+                    self.clear_freecam_and_spooner_for_fp();
                 }
                 let prev_native = self.native_first_person;
                 self.native_first_person = next == 1;
@@ -16330,14 +16473,10 @@ impl MenyooState {
                 }
             }
             Action::AutoPilotDriveToWaypoint => {
-                if hook::enqueue(MainThreadCmd::AutoPilotDriveToWaypoint) {
-                    self.push_toast("Auto-Pilot AI", "Driving To Waypoint", "Native TASK_VEHICLE_DRIVE_TO_COORD engaged!", Duration::from_secs(4), true);
-                }
+                let _ = hook::enqueue(MainThreadCmd::AutoPilotDriveToWaypoint);
             }
             Action::AutoPilotDriveWander => {
-                if hook::enqueue(MainThreadCmd::AutoPilotDriveWander) {
-                    self.push_toast("Auto-Pilot AI", "Cruising Metro", "Native TASK_VEHICLE_DRIVE_WANDER engaged!", Duration::from_secs(4), true);
-                }
+                let _ = hook::enqueue(MainThreadCmd::AutoPilotDriveWander);
             }
             Action::AutoPilotStop => {
                 if hook::enqueue(MainThreadCmd::AutoPilotStop) {
@@ -21089,10 +21228,7 @@ impl MenyooState {
             Action::ToggleFirstPerson => {
                 self.first_person_mode = !self.first_person_mode;
                 if self.first_person_mode {
-                    if self.detached_cam_mode {
-                        self.detached_cam_mode = false;
-                        self.apply_detached_cam_hud_transition(false);
-                    }
+                    self.clear_freecam_and_spooner_for_fp();
                     self.first_person_in_vehicle_only = false;
                     self.cfg.first_person_in_vehicle_only = false;
                     if self.native_first_person {
@@ -21496,10 +21632,105 @@ impl MenyooState {
                 };
                 self.push_toast("Spooner Vehicle", "Applied", lbl, Duration::from_secs(2), true);
             }
+            Action::SpoonerTargetVehPrimaryPaint => {
+                if dir != 0 {
+                    self.spooner_target_veh_primary =
+                        (self.spooner_target_veh_primary as i32 + dir)
+                            .rem_euclid(CLASSIC_PAINT_NAMES.len() as i32)
+                            as u8;
+                }
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetVehSetPaint {
+                    primary: self.spooner_target_veh_primary,
+                    secondary: self.spooner_target_veh_secondary,
+                });
+                if dir == 0 {
+                    self.push_toast(
+                        "Spooner Vehicle",
+                        "Primary Paint",
+                        &format!(
+                            "Applied {} primary paint!",
+                            format_classic_paint_name(self.spooner_target_veh_primary)
+                        ),
+                        Duration::from_secs(2),
+                        true,
+                    );
+                }
+            }
+            Action::SpoonerTargetVehSecondaryPaint => {
+                if dir != 0 {
+                    self.spooner_target_veh_secondary =
+                        (self.spooner_target_veh_secondary as i32 + dir)
+                            .rem_euclid(CLASSIC_PAINT_NAMES.len() as i32)
+                            as u8;
+                }
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetVehSetPaint {
+                    primary: self.spooner_target_veh_primary,
+                    secondary: self.spooner_target_veh_secondary,
+                });
+                if dir == 0 {
+                    self.push_toast(
+                        "Spooner Vehicle",
+                        "Secondary Paint",
+                        &format!(
+                            "Applied {} secondary paint!",
+                            format_classic_paint_name(self.spooner_target_veh_secondary)
+                        ),
+                        Duration::from_secs(2),
+                        true,
+                    );
+                }
+            }
+            Action::SpoonerTargetPedRelationship => {
+                if dir != 0 {
+                    self.spooner_target_ped_rel_idx =
+                        (self.spooner_target_ped_rel_idx as i32 + dir)
+                            .rem_euclid(SPOONER_PED_RELATIONSHIPS.len() as i32)
+                            as u8;
+                }
+                let mode = self.spooner_target_ped_rel_idx.min(3);
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedSetRelationship(mode));
+                if dir == 0 {
+                    self.push_toast(
+                        "Spooner Ped",
+                        SPOONER_PED_RELATIONSHIPS[mode as usize],
+                        &format!(
+                            "Set target ped relationship to {}!",
+                            SPOONER_PED_RELATIONSHIPS[mode as usize]
+                        ),
+                        Duration::from_secs(2),
+                        true,
+                    );
+                }
+            }
             Action::SpoonerTargetPedGiveWeapon => {
-                // Standard assault rifle hash (`WEAPON_ASSAULTRIFLE`)
-                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedGiveWeapon(0xBFEFFF6D));
-                self.push_toast("Spooner Ped", "Armed", "Equipped target ped with a rifle!", Duration::from_secs(2), true);
+                if dir != 0 {
+                    self.spooner_target_ped_wep_idx =
+                        (self.spooner_target_ped_wep_idx as i32 + dir)
+                            .rem_euclid(SPOONER_PED_WEAPONS.len() as i32)
+                            as usize;
+                }
+                let (wep_lbl, wep_hash) =
+                    SPOONER_PED_WEAPONS[self.spooner_target_ped_wep_idx % SPOONER_PED_WEAPONS.len()];
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedGiveWeapon(wep_hash));
+                if dir == 0 {
+                    if wep_hash == 0 {
+                        self.push_toast(
+                            "Spooner Ped",
+                            "Disarmed",
+                            "Removed all weapons from target ped!",
+                            Duration::from_secs(2),
+                            false,
+                        );
+                    } else {
+                        self.push_toast(
+                            "Spooner Ped",
+                            "Armed",
+                            &format!("Equipped target ped with {wep_lbl}!"),
+                            Duration::from_secs(2),
+                            true,
+                        );
+                    }
+                }
             }
             Action::SpoonerTargetPedScenario => {
                 let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedScenario);
@@ -21513,9 +21744,14 @@ impl MenyooState {
                 });
                 self.push_toast("Spooner Ped", "Animation", "Triggered animation on target ped!", Duration::from_secs(2), true);
             }
+            Action::SpoonerTargetPedClearTasks => {
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedClearTasks);
+                self.push_toast("Spooner Ped", "Tasks Cleared", "Cleared active animations and tasks on target ped!", Duration::from_secs(2), false);
+            }
             Action::SpoonerTargetPedMakeCompanion => {
-                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedMakeCompanion);
-                self.push_toast("Spooner Ped", "Companion", "Recruited target ped as bodyguard!", Duration::from_secs(3), true);
+                self.spooner_target_ped_rel_idx = 3;
+                let _ = hook::enqueue(MainThreadCmd::SpoonerTargetPedSetRelationship(3));
+                self.push_toast("Spooner Ped", "Bodyguard", "Recruited target ped as loyal bodyguard!", Duration::from_secs(3), true);
             }
             Action::SpoonerTargetPedStandStill => {
                 let cur = hook::spooner_target_props_snapshot().stand_still;
@@ -21538,7 +21774,6 @@ impl MenyooState {
             }
             Action::SpoonerPreviewCommitVehicle(hash64) => {
                 if hook::is_spooner_cam_active() && self.last_spooner_preview == (1, hash64) {
-                    self.last_spooner_preview = (255, 0);
                     let _ = hook::enqueue(MainThreadCmd::SpoonerCommitSpawnPreview);
                 } else {
                     let _ = hook::enqueue(MainThreadCmd::SpawnVehicleHash64 {
@@ -21551,7 +21786,6 @@ impl MenyooState {
             }
             Action::SpoonerPreviewCommitPed(hash64) => {
                 if hook::is_spooner_cam_active() && self.last_spooner_preview == (2, hash64) {
-                    self.last_spooner_preview = (255, 0);
                     let _ = hook::enqueue(MainThreadCmd::SpoonerCommitSpawnPreview);
                 } else {
                     let _ = hook::enqueue(MainThreadCmd::SpawnPed {
@@ -21641,7 +21875,7 @@ impl MenyooState {
             }
             Action::TeleportPlayerToPhotoCam => {
                 if let Some(pos) = hook::detached_cam_pos() {
-                    hook::enqueue(MainThreadCmd::Teleport(pos));
+                    let _ = hook::enqueue(Self::photo_cam_teleport_cmd(pos));
                     self.push_toast(
                         "Photo / Drone Cam",
                         "Teleported!",
@@ -22261,10 +22495,7 @@ impl MenyooState {
                 self.native_first_person = !self.native_first_person;
                 if self.native_first_person {
                     self.first_person_mode = false;
-                    if self.detached_cam_mode {
-                        self.detached_cam_mode = false;
-                        self.apply_detached_cam_hud_transition(false);
-                    }
+                    self.clear_freecam_and_spooner_for_fp();
                     self.first_person_in_vehicle_only = false;
                     self.cfg.first_person_in_vehicle_only = false;
                 }
@@ -22287,10 +22518,7 @@ impl MenyooState {
                 self.cfg.first_person_in_vehicle_only = self.first_person_in_vehicle_only;
                 if self.first_person_in_vehicle_only {
                     self.first_person_mode = false;
-                    if self.detached_cam_mode {
-                        self.detached_cam_mode = false;
-                        self.apply_detached_cam_hud_transition(false);
-                    }
+                    self.clear_freecam_and_spooner_for_fp();
                     if self.native_first_person {
                         self.native_first_person = false;
                         let _ = hook::enqueue(MainThreadCmd::SetNativeFirstPerson(false));
@@ -29070,10 +29298,10 @@ mod tests {
         // 2. Every pruned classic hub stays razor-sharp within its max actionable row budget!
         let hub_budgets: &[(SubmenuId, usize)] = &[
             (SubmenuId::MainMenu, 12),
-            (SubmenuId::PlayerOptions, 18),
+            (SubmenuId::PlayerOptions, 19),
             (SubmenuId::VehicleOptions, 14),
             (SubmenuId::WeaponOptions, 14),
-            (SubmenuId::WorldOptions, 11),
+            (SubmenuId::WorldOptions, 12),
             (SubmenuId::CoopOnline, 8),
             (SubmenuId::CameraVisuals, 21),
             (SubmenuId::PluginsAndScripts, 5),
@@ -31228,7 +31456,7 @@ mod tests {
         s.execute(Action::AdjustThirdPersonFov, 1); // 0 -> 55
         s.execute(Action::AdjustThirdPersonFov, 1); // 55 -> 60
         assert!((s.cfg.third_person_fov - 60.0).abs() < 1e-3);
-        assert!((s.cam_fov_deg - 60.0).abs() < 1e-3);
+        assert_eq!(s.cam_fov_deg, 0.0, "Dedicated 3P FOV must NOT hijack global cam_fov_deg");
         assert!((crate::config::third_person_fov() - 60.0).abs() < 1e-3);
 
         // 2. Settings exposes <= 1 submenu row (`Persistent & Startup`), holding all 14 `[Persistent]` pins + Clear!
@@ -31264,7 +31492,7 @@ mod tests {
 
         let mut reloaded = MenyooState::new_in_dir(dir.clone());
         assert!((reloaded.cfg.third_person_fov - 60.0).abs() < 1e-3);
-        assert!((reloaded.cam_fov_deg - 60.0).abs() < 1e-3);
+        assert_eq!(reloaded.cam_fov_deg, 0.0);
         reloaded.apply_boot_persisted_config();
         assert!(reloaded.player_invincible);
         assert!(reloaded.player_never_wanted);
@@ -31273,7 +31501,8 @@ mod tests {
         assert!(reloaded.player_super_jump);
         assert!(reloaded.hurt_protected_npcs);
         assert!(reloaded.cfg.tp_cam_enabled);
-        assert!((reloaded.cam_fov_deg - 60.0).abs() < 1e-3);
+        assert_eq!(reloaded.cam_fov_deg, 0.0);
+        assert!((crate::config::third_person_fov() - 60.0).abs() < 1e-3);
         assert_ne!(hook::active_loop_mask() & hook::LOOP_PLAYER_GOD, 0);
         assert_ne!(hook::active_loop_mask() & hook::LOOP_NEVER_WANTED, 0);
         assert_ne!(hook::active_loop_mask() & hook::LOOP_INF_AMMO, 0);
@@ -32665,5 +32894,340 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_gh157_peds_bodyguards_top_level_in_player_and_world() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let s = MenyooState::new();
+        for sub in [SubmenuId::PlayerOptions, SubmenuId::WorldOptions] {
+            let items = s.build_items_for(sub);
+            assert!(
+                items.iter().any(|it| {
+                    it.label == "Peds & Bodyguards"
+                        && matches!(it.action, Action::OpenSub(SubmenuId::PedSpawner))
+                }),
+                "{sub:?} must expose top-level Peds & Bodyguards shortcut"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_gh158_gh159_fp_clears_freecam_spooner_tp_fov_decoupled_and_safe_tp() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+        let dir = base_dir.join(format!("menyoo_v431_gh158_159_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut s = MenyooState::new_in_dir(dir.clone());
+        let arm_stale_cams = |st: &mut MenyooState| {
+            st.freecam_enabled = true;
+            st.detached_cam_mode = true;
+            st.spooner_mode = true;
+            st.freeze_world_photo = true;
+            hook::set_spooner_cam_active(true);
+            st.sync_hook_loops();
+        };
+        let assert_stale_cams_cleared = |st: &MenyooState, label: &str| {
+            assert!(!st.freecam_enabled, "{label}: freecam_enabled must be cleared");
+            assert!(!st.detached_cam_mode, "{label}: detached_cam_mode must be cleared");
+            assert!(!st.spooner_mode, "{label}: spooner_mode must be cleared");
+            assert!(!st.freeze_world_photo, "{label}: freeze_world_photo must be cleared");
+            assert!(!hook::is_spooner_cam_active(), "{label}: SPOONER_CAM_ACTIVE must be cleared");
+            assert_eq!(
+                hook::active_loop_mask() & hook::LOOP_FREECAM_NOCLIP,
+                0,
+                "{label}: LOOP_FREECAM_NOCLIP must be cleared"
+            );
+            assert_eq!(
+                hook::active_loop_mask_ex() & hook::LOOP_EX_DETACHED_CAM,
+                0,
+                "{label}: LOOP_EX_DETACHED_CAM must be cleared"
+            );
+        };
+
+        // 1. GH #158: All 4 First-Person activation paths clear No-Clip Free Cam & Spooner Cam cleanly!
+        arm_stale_cams(&mut s);
+        s.execute(Action::ToggleFirstPerson, 0);
+        assert!(s.first_person_mode);
+        assert_stale_cams_cleared(&s, "ToggleFirstPerson");
+        s.execute(Action::ToggleFirstPerson, 0);
+
+        arm_stale_cams(&mut s);
+        s.execute(Action::CycleActiveFpMode, 1); // Off -> Native FP
+        assert!(s.native_first_person);
+        assert_stale_cams_cleared(&s, "CycleActiveFpMode(Native)");
+
+        arm_stale_cams(&mut s);
+        s.execute(Action::CycleActiveFpMode, 1); // Native FP -> Custom FP
+        assert!(s.first_person_mode);
+        assert_stale_cams_cleared(&s, "CycleActiveFpMode(Custom)");
+        s.execute(Action::CycleActiveFpMode, 1); // Custom FP -> Off
+
+        arm_stale_cams(&mut s);
+        s.execute(Action::ToggleNativeFirstPerson, 0);
+        assert!(s.native_first_person);
+        assert_stale_cams_cleared(&s, "ToggleNativeFirstPerson");
+        s.execute(Action::ToggleNativeFirstPerson, 0);
+
+        arm_stale_cams(&mut s);
+        s.execute(Action::ToggleFirstPersonInVehicle, 0);
+        assert!(s.first_person_in_vehicle_only);
+        assert_stale_cams_cleared(&s, "ToggleFirstPersonInVehicle");
+        s.execute(Action::ToggleFirstPersonInVehicle, 0);
+
+        // 2. GH #158: AdjustThirdPersonFov & ResetTpCamCustom NEVER hijack global `cam_fov_deg` / `LOOP_EX_CAM_FOV_LOCK`!
+        s.cam_fov_deg = 0.0;
+        s.execute(Action::AdjustThirdPersonFov, 1); // 0 -> 55
+        assert!((s.cfg.third_person_fov - 55.0).abs() < 1e-3);
+        assert!((crate::config::third_person_fov() - 55.0).abs() < 1e-3);
+        assert_eq!(s.cam_fov_deg, 0.0);
+        assert_eq!(hook::active_loop_mask_ex() & hook::LOOP_EX_CAM_FOV_LOCK, 0);
+
+        s.cam_fov_deg = 75.0;
+        s.execute(Action::AdjustThirdPersonFov, 1); // 55 -> 60
+        assert!((s.cfg.third_person_fov - 60.0).abs() < 1e-3);
+        assert!((s.cam_fov_deg - 75.0).abs() < 1e-3, "manual cam_fov_deg must stay independent");
+
+        s.execute(Action::ResetTpCamCustom, 0);
+        assert_eq!(s.cfg.third_person_fov, 0.0);
+        assert_eq!(crate::config::third_person_fov(), 0.0);
+        assert!((s.cam_fov_deg - 75.0).abs() < 1e-3, "ResetTpCamCustom must not clobber manual cam_fov_deg");
+
+        // 3. GH #159: TeleportWaypoint routes to `TeleportToWaypointSafe` and TeleportPlayerToPhotoCam to `TeleportExact3D`!
+        assert!(matches!(
+            MenyooState::waypoint_teleport_cmd(),
+            MainThreadCmd::TeleportToWaypointSafe
+        ));
+        assert!(matches!(
+            MenyooState::photo_cam_teleport_cmd([10.0, 20.0, 45.0]),
+            MainThreadCmd::TeleportExact3D([x, y, z])
+                if (x - 10.0).abs() < 1e-4 && (y - 20.0).abs() < 1e-4 && (z - 45.0).abs() < 1e-4
+        ));
+
+        s.reset_all_to_vanilla();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_scorty_spooner_live_cam_preview_cleanup_and_entity_props() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base_dir = std::env::var_os("CARGO_TARGET_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+        let dir = base_dir.join(format!("menyoo_v431_scorty_spooner_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut s = MenyooState::new_in_dir(dir.clone());
+        s.rvas.loaded = true;
+
+        // 1. Scorty #2: `is_spooner_live_cam_with_menu` is TRUE on ObjectSpooner, SpoonerSpawnVehicles,
+        //    SpoonerSpawnPeds, and SpoonerEntityProps while F9 Spooner is active & menu open, and FALSE
+        //    on non-Spooner submenus, text prompts, menu close, or F9 exit!
+        assert!(!hook::is_spooner_live_cam_with_menu());
+        s.execute(Action::ToggleSpoonerCam, 0);
+        assert!(hook::is_spooner_cam_active());
+        assert!(!hook::is_spooner_live_cam_with_menu(), "closed menu keeps live_cam_with_menu=false");
+
+        s.toggle_spooner_menu_in_cam();
+        assert!(s.is_open && s.current_sub == SubmenuId::ObjectSpooner);
+        assert!(hook::is_spooner_live_cam_with_menu(), "ObjectSpooner prop list must keep Free Cam live");
+
+        s.enter_sub(SubmenuId::SpoonerSpawnVehicles);
+        assert!(hook::is_spooner_live_cam_with_menu(), "SpoonerSpawnVehicles must keep Free Cam live");
+
+        s.enter_sub(SubmenuId::SpoonerSpawnPeds);
+        assert!(hook::is_spooner_live_cam_with_menu(), "SpoonerSpawnPeds must keep Free Cam live");
+
+        s.enter_sub(SubmenuId::SpoonerEntityProps);
+        assert!(hook::is_spooner_live_cam_with_menu(), "SpoonerEntityProps must keep Free Cam live");
+
+        // Opening a text prompt pauses live cam so typing never moves the camera!
+        s.open_text_prompt(TextPromptKind::PropSearch);
+        assert!(!hook::is_spooner_live_cam_with_menu(), "active text prompt must pause live cam");
+        s.text_prompt = None;
+        s.sync_bridge();
+        assert!(hook::is_spooner_live_cam_with_menu());
+
+        // Leaving to MainMenu / Settings disables live_cam_with_menu and clears preview cleanly!
+        s.last_spooner_preview = (2, 0x1122_3344_5566_7788);
+        s.enter_sub(SubmenuId::Settings);
+        assert!(!hook::is_spooner_live_cam_with_menu());
+        assert_eq!(s.last_spooner_preview, (255, 0), "leaving spawn list must clear preview state");
+
+        // Closing menu clears preview & disables live_cam_with_menu!
+        s.enter_sub(SubmenuId::SpoonerSpawnPeds);
+        s.last_spooner_preview = (2, 0xAABB_CCDD_EEFF_0011);
+        assert!(hook::is_spooner_live_cam_with_menu());
+        s.close_menu();
+        assert!(!hook::is_spooner_live_cam_with_menu());
+        assert_eq!(s.last_spooner_preview, (255, 0), "close_menu must clear active Spooner preview");
+
+        // Exiting F9 Spooner turns everything off cleanly!
+        s.execute(Action::ToggleSpoonerCam, 0);
+        assert!(!hook::is_spooner_cam_active());
+        assert!(!hook::is_spooner_live_cam_with_menu());
+
+        // 2. Scorty #4: `SpoonerEntityProps` Ped options (`kind == 2`): Relationship slider,
+        //    Weapon slider w/ `Unarmed (Disarm)` = 0, Play Scenario, Play Animation, Clear Tasks, Stand Still!
+        let ped_snap = hook::SpoonerEntityPropsSnapshot {
+            valid: true,
+            kind: 2,
+            hash64: 0x1234_5678_9ABC_DEF0,
+            name: "Street Ped".into(),
+            health: 200.0,
+            max_health: 200.0,
+            visible: true,
+            collision: true,
+            gravity: true,
+            opacity: 255,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let ped_rows = s.build_spooner_entity_props_items(&ped_snap);
+        assert!(ped_rows.iter().any(|it| {
+            it.label == "Relationship"
+                && matches!(it.action, Action::SpoonerTargetPedRelationship)
+                && matches!(&it.right, ItemRight::Slider { text, adjustable: true } if text == "Neutral")
+        }));
+        assert!(ped_rows.iter().any(|it| {
+            it.label == "Weapon"
+                && matches!(it.action, Action::SpoonerTargetPedGiveWeapon)
+                && matches!(&it.right, ItemRight::Slider { text, adjustable: true } if text == "Unarmed (Disarm)")
+        }));
+        assert!(ped_rows.iter().any(|it| {
+            it.label == "Clear Tasks / Stop Anim"
+                && matches!(it.action, Action::SpoonerTargetPedClearTasks)
+        }));
+        assert!(ped_rows.iter().any(|it| it.label == "Play Scenario"));
+        assert!(ped_rows.iter().any(|it| it.label == "Play Animation"));
+        assert!(ped_rows.iter().any(|it| it.label == "Stand Still / Ignore Everything"));
+        for it in &ped_rows {
+            assert!(
+                it.description.chars().count() <= 92,
+                "Ped prop desc > 92 chars: `{}` ({})",
+                it.label,
+                it.description.chars().count()
+            );
+        }
+
+        // Cycle Relationship Neutral -> Friendly -> Hostile -> Bodyguard -> Neutral!
+        s.execute(Action::SpoonerTargetPedRelationship, 1);
+        assert_eq!(s.spooner_target_ped_rel_idx, 1);
+        s.execute(Action::SpoonerTargetPedRelationship, 1);
+        assert_eq!(s.spooner_target_ped_rel_idx, 2);
+        s.execute(Action::SpoonerTargetPedRelationship, 1);
+        assert_eq!(s.spooner_target_ped_rel_idx, 3);
+        s.execute(Action::SpoonerTargetPedRelationship, 1);
+        assert_eq!(s.spooner_target_ped_rel_idx, 0);
+
+        // Cycle Weapon picker: Unarmed (0) -> Pistol (non-zero) -> back to Unarmed (0)!
+        assert_eq!(SPOONER_PED_WEAPONS[0], ("Unarmed (Disarm)", 0));
+        assert_eq!(SPOONER_PED_WEAPONS.len(), 11);
+        s.execute(Action::SpoonerTargetPedGiveWeapon, 1);
+        assert_eq!(s.spooner_target_ped_wep_idx, 1);
+        assert_ne!(SPOONER_PED_WEAPONS[s.spooner_target_ped_wep_idx].1, 0);
+        s.execute(Action::SpoonerTargetPedGiveWeapon, -1);
+        assert_eq!(s.spooner_target_ped_wep_idx, 0);
+        assert_eq!(SPOONER_PED_WEAPONS[s.spooner_target_ped_wep_idx].1, 0);
+
+        // 3. Scorty #4: `SpoonerEntityProps` Vehicle quick-edit (`kind == 1`): Primary & Secondary Paint sliders!
+        let veh_snap = hook::SpoonerEntityPropsSnapshot {
+            valid: true,
+            kind: 1,
+            hash64: 0x0FED_CBA9_8765_4321,
+            name: "Sport Coupe".into(),
+            health: 1000.0,
+            max_health: 1000.0,
+            visible: true,
+            collision: true,
+            gravity: true,
+            opacity: 255,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let veh_rows = s.build_spooner_entity_props_items(&veh_snap);
+        assert!(veh_rows.iter().any(|it| {
+            it.label == "Primary Paint"
+                && matches!(it.action, Action::SpoonerTargetVehPrimaryPaint)
+                && matches!(it.right, ItemRight::Slider { adjustable: true, .. })
+        }));
+        assert!(veh_rows.iter().any(|it| {
+            it.label == "Secondary Paint"
+                && matches!(it.action, Action::SpoonerTargetVehSecondaryPaint)
+                && matches!(it.right, ItemRight::Slider { adjustable: true, .. })
+        }));
+        assert!(veh_rows.iter().any(|it| it.label == "Repair Vehicle"));
+        assert!(veh_rows.iter().any(|it| it.label == "Max Upgrade Vehicle"));
+        for it in &veh_rows {
+            assert!(
+                it.description.chars().count() <= 92,
+                "Veh prop desc > 92 chars: `{}` ({})",
+                it.label,
+                it.description.chars().count()
+            );
+        }
+        s.execute(Action::SpoonerTargetVehPrimaryPaint, 1);
+        assert_eq!(s.spooner_target_veh_primary, 1);
+        s.execute(Action::SpoonerTargetVehSecondaryPaint, 5);
+        assert_eq!(s.spooner_target_veh_secondary, 5);
+
+        s.reset_all_to_vanilla();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_hoss_autopilot_unsupported_veh_label_and_seq_retoast() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = MenyooState::new();
+        s.toasts.clear();
+
+        // 1. All status labels incl. `AUTOPILOT_STATUS_UNSUPPORTED_VEH` ("Road Vehicles Only").
+        assert_eq!(MenyooState::autopilot_status_label(hook::AUTOPILOT_STATUS_IDLE), "Idle");
+        assert_eq!(MenyooState::autopilot_status_label(hook::AUTOPILOT_STATUS_WAYPOINT), "Driving to Waypoint");
+        assert_eq!(MenyooState::autopilot_status_label(hook::AUTOPILOT_STATUS_CRUISE), "Cruising");
+        assert_eq!(
+            MenyooState::autopilot_status_label(hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH),
+            "Road Vehicles Only"
+        );
+
+        // 2. Enqueuing Auto-Drive actions must NOT pop optimistic driving toasts prematurely.
+        s.execute(Action::AutoPilotDriveToWaypoint, 0);
+        s.execute(Action::AutoPilotDriveWander, 0);
+        assert!(s.toasts.is_empty(), "Auto-Drive enqueue must defer toast to confirmed hook status");
+
+        // 3. Confirmed WAYPOINT & CRUISE activations toast cleanly.
+        s.poll_autopilot_status_toast(hook::AUTOPILOT_STATUS_WAYPOINT, 10);
+        assert_eq!(s.toasts.len(), 1);
+        assert_eq!(s.toasts[0].subtitle, "Driving to Waypoint");
+        s.poll_autopilot_status_toast(hook::AUTOPILOT_STATUS_CRUISE, 11);
+        assert_eq!(s.toasts.len(), 2);
+        assert_eq!(s.toasts[1].subtitle, "Scenic Cruise");
+
+        // 4. Watercraft / non-road rejection toasts `"Road Vehicles Only"` and re-toasts on seq bump!
+        s.toasts.clear();
+        s.poll_autopilot_status_toast(hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH, 12);
+        assert_eq!(s.toasts.len(), 1);
+        assert_eq!(s.toasts[0].sender, "Auto-Drive");
+        assert_eq!(s.toasts[0].subtitle, "Road Vehicles Only");
+        assert_eq!(
+            s.toasts[0].body,
+            "Auto-Drive only supports road vehicles (not boats, aircraft, or trains)."
+        );
+        // Same `(status, seq)` does NOT spam duplicate toast.
+        s.poll_autopilot_status_toast(hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH, 12);
+        assert_eq!(s.toasts.len(), 1);
+        // Repeated click bumps `autopilot_status_seq()` -> re-toasts immediately!
+        s.poll_autopilot_status_toast(hook::AUTOPILOT_STATUS_UNSUPPORTED_VEH, 13);
+        assert_eq!(s.toasts.len(), 2);
+        assert_eq!(s.toasts[1].subtitle, "Road Vehicles Only");
     }
 }

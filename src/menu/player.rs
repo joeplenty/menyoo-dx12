@@ -45,6 +45,12 @@ impl MenyooState {
                     true,
                 ));
                 items.push(MenuItem::submenu(
+                    "Peds & Bodyguards",
+                    SubmenuId::PedSpawner,
+                    "Spawn NPCs, Armed Defenders/Attackers, Pet Companion, Wave Arena & Squad AI!",
+                    true,
+                ));
+                items.push(MenuItem::submenu(
                     "Movement",
                     SubmenuId::PlayerMovement,
                     "Fast Run, Fast Swim, No Ragdoll, Unflinchable, Auto-Clean & recovery!",

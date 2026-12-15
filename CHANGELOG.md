@@ -2,6 +2,34 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [4.3.1] - 2026-12-15
+
+### Open Source & Antivirus False-Positive Fixes
+- **Full MIT open-source workspace & verifiable releases:** The entire Menyoo DX12 workspace (`src/`, `proxy/`, `crates/`, `scripts/`) is now open-source under the MIT License, with public GitHub Actions CI/Release workflows and `SHA256SUMS.txt` checksums on releases.
+- **Single-purpose proxy binaries:** Split `dxgi.dll`, `version.dll`, and `MenyooDX12.dll` (for `mods\` / ASI loaders) into separate single-role builds so `dxgi.dll` no longer exports `version.dll` functions and `MenyooDX12.dll` exports no Windows system DLL functions.
+- **Cleaner loader surface & metadata:** Removed unused OptiScaler export-name checks and low-level `win32u.dll` input hooks that tripped static AV heuristics, and added Windows version metadata to `menyoo_chaos_pack.dll`.
+
+### Object Spooner (`F9`) Fixes
+- **No player control bleed in Spooner / Free Cam:** Blocked game and character controls while `F9` Spooner or Free Cam is active so pressing `F` or flying around no longer enters nearby vehicles or moves your character.
+- **Live camera while Spawn Lists stay open:** Kept the Spooner camera, crosshair, and ghost preview active while Spawn Lists are open so you can look around, line up placement, and spawn multiple entities in a row without closing the menu.
+- **Ghost preview cleanup & Ped list crash fix:** Fixed transparent ghost preview peds getting left behind on placement or exit, and fixed a crash when scrolling through `Spooner -> Spawn Peds`.
+- **Unarmed neutral peds & expanded Right-Click Properties:** Spooner peds now spawn unarmed and neutral by default; Right-Click Entity Properties now includes Ped Relationship (`Neutral / Friendly / Hostile / Bodyguard`), Weapon selector (including `Unarmed / Disarm`), Clear Tasks, and Vehicle Primary/Secondary Paint selectors.
+
+### Story Mode Co-Op & Mission Replay Fixes
+- **Cross-chapter replay & clean Replay Exit:** Fixed cross-chapter Story Replays hanging on a black screen during 4-player Story Co-Op, and fixed `Abort / Exit Active Mission Replay` leaving letterboxed cutscenes stuck or blocking sequential mission replays without rebooting.
+- **Cleaner HUD & sync fixes:** Hid Co-Op HUD overlays cleanly over 2D loading screens, black screen fades, and letterboxed cutscenes; fixed world/interior door sync (such as bank interior doors) and non-lethal guest damage hits insta-killing full-health NPCs.
+
+### Camera, Teleport, Watercraft, Installer & Community Fixes
+- **Hotkeys (`#156`):** `Alt+F4` now passes through cleanly even when `F4` is bound as your Menyoo or Free Cam hotkey.
+- **Menu layout (`#157`):** Surfaced `Peds & Bodyguards` directly at the top level of both `Player` and `World`.
+- **Cameras (`#158`):** Fixed First-Person camera locking in place when switching from Free Cam or Spooner, and auto-yielded custom Third-Person camera offsets during ATMs, scripted cameras, and safehouse interiors.
+- **Teleports (`#159`):** Improved multi-frame ground-height snapping on long or elevated teleports and added automatic post-teleport fall protection so you do not drop mid-air and die.
+- **Watercraft & Auto-Drive:** Excluded boats and watercraft from road-only physics tweaks (Wall Grip, Sticky Tires, Drive on Water, Engine Power, Heavy Vehicle) that pulled boats sideways, and updated Auto-Drive to show `Road Vehicles Only` instead of beaching boats onto land.
+- **Config & launcher safety (`#160`):** Release ZIPs now ship `menyooConfig.example.ini` instead of `menyooConfig.ini` so manual drag-and-drop updates never overwrite your settings. The installer and updater now detect desktop launcher root folders and install cleanly into `mods\MenyooDX12.dll` (or `engines\*\bin\`) instead of placing `dxgi.dll` beside a launcher EXE, and `dxgi.dll` passes straight through to System32 if loaded by desktop launcher or WebView2 processes.
+- **Fitness / Body (`#136`, partial):** Fixed visual Body Fat/Muscle sliders wiping RPG Muscle, stopped writing an integer into a float field in character physique state (auto-healing previously affected saves), and cleared partial Cardio/Focus ring progress at level 5. *(Note: the phone's `Body & Nutrition` text label on previously affected saves is still being investigated — please comment on `#136` if yours still displays `Lean`.)*
+
+---
+
 ## [4.3.0] - 2026-12-14
 
 ### Story Mode Co-Op (2-Player Duo & 4-Player Squad)

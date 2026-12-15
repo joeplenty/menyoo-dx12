@@ -1,5 +1,5 @@
 {
-  "schema_version": 57,
+  "schema_version": 59,
   "notes": "Cleanroom external RVA schema template (Schema v38.0). All entries are intentionally 0x0 \u2014 populate with your own target executable offsets in <MENYOO_DIR>/rvas.json and press Ctrl+F7 to hot-reload live without restarting.",
   "globals": {
     "local_player_ped": "0x0",
@@ -409,7 +409,15 @@
     "g_blip_style_store_count": "0x0",
     "g_blip_default_entity_style": "0x0",
     "g_mission_objective_mgr": "0x0",
-    "g_subtitle_ui_mgr": "0x0"
+    "g_subtitle_ui_mgr": "0x0",
+    "g_loading_screen_ctx": "0x0",
+    "g_loading_screen_active": "0x0",
+    "g_cam_letterbox_req_count": "0x0",
+    "g_cam_letterbox_blend": "0x0",
+    "g_cam_letterbox_hud_blend": "0x0",
+    "g_ui_hud_letterbox_mgr": "0x0",
+    "g_cam_script_director": "0x0",
+    "g_game_mode_mgr": "0x0"
   },
   "offsets": {
     "entity_draw_handler": "0x0",
@@ -1701,7 +1709,11 @@
     "objective_show": "0x0",
     "objective_clear": "0x0",
     "subtitle_post_plain": "0x0",
-    "subtitle_remove_handle": "0x0"
+    "subtitle_remove_handle": "0x0",
+    "cam_script_dir_stop_now": "0x0",
+    "cam_script_dir_destroy_all": "0x0",
+    "mark_game_mode_for_exit": "0x0",
+    "launch_game_mode": "0x0"
   },
   "builtin_cheat_vehicles": [],
   "veh_mod_categories": {

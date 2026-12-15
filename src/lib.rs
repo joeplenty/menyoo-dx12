@@ -698,7 +698,7 @@ pub fn set_swapchain_focus_active(active: bool) {
 /// key (`open_vk`) directly from the swapchain's subclassed `HWND`. Deduplicated cleanly against
 /// the 125 Hz `GetAsyncKeyState` poller so a single press can never double-toggle.
 pub fn notify_wndproc_open_key(ctrl_held: bool) {
-    if !enabled() {
+    if !enabled() || key_down(0x12) {
         return;
     }
     if ctrl_held {
@@ -962,7 +962,24 @@ pub fn blocks_game_all_analog_and_mouse() -> bool {
         && config::block_all_game_input_while_open()
 }
 
+/// Lock-free check: `true` whenever Classic F9 Object Spooner Camera OR Detached Cinematic
+/// Free Cam is active (whether the Spooner spawn list / properties menu is open or closed).
+#[inline]
+pub fn is_spooner_or_detached_cam_active() -> bool {
+    #[cfg(not(feature = "coop-standalone"))]
+    {
+        enabled()
+            && (hook::is_spooner_cam_active()
+                || (hook::active_loop_mask_ex() & hook::LOOP_EX_DETACHED_CAM) != 0)
+    }
+    #[cfg(feature = "coop-standalone")]
+    {
+        false
+    }
+}
+
 /// Lock-free check: `true` while Detached Cinematic Free Cam (`F9`) is actively flying with menu closed.
+#[cfg(test)]
 #[inline]
 fn is_detached_cam_flying_closed() -> bool {
     #[cfg(not(feature = "coop-standalone"))]
@@ -1006,28 +1023,47 @@ fn freecam_roll_vks(detached_active: bool, qe_ud_mode: bool) -> (i32, i32) {
     }
 }
 
-/// Pure helper: returns `true` if `vk` is a Free Cam flight/roll/zoom/TP key that should be
-/// swallowed from the game while Detached Cinematic Free Cam is flying (`!menu_open`).
-/// Always leaves `Esc` (`0x1B`) and mouse buttons untouched so pause menus and look work cleanly.
+/// Pure helper: returns `true` if keyboard `vk` is a gameplay or Free Cam / Spooner key that
+/// should be swallowed from the host game while Detached Free Cam or F9 Spooner is active.
+/// Always leaves `Esc` (`0x1B`), `Alt` (`0x12`), and mouse buttons (`0x01..=0x06`, handled by
+/// [`is_spooner_or_detached_swallowed_vk`]) untouched.
 #[inline]
 fn is_detached_cam_swallowed_vk(vk: u32, fc_vks: [u32; 8]) -> bool {
-    if vk == 0 || vk == 0x1B || matches!(vk, 0x01..=0x06) {
+    if vk == 0 || vk == 0x1B || vk == 0x12 || matches!(vk, 0x01..=0x06) {
         return false;
     }
     if matches!(
         vk,
         0x57 | 0x41 | 0x53 | 0x44 // W A S D
+            | 0x46 // F (enter vehicle / Spooner menu)
             | 0x51 | 0x45 // Q E
+            | 0x52 | 0x47 // R G (reload / grenade)
+            | 0x56 | 0x4D | 0x50 // V M P (camera / marker / pause)
             | 0x5A | 0x58 // Z X
+            | 0x09 // Tab (weapon wheel)
             | 0x10 | 0xA0 | 0xA1 // Shift
             | 0x11 | 0xA2 | 0xA3 // Ctrl
             | 0x20 | 0x43 // Space C
+            | 0x25..=0x28 // Arrow keys (phone / menu)
+            | 0x2E // Delete
+            | 0x31..=0x39 // 1..9 weapon hotbar
             | 0xBB | 0x6B | 0xBD | 0x6D // = + - Num-
             | 0x54 // T (Teleport Player to Camera)
     ) {
         return true;
     }
     fc_vks.contains(&vk)
+}
+
+/// Pure helper: full gameplay VK swallow set while F9 Spooner Camera or Detached Free Cam is
+/// active — covers all gameplay keyboard keys AND mouse buttons (`LMB/RMB/MMB/X1/X2`), while
+/// keeping `Esc` (`0x1B`) and `Alt+F4` strictly unblocked.
+#[inline]
+fn is_spooner_or_detached_swallowed_vk(vk: u32, fc_vks: [u32; 8]) -> bool {
+    if vk == 0 || vk == 0x1B || vk == 0x12 {
+        return false;
+    }
+    matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06) || is_detached_cam_swallowed_vk(vk, fc_vks)
 }
 
 #[inline]
@@ -1046,9 +1082,18 @@ fn detached_cam_fc_vks_snapshot() -> [u32; 8] {
 
 #[inline]
 fn is_detached_cam_swallowed_sdl_scancode(scancode: u32) -> bool {
+    if scancode == 0 || scancode == 41 {
+        return false; // Never swallow Esc (`SDL_SCANCODE_ESCAPE = 41`)
+    }
     if matches!(
         scancode,
-        4 | 6 | 7 | 8 | 20 | 22 | 23 | 26 | 27 | 29 | 44 | 45 | 46 | 86 | 87 | 224 | 225 | 228 | 229
+        4 | 6 | 7 | 8 | 9 | 10 | 16 | 19 | 20 | 21 | 22 | 23 | 25 | 26 | 27 | 29
+            | 30..=38
+            | 43 | 44 | 45 | 46
+            | 76
+            | 79..=82
+            | 86 | 87
+            | 224 | 225 | 228 | 229
     ) {
         return true;
     }
@@ -1059,12 +1104,12 @@ fn is_detached_cam_swallowed_sdl_scancode(scancode: u32) -> bool {
 }
 
 /// Lock-free gate: returns `true` when Menyoo should suppress controller analog sticks & triggers
-/// from reaching the host game: either Detached Cinematic Free Cam is flying (`!menu_open`), OR
+/// from reaching the host game: either F9 Spooner / Detached Free Cam is active, OR
 /// `Block ALL Game Input While Menu Open` is ON with `Controller Passthrough While Open` OFF.
 #[inline]
 pub fn blocks_game_controller_analog() -> bool {
     config::controller_support_enabled()
-        && (is_detached_cam_flying_closed()
+        && (is_spooner_or_detached_cam_active()
             || (blocks_game_all_analog_and_mouse()
                 && !config::controller_passthrough_while_open()))
 }
@@ -2472,6 +2517,7 @@ fn poll_vk_edge_from_bits(
     include_cancel_clear: bool,
 ) -> Option<u32> {
     let alt_tab = vk_bit_is_set(down_bits, 0x12) && vk_bit_is_set(down_bits, 0x09);
+    let alt_f4 = vk_bit_is_set(down_bits, 0x12) && vk_bit_is_set(down_bits, 0x73);
     let mut found: Option<u32> = None;
     if include_cancel_clear {
         for vk in [0x1Bu8, 0x08] {
@@ -2483,7 +2529,7 @@ fn poll_vk_edge_from_bits(
     }
     if found.is_none() {
         for &vk in BINDABLE_VKS {
-            if alt_tab && matches!(vk, 0x09 | 0x12) {
+            if (alt_tab && matches!(vk, 0x09 | 0x12)) || (alt_f4 && matches!(vk, 0x73 | 0x12)) {
                 continue;
             }
             if vk_bit_is_set(down_bits, vk) && !vk_bit_is_set(prev_bits, vk) {
@@ -4805,7 +4851,8 @@ fn poll_keyboard_now() {
 
     let open_vk = BRIDGE.open_vk.load(Ordering::Relaxed) as i32;
     let open_raw = open_vk != 0 && key_down(open_vk);
-    let ctrl = open_raw && key_down(0x11); // Only query VK_CONTROL when open_vk is held!
+    let open_alt = open_raw && key_down(0x12); // GH #156: Never fire Open/Reload on Alt+F4 or Alt+<open_vk>!
+    let ctrl = open_raw && !open_alt && key_down(0x11); // Only query VK_CONTROL when open_vk is held!
 
     // Hot-reload `menyooConfig.ini`, `rvas.json`, `Favourites.ini`, and `Sounds/*.wav` on Ctrl + OpenKey!
     let reload_chord = ctrl && open_raw;
@@ -4813,12 +4860,13 @@ fn poll_keyboard_now() {
         (reload_chord && !PREV_RELOAD.swap(reload_chord, Ordering::Relaxed)) || wnd_reload;
     if !open_raw {
         RELOAD_WAIT_OPEN_RELEASE.store(false, Ordering::Relaxed);
-    } else if reload_chord || wnd_reload {
-        // Prevent releasing `Ctrl` a few ms before releasing `F7` from spuriously opening the menu!
+    } else if reload_chord || open_alt || wnd_reload {
+        // Prevent releasing `Ctrl` or `Alt` a few ms before releasing the open key from
+        // spuriously opening the menu (including `Alt+F4` when `open_key_vk == F4`).
         RELOAD_WAIT_OPEN_RELEASE.store(true, Ordering::Relaxed);
     }
 
-    let open = open_raw && !ctrl && !RELOAD_WAIT_OPEN_RELEASE.load(Ordering::Relaxed);
+    let open = open_raw && !ctrl && !open_alt && !RELOAD_WAIT_OPEN_RELEASE.load(Ordering::Relaxed);
     let was_open_key = PREV_OPEN_KEY.swap(open, Ordering::Relaxed);
     let open_rising = open && !was_open_key;
     let last_wnd = LAST_WNDPROC_OPEN_MS.load(Ordering::Relaxed);
@@ -4840,7 +4888,7 @@ fn poll_keyboard_now() {
     #[cfg(not(feature = "coop-standalone"))]
     let trigger_f6 = {
         let wp_vk = crate::config::waypoint_key_vk() as i32;
-        let f6_down = wp_vk != 0 && key_down(wp_vk);
+        let f6_down = wp_vk != 0 && key_down(wp_vk) && !key_down(0x12);
         let trig = f6_down && !PREV_F6.swap(f6_down, Ordering::Relaxed);
         if !f6_down {
             PREV_F6.store(false, Ordering::Relaxed);
@@ -4856,7 +4904,8 @@ fn poll_keyboard_now() {
     #[cfg(not(feature = "coop-standalone"))]
     let trigger_detached_cam = {
         let det_vk = i32::from(BRIDGE.detached_cam_hotkey_vk.load(Ordering::Relaxed));
-        let det_down = !capture_active && det_vk != 0 && det_vk != open_vk && !ctrl && key_down(det_vk);
+        let det_down =
+            !capture_active && det_vk != 0 && det_vk != open_vk && !ctrl && key_down(det_vk) && !key_down(0x12);
         let trig = det_down && !PREV_DETACHED_CAM_KEY.swap(det_down, Ordering::Relaxed);
         if !det_down {
             PREV_DETACHED_CAM_KEY.store(false, Ordering::Relaxed);
@@ -4995,7 +5044,7 @@ fn poll_keyboard_now() {
         #[cfg(not(feature = "coop-standalone"))]
         let trigger_fc = {
             let fc_tog_vk = BRIDGE.fc_toggle_vk.load(Ordering::Relaxed) as i32;
-            let fc_down = fc_tog_vk != 0 && key_down(fc_tog_vk);
+            let fc_down = fc_tog_vk != 0 && key_down(fc_tog_vk) && !key_down(0x12);
             let trig = fc_down && !PREV_FC_TOG.swap(fc_down, Ordering::Relaxed);
             if !fc_down {
                 PREV_FC_TOG.store(false, Ordering::Relaxed);
@@ -5047,8 +5096,7 @@ fn poll_keyboard_now() {
                 }
                 let mut prev_bits = PREV_CUSTOM_BIND_BITS.load(Ordering::Relaxed);
                 ct = step_custom_bind_edges(&vks, open_vk.max(0) as u32, &mut prev_bits, |vk| {
-                    !(quick_alt_held && matches!(vk, 0x48 | 0x42 | 0x56 | 0x54))
-                        && key_down(vk as i32)
+                    key_down(vk as i32) && !quick_alt_held && !key_down(0x12)
                 });
                 PREV_CUSTOM_BIND_BITS.store(prev_bits, Ordering::Relaxed);
             } else if PREV_CUSTOM_BIND_BITS.load(Ordering::Relaxed) != 0 {
@@ -5063,7 +5111,9 @@ fn poll_keyboard_now() {
         // (`0.00 ms` idle — zero locks & zero syscalls when `keybinds.ini` is absent or empty!).
         #[cfg(not(feature = "coop-standalone"))]
         let ini_keybind_triggered = if keybinds::has_bindings() {
-            keybinds::poll_triggered_action(open_vk.max(0) as u32, key_down)
+            keybinds::poll_triggered_action(open_vk.max(0) as u32, |vk| {
+                !(vk == 0x73 && key_down(0x12)) && key_down(vk)
+            })
         } else {
             None
         };
@@ -5218,9 +5268,43 @@ fn poll_keyboard_now() {
         return;
     }
 
-    if BRIDGE.freecam_roll_input.load(Ordering::Relaxed) != 0 {
-        BRIDGE.freecam_roll_input.store(0, Ordering::Relaxed);
-    }
+    // Keep Spooner Free Cam roll & `F` menu-toggle responsive while browsing Spooner Spawn List / Props!
+    #[cfg(not(feature = "coop-standalone"))]
+    let trigger_open_spooner_f = {
+        let live_spooner_menu =
+            !capture_active && spooner_cam_now && hook::is_spooner_live_cam_with_menu();
+        if live_spooner_menu {
+            let (rl_vk, rr_vk) =
+                freecam_roll_vks(true, BRIDGE.detached_cam_qe_ud.load(Ordering::Relaxed));
+            let roll = compute_freecam_roll_input(
+                key_down(rl_vk),
+                key_down(rr_vk),
+                BRIDGE.pad_buttons.load(Ordering::Relaxed),
+            );
+            BRIDGE.freecam_roll_input.store(roll, Ordering::Relaxed);
+        } else if BRIDGE.freecam_roll_input.load(Ordering::Relaxed) != 0 {
+            BRIDGE.freecam_roll_input.store(0, Ordering::Relaxed);
+        }
+        if !capture_active && spooner_cam_now {
+            let mods_up = !ctrl && !key_down(0x11) && !key_down(0x12);
+            let f_down = mods_up && key_down(0x46);
+            let f_rising = f_down && !PREV_SPOONER_F.swap(true, Ordering::Relaxed);
+            if !f_down {
+                PREV_SPOONER_F.store(false, Ordering::Relaxed);
+            }
+            f_rising
+        } else {
+            PREV_SPOONER_F.store(false, Ordering::Relaxed);
+            false
+        }
+    };
+    #[cfg(feature = "coop-standalone")]
+    let _trigger_open_spooner_f = {
+        if BRIDGE.freecam_roll_input.load(Ordering::Relaxed) != 0 {
+            BRIDGE.freecam_roll_input.store(0, Ordering::Relaxed);
+        }
+        false
+    };
 
     let up = key_down(0x26) || key_down(0x68); // Up Arrow / Numpad 8
     let down = key_down(0x28) || key_down(0x62); // Down Arrow / Numpad 2
@@ -5264,6 +5348,16 @@ fn poll_keyboard_now() {
         return;
     }
 
+    #[cfg(not(feature = "coop-standalone"))]
+    if trigger_open_spooner_f
+        && rt.state.text_prompt.is_none()
+        && rt.state.pending_rebind.is_none()
+    {
+        rt.state.toggle_spooner_menu_in_cam();
+        sync_capture_flags(&rt.state);
+        return;
+    }
+
     // 0. If awaiting a live "Press Any Key" FreeCam keybind capture, wait for Enter release
     //    then capture the very next pressed key (Esc cancels, Backspace clears to None)!
     if rt.state.pending_rebind.is_some() {
@@ -5299,10 +5393,13 @@ fn poll_keyboard_now() {
             sync_capture_flags(&rt.state);
             return;
         }
-        // Never accidentally bind `Alt` or `Tab` during an OS `Alt+Tab` task switch!
+        // Never accidentally bind `Alt`, `Tab`, or `F4` during an OS `Alt+Tab` or `Alt+F4` chord!
         let alt_tab_chord = key_down(0x12) && key_down(0x09);
+        let alt_f4_chord = key_down(0x12) && key_down(0x73);
         for &vk in BINDABLE_VKS {
-            if alt_tab_chord && matches!(vk, 0x09 | 0x12) {
+            if (alt_tab_chord && matches!(vk, 0x09 | 0x12))
+                || (alt_f4_chord && matches!(vk, 0x73 | 0x12))
+            {
                 continue;
             }
             if key_down(i32::from(vk)) {
@@ -6113,6 +6210,11 @@ fn blocks_game_vk_with_mods(vk: u32, ctrl_held: bool, alt_held: bool) -> bool {
     if !enabled() {
         return false;
     }
+    // GH #156: NEVER swallow Windows `Alt+F4` (`VK_F4 = 0x73`) even when a hotkey is bound to F4
+    // or while Menyoo / modal capture is open!
+    if alt_held && !ctrl_held && vk == 0x73 {
+        return false;
+    }
     if full_keyboard_capture_active() {
         return is_keyboard_vk(vk);
     }
@@ -6120,30 +6222,26 @@ fn blocks_game_vk_with_mods(vk: u32, ctrl_held: bool, alt_held: bool) -> bool {
         return true;
     }
     let open_vk = BRIDGE.open_vk.load(Ordering::Relaxed);
-    if open_vk != 0 && vk == open_vk {
+    if !alt_held && open_vk != 0 && vk == open_vk {
         return true;
     }
     #[cfg(not(feature = "coop-standalone"))]
     {
         let det_vk = u32::from(BRIDGE.detached_cam_hotkey_vk.load(Ordering::Relaxed));
-        if det_vk != 0 && vk == det_vk {
+        if !alt_held && det_vk != 0 && vk == det_vk {
             return true;
         }
         // Fluxer Sweep #205: Swallow configured Waypoint Teleport key (`F6` default) so host runners
         // that bind `F6` to cursor-toggle don't clash when Menyoo's Waypoint hotkey is active.
         let wp_vk = u32::from(config::waypoint_key_vk());
-        if wp_vk != 0 && vk == wp_vk && WAYPOINT_HOTKEY_ACTIVE.load(Ordering::Relaxed) {
+        if !alt_held && wp_vk != 0 && vk == wp_vk && WAYPOINT_HOTKEY_ACTIVE.load(Ordering::Relaxed) {
             return true;
         }
     }
     if !BRIDGE.menu_open.load(Ordering::Relaxed) {
-        if spooner_cam_closed_capture_active()
-            && matches!(vk, 0x01 | 0x02 | 0x26 | 0x2E | 0x43 | 0x46 | 0x4D | 0x51 | 0x45)
-        {
-            return true;
-        }
-        if is_detached_cam_flying_closed()
-            && is_detached_cam_swallowed_vk(vk, detached_cam_fc_vks_snapshot())
+        if is_spooner_or_detached_cam_active()
+            && !alt_held
+            && is_spooner_or_detached_swallowed_vk(vk, detached_cam_fc_vks_snapshot())
         {
             return true;
         }
@@ -6154,11 +6252,17 @@ fn blocks_game_vk_with_mods(vk: u32, ctrl_held: bool, alt_held: bool) -> bool {
             && QUICK_HOTKEYS_ACTIVE.load(Ordering::Relaxed)
             && matches!(vk, 0x48 | 0x42 | 0x56 | 0x54);
     }
+    if is_spooner_or_detached_cam_active()
+        && !alt_held
+        && is_spooner_or_detached_swallowed_vk(vk, detached_cam_fc_vks_snapshot())
+    {
+        return true;
+    }
     if config::block_all_game_input_while_open() {
         return is_keyboard_vk(vk) || matches!(vk, 0x01..=0x06);
     }
     // Block `F` ONLY while `Ctrl` is held (`Ctrl+F` Global Menu Search) so plain `F` passes through!
-    if vk == 0x46 && ctrl_held {
+    if vk == 0x46 && ctrl_held && !alt_held {
         return true;
     }
     matches!(vk, 0x25..=0x28)
@@ -6172,6 +6276,7 @@ fn blocks_game_vk_with_ctrl(vk: u32, ctrl_held: bool) -> bool {
 
 /// Returns whether Win32 virtual key `vk` should be blocked from reaching the host game.
 ///
+/// - Never swallows `Alt+F4` (`VK_MENU` + `VK_F4`), even when a hotkey is bound to `F4` or menu is open.
 /// - While a Menyoo `text_prompt` (e.g. Search / Custom Coords) or keybind rebind is active
 ///   (plus a brief release latch after closing with `Enter`/`Esc`), blocks the entire keyboard
 ///   (`0x08..=0xFE`) so typing never moves the player or opens in-game menus.
@@ -6182,14 +6287,9 @@ fn blocks_game_vk_with_ctrl(vk: u32, ctrl_held: bool) -> bool {
 ///   (`Alt+H/B/V/T`), leaving plain `H/B/V/T`, `WASD`, `Enter`, `Backspace`, `Space`, `Esc`,
 ///   Numpad, mouse buttons, and all other keys completely untouched.
 pub fn blocks_game_vk(vk: u32) -> bool {
-    let menu_open = BRIDGE.menu_open.load(Ordering::Relaxed);
-    let ctrl_f_guard = vk == 0x46 && menu_open && key_down(0x11) && !key_down(0x12);
-    let alt_quick_guard = !menu_open
-        && QUICK_HOTKEYS_ACTIVE.load(Ordering::Relaxed)
-        && matches!(vk, 0x48 | 0x42 | 0x56 | 0x54)
-        && key_down(0x12)
-        && !key_down(0x11);
-    blocks_game_vk_with_mods(vk, ctrl_f_guard, alt_quick_guard)
+    let alt_held = key_down(0x12);
+    let ctrl_held = key_down(0x11);
+    blocks_game_vk_with_mods(vk, ctrl_held, alt_held)
 }
 
 /// Returns whether a Win32 virtual key belongs to Menyoo and should be blocked from the game.
@@ -6330,54 +6430,76 @@ pub fn open_key_sdl_scancode() -> u32 {
 }
 
 #[inline]
-fn blocks_game_sdl_scancode_with_ctrl(scancode: u32, ctrl_held: bool) -> bool {
+fn blocks_game_sdl_scancode_with_mods(scancode: u32, ctrl_held: bool, alt_held: bool) -> bool {
     if !enabled() {
+        return false;
+    }
+    // GH #156: NEVER swallow `Alt+F4` (`SDL_SCANCODE_F4 = 61`)!
+    if alt_held && !ctrl_held && scancode == 61 {
         return false;
     }
     if full_keyboard_capture_active() || capture_close_latch_blocks_char() {
         return (4..=231).contains(&scancode);
     }
     let open_sc = open_key_sdl_scancode();
-    if open_sc != 0 && scancode == open_sc {
+    if !alt_held && open_sc != 0 && scancode == open_sc {
         return true;
     }
     #[cfg(not(feature = "coop-standalone"))]
     {
         let det_sc = vk_to_sdl_scancode(u32::from(BRIDGE.detached_cam_hotkey_vk.load(Ordering::Relaxed)));
-        if det_sc != 0 && scancode == det_sc {
+        if !alt_held && det_sc != 0 && scancode == det_sc {
+            return true;
+        }
+        let wp_sc = vk_to_sdl_scancode(u32::from(config::waypoint_key_vk()));
+        if !alt_held && wp_sc != 0 && scancode == wp_sc && WAYPOINT_HOTKEY_ACTIVE.load(Ordering::Relaxed) {
             return true;
         }
     }
     if !BRIDGE.menu_open.load(Ordering::Relaxed) {
-        if is_detached_cam_flying_closed() && is_detached_cam_swallowed_sdl_scancode(scancode) {
+        if is_spooner_or_detached_cam_active()
+            && !alt_held
+            && is_detached_cam_swallowed_sdl_scancode(scancode)
+        {
             return true;
         }
         return false;
+    }
+    if is_spooner_or_detached_cam_active()
+        && !alt_held
+        && is_detached_cam_swallowed_sdl_scancode(scancode)
+    {
+        return true;
     }
     if config::block_all_game_input_while_open() {
         return (4..=231).contains(&scancode);
     }
     // Block `SDL_SCANCODE_F` (`9`) strictly while `Ctrl` is held (`Ctrl+F` Global Menu Search).
-    if scancode == 9 && ctrl_held {
+    if scancode == 9 && ctrl_held && !alt_held {
         return true;
     }
     matches!(scancode, 40 | 42 | 79..=82 | 88 | 90 | 92..=94 | 96 | 98)
 }
 
+#[cfg(test)]
+#[inline]
+fn blocks_game_sdl_scancode_with_ctrl(scancode: u32, ctrl_held: bool) -> bool {
+    blocks_game_sdl_scancode_with_mods(scancode, ctrl_held, false)
+}
+
 /// Returns whether an SDL3/SDL2 `SDL_Scancode` should be suppressed from reaching the host game.
 ///
+/// - Never swallows `Alt+F4` (`SDL_SCANCODE_F4 = 61`).
 /// - During `text_prompt` / `awaiting_rebind`: suppresses all standard keyboard scancodes (`4..=231`).
-/// - Always suppresses the configured open toggle key (default `F7` = scancode `64`).
+/// - Always suppresses the configured open toggle key (default `F7` = scancode `64`) when Alt is not held.
 /// - While Menyoo is open: suppresses Arrow keys (`79..=82`), `Return` (`40`), `Backspace` (`42`),
 ///   Numpad nav keys (`KP_ENTER 88`, `KP_2 90`, `KP_4 92`, `KP_5 93`, `KP_6 94`, `KP_8 96`,
 ///   `KP_0 98`), and `F` (`9`) strictly while `Ctrl` is held (`Ctrl+F` Global Menu Search),
 ///   leaving `WASD` (`26, 4, 22, 7`), plain `F`, `Space` (`44`), `Esc` (`41`), etc. untouched!
 pub fn blocks_game_sdl_scancode(scancode: u32) -> bool {
-    let ctrl_f_guard = scancode == 9
-        && BRIDGE.menu_open.load(Ordering::Relaxed)
-        && key_down(0x11)
-        && !key_down(0x12);
-    blocks_game_sdl_scancode_with_ctrl(scancode, ctrl_f_guard)
+    let alt_held = key_down(0x12);
+    let ctrl_held = key_down(0x11);
+    blocks_game_sdl_scancode_with_mods(scancode, ctrl_held, alt_held)
 }
 
 /// Returns whether an SDL3/SDL2 `SDL_GamepadButton` (`0=South/A`, `1=East/B`, `11..=14=D-Pad`)
@@ -6394,18 +6516,22 @@ pub fn blocks_game_sdl_gamepad_button(btn: i32) -> bool {
     let block_all = config::block_all_game_input_while_open()
         && !config::controller_passthrough_while_open();
     if menu_open {
-        // Full-isolation mode blocks ALL gamepad buttons while open; default mode suppresses ONLY
-        // D-Pad (11..=14) + A/Cross (0) + B/Circle (1) so X/Y/LB/RB/Start/sticks keep working!
-        if block_all || matches!(btn, 0 | 1 | 11..=14) {
+        // Full-isolation mode or active F9 Spooner/Detached Cam blocks gameplay gamepad buttons
+        // while open (leaving Start/Options `6` untouched in Spooner when `block_all` is OFF);
+        // default mode suppresses ONLY D-Pad (11..=14) + A/Cross (0) + B/Circle (1)!
+        if block_all
+            || matches!(btn, 0 | 1 | 11..=14)
+            || (is_spooner_or_detached_cam_active() && btn != 6)
+        {
             MENU_NAV_PREV_OPEN_SDL.store(true, Ordering::Release);
             MENU_NAV_CLOSE_SDL_HELD.fetch_or(1u32 << (btn as u32), Ordering::Relaxed);
             return true;
         }
         return false;
     }
-    if !menu_open && is_detached_cam_flying_closed() {
-        // Suppress Free Cam flight/roll/zoom/speed buttons (`A/X/LB/RB/D-Pad`) from the game!
-        if matches!(btn, 0 | 2 | 9 | 10 | 11..=14) {
+    if !menu_open && is_spooner_or_detached_cam_active() {
+        // Suppress all gameplay gamepad buttons except Start/Options (`6`) during F9 Spooner / Detached Free Cam!
+        if btn != 6 {
             return true;
         }
     }
@@ -6528,7 +6654,13 @@ pub fn xinput_suppressed_buttons_mask_for(user_index: u32, raw_buttons: u16) -> 
     let block_all = config::block_all_game_input_while_open()
         && !config::controller_passthrough_while_open();
     if BRIDGE.menu_open.load(Ordering::Relaxed) {
-        let mask = if block_all { 0xFFFF } else { XINPUT_MENU_NAV_MASK };
+        let mask = if block_all {
+            0xFFFF
+        } else if is_spooner_or_detached_cam_active() {
+            0xFFEF // Block all gameplay buttons (keep Start `0x0010` free)
+        } else {
+            XINPUT_MENU_NAV_MASK
+        };
         MENU_NAV_PREV_OPEN_XINPUT.store(true, Ordering::Release);
         MENU_NAV_CLOSE_XINPUT_HELD[slot].store(raw_buttons & mask, Ordering::Relaxed);
         return mask;
@@ -6554,10 +6686,10 @@ pub fn xinput_suppressed_buttons_mask_for(user_index: u32, raw_buttons: u16) -> 
             latched = still;
         }
     }
-    if is_detached_cam_flying_closed() {
-        // Suppress Free Cam flight/roll/zoom/speed buttons (`D-Pad + LB + RB + A + X`) from the game!
-        const XINPUT_DETACHED_CAM_MASK: u16 = 0x530F;
-        return latched | XINPUT_DETACHED_CAM_MASK;
+    if is_spooner_or_detached_cam_active() {
+        // Suppress all gameplay XInput buttons except Start (`0x0010`) during F9 Spooner / Detached Free Cam!
+        const XINPUT_CAM_ISOLATION_MASK: u16 = 0xFFEF;
+        return latched | XINPUT_CAM_ISOLATION_MASK;
     }
     if PAD_TOGGLE_CHORD_ACTIVE.load(Ordering::Relaxed) && config::pad_open_combo_enabled() {
         let (_, trig_bit) = active_pad_combo_spec();
@@ -6670,7 +6802,7 @@ pub fn blocks_game_dpad() -> bool {
     if BRIDGE.menu_open.load(Ordering::Relaxed)
         || chord_uses_dpad
         || blocks_game_pad_capture()
-        || is_detached_cam_flying_closed()
+        || is_spooner_or_detached_cam_active()
     {
         return true;
     }
@@ -11541,6 +11673,159 @@ mod tests {
 
         BRIDGE.detached_cam_hotkey_vk.store(prev_det_vk, Ordering::Relaxed);
         config::set_controller_support_enabled(prev_ctrl);
+        hook::set_loop_mask_ex(prev_ex);
+        PREVIEW_FORCED.store(prev_en, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn v431_gh156_alt_f4_never_swallowed_or_blocked() {
+        let _guard = TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_en = PREVIEW_FORCED.swap(true, Ordering::SeqCst);
+        let prev_wp_vk = config::waypoint_key_vk();
+        let prev_wp_act = WAYPOINT_HOTKEY_ACTIVE.swap(true, Ordering::Relaxed);
+        let prev_quick = QUICK_HOTKEYS_ACTIVE.swap(true, Ordering::Relaxed);
+        let prev_block_all = block_all_game_input_while_open();
+        config::set_waypoint_key_vk(0x73); // VK_F4
+        clear_capture_close_latch();
+        BRIDGE.awaiting_rebind.store(false, Ordering::Relaxed);
+        let (prev_cfg_open_vk, prev_cfg_det_vk) = with_state_mut(|s| {
+            let prev = (s.cfg.open_key_vk, s.cfg.detached_cam_hotkey_vk);
+            s.cfg.open_key_vk = 0x73; // VK_F4
+            s.cfg.detached_cam_hotkey_vk = 0x73; // VK_F4
+            s.text_prompt = None;
+            s.pending_rebind = None;
+            s.close_menu(); // calls sync_bridge() with F4 active
+            prev
+        });
+
+        assert_eq!(vk_to_sdl_scancode(0x73), 61, "VK_F4 must map to SDL_SCANCODE_F4 (61)");
+        assert_eq!(open_key_vk(), 0x73);
+
+        // 1. Plain F4 (VK 0x73 / SDL scancode 61) IS blocked when bound as open/freecam/waypoint key.
+        assert!(blocks_game_vk_with_mods(0x73, false, false));
+        assert!(blocks_game_sdl_scancode_with_mods(61, false, false));
+
+        // 2. Alt+F4 is NEVER swallowed/blocked while closed — even when open_vk, detached_cam_hotkey_vk,
+        //    and waypoint_key_vk are ALL bound to F4!
+        assert!(!blocks_game_vk_with_mods(0x73, false, true), "Alt+F4 must NEVER be blocked while closed");
+        assert!(!blocks_game_sdl_scancode_with_mods(61, false, true), "SDL Alt+F4 must NEVER be blocked");
+
+        // 3. Alt+F4 is STILL never blocked while menu is open with block_all_game_input_while_open=true
+        //    or even while a text prompt is active!
+        set_block_all_game_input_while_open(true);
+        with_state_mut(|s| s.open_menu());
+        assert!(!blocks_game_vk_with_mods(0x73, false, true), "Alt+F4 must NEVER be blocked while menu open");
+        assert!(!blocks_game_sdl_scancode_with_mods(61, false, true), "SDL Alt+F4 must pass while menu open");
+        with_state_mut(|s| s.open_text_prompt(menu::TextPromptKind::GlobalMenuSearch));
+        assert!(!blocks_game_vk_with_mods(0x73, false, true), "Alt+F4 must pass even during text prompt");
+        assert!(!blocks_game_sdl_scancode_with_mods(61, false, true));
+
+        // 4. Interactive rebind capture ignores Alt+F4 cleanly (just like Alt+Tab).
+        let mut down_bits = [0u64; 4];
+        down_bits[0x12 / 64] |= 1u64 << (0x12 % 64); // VK_MENU
+        down_bits[0x73 / 64] |= 1u64 << (0x73 % 64); // VK_F4
+        let mut prev_bits = [0u64; 4];
+        assert_eq!(poll_vk_edge_from_bits(&down_bits, &mut prev_bits, true), None);
+
+        // 5. Close menu & verify: intentional Alt+H/B/V/T quick hotkeys STILL block cleanly while closed,
+        //    whereas Alt+<other hotkey> (e.g. F7 open key) is NOT swallowed!
+        with_state_mut(|s| {
+            s.cfg.open_key_vk = 0x76; // F7
+            s.cfg.detached_cam_hotkey_vk = 0x78; // F9
+            s.text_prompt = None;
+            s.close_menu();
+        });
+        clear_capture_close_latch();
+        assert!(!blocks_game_vk_with_mods(0x76, false, true), "Alt+F7 must not be swallowed");
+        assert!(!blocks_game_sdl_scancode_with_mods(64, false, true), "SDL Alt+F7 must not be swallowed");
+        assert!(blocks_game_vk_with_mods(0x48, false, true), "Alt+H quick hotkey must still block");
+        assert!(blocks_game_vk_with_mods(0x42, false, true), "Alt+B quick hotkey must still block");
+        assert!(blocks_game_vk_with_mods(0x56, false, true), "Alt+V quick hotkey must still block");
+        assert!(blocks_game_vk_with_mods(0x54, false, true), "Alt+T quick hotkey must still block");
+
+        // Restore all globals cleanly
+        with_state_mut(|s| {
+            s.cfg.open_key_vk = prev_cfg_open_vk;
+            s.cfg.detached_cam_hotkey_vk = prev_cfg_det_vk;
+            s.sync_bridge();
+        });
+        set_block_all_game_input_while_open(prev_block_all);
+        QUICK_HOTKEYS_ACTIVE.store(prev_quick, Ordering::Relaxed);
+        WAYPOINT_HOTKEY_ACTIVE.store(prev_wp_act, Ordering::Relaxed);
+        config::set_waypoint_key_vk(prev_wp_vk);
+        PREVIEW_FORCED.store(prev_en, Ordering::SeqCst);
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn v431_scorty_spooner_input_block_and_alt_f4_safety() {
+        let _guard = TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_en = PREVIEW_FORCED.swap(true, Ordering::SeqCst);
+        let prev_sc = hook::is_spooner_cam_active();
+        let prev_ex = hook::active_loop_mask_ex();
+        let prev_ctrl = config::controller_support_enabled();
+        let prev_block_all = block_all_game_input_while_open();
+
+        config::set_controller_support_enabled(true);
+        set_block_all_game_input_while_open(false);
+        with_state_mut(|s| s.close_menu());
+        hook::set_spooner_cam_active(true);
+        hook::set_loop_mask_ex(prev_ex | hook::LOOP_EX_DETACHED_CAM);
+
+        assert!(is_spooner_or_detached_cam_active());
+        // All gameplay keys + LMB/RMB must be blocked from reaching the game during F9 Spooner!
+        for vk in [
+            0x57u32, 0x41, 0x53, 0x44, // WASD
+            0x46, 0x20, 0x10, 0x11, // F, Space, Shift, Ctrl
+            0x45, 0x51, 0x52, 0x47, 0x43, 0x56, 0x4D, 0x09, 0x54, 0x50, 0x58, 0x5A,
+            0x31, 0x35, 0x39, // 1..9
+            0x25, 0x26, 0x27, 0x28, // Arrows
+            0x01, 0x02, // LMB, RMB
+        ] {
+            assert!(
+                blocks_game_vk_with_mods(vk, false, false),
+                "F9 Spooner must block gameplay vk 0x{vk:02X}"
+            );
+        }
+        // SDL scancodes for F(9), Space(44), W(26), Tab(43), 1(30), Arrows(79..82) are blocked too!
+        for sc in [9u32, 44, 26, 4, 22, 7, 43, 30, 79, 82, 224, 225] {
+            assert!(
+                blocks_game_sdl_scancode_with_mods(sc, false, false),
+                "F9 Spooner must block gameplay SDL scancode {sc}"
+            );
+        }
+        // Controller analog & gameplay buttons blocked (Start `6` / `0x0010` stays free!).
+        assert!(blocks_game_controller_analog());
+        assert!(blocks_game_dpad());
+        assert!(blocks_game_sdl_gamepad_button(0)); // A
+        assert!(blocks_game_sdl_gamepad_button(3)); // Y (enter vehicle)
+        assert!(!blocks_game_sdl_gamepad_button(6)); // Start stays free
+        assert_eq!(xinput_suppressed_buttons_mask_for(0, 0xFFFF), 0xFFEF);
+
+        // Safe exceptions: Esc (`0x1B` / SDL `41`) and Alt+F4 (`0x73` / SDL `61` with Alt) NEVER blocked!
+        assert!(!blocks_game_vk_with_mods(0x1B, false, false), "Esc must stay unblocked");
+        assert!(!blocks_game_sdl_scancode_with_mods(41, false, false), "SDL Esc must stay unblocked");
+        assert!(!blocks_game_vk_with_mods(0x73, false, true), "Alt+F4 must NEVER be blocked in F9 Spooner");
+        assert!(!blocks_game_sdl_scancode_with_mods(61, false, true), "SDL Alt+F4 must NEVER be blocked");
+
+        // Even with spawn list open + block_all=false, gameplay keys stay blocked while Alt+F4 passes!
+        with_state_mut(|s| s.open_menu());
+        assert!(blocks_game_vk_with_mods(0x46, false, false), "F stays blocked while Spooner menu open");
+        assert!(blocks_game_vk_with_mods(0x01, false, false), "LMB stays blocked while Spooner menu open");
+        assert!(!blocks_game_vk_with_mods(0x73, false, true), "Alt+F4 still passes with Spooner menu open");
+
+        // Exiting Spooner & closing menu restores normal gameplay immediately!
+        with_state_mut(|s| s.close_menu());
+        hook::set_spooner_cam_active(false);
+        hook::set_loop_mask_ex(prev_ex & !hook::LOOP_EX_DETACHED_CAM);
+        assert!(!is_spooner_or_detached_cam_active());
+        assert!(!blocks_game_vk_with_mods(0x46, false, false));
+        assert!(!blocks_game_vk_with_mods(0x01, false, false));
+
+        // Restore all globals cleanly
+        set_block_all_game_input_while_open(prev_block_all);
+        config::set_controller_support_enabled(prev_ctrl);
+        hook::set_spooner_cam_active(prev_sc);
         hook::set_loop_mask_ex(prev_ex);
         PREVIEW_FORCED.store(prev_en, Ordering::SeqCst);
     }

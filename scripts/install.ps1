@@ -33,7 +33,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v4.3.0"
+$SCRIPT_VERSION = "v4.3.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
@@ -731,6 +731,7 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($norm.Equals($PickedDir, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($seen.Contains($norm)) { return }
+        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object {
                 ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
@@ -763,13 +764,15 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
             $d = if ($sub) { Join-Path $Root $sub } else { $Root }
             & $checkDir $d
         }
-        foreach ($verContainer in @("bins", "builds", "versions", "runtime")) {
+        foreach ($verContainer in @("engines", "bins", "builds", "versions", "runtime")) {
             $vcDir = Join-Path $Root $verContainer
             if (Test-Path -LiteralPath $vcDir -PathType Container) {
                 foreach ($verSub in @(Get-ChildItem -LiteralPath $vcDir -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 8)) {
                     & $checkDir $verSub.FullName
                     & $checkDir (Join-Path $verSub.FullName "bins")
+                    & $checkDir (Join-Path $verSub.FullName "bins\x64")
                     & $checkDir (Join-Path $verSub.FullName "bin")
+                    & $checkDir (Join-Path $verSub.FullName "bin\x64")
                 }
             }
         }
@@ -1082,7 +1085,7 @@ function Get-LanguagePackStringCount([string]$Path) {
     }
 }
 
-function Stage-StuffDir([string]$TargetStuff, [string]$SourceRoot = "") {
+function Stage-StuffDir([string]$TargetStuff, [string]$SourceRoot = "", [switch]$SkipSeedUserConfig) {
     $srcBase = if ($SourceRoot) { $SourceRoot } else { $RepoRoot }
     $folders = @(
         $TargetStuff,
@@ -1109,7 +1112,9 @@ function Stage-StuffDir([string]$TargetStuff, [string]$SourceRoot = "") {
     $pluginsReadmeSrc = "$srcBase\menyooStuff\plugins\README.txt"
     $pluginsReadmeDst = "$TargetStuff\plugins\README.txt"
     if (Test-Path -LiteralPath $pluginsReadmeSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $pluginsReadmeSrc -Destination $pluginsReadmeDst -Force
+        if ([System.IO.Path]::GetFullPath($pluginsReadmeSrc) -ine [System.IO.Path]::GetFullPath($pluginsReadmeDst)) {
+            Copy-Item -LiteralPath $pluginsReadmeSrc -Destination $pluginsReadmeDst -Force
+        }
     } elseif (-not (Test-Path -LiteralPath $pluginsReadmeDst -PathType Leaf)) {
         @'
 MENYOO DX12 - Plugins & Scripts Quick-Start Guide (menyooStuff\plugins\)
@@ -1137,7 +1142,9 @@ OPTION B: NATIVE 64-BIT .dll PLUGINS (Rust or C/C++, SDK v2)
     $headersReadmeSrc = "$srcBase\menyooStuff\Headers\README.txt"
     $headersReadmeDst = "$TargetStuff\Headers\README.txt"
     if (Test-Path -LiteralPath $headersReadmeSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $headersReadmeSrc -Destination $headersReadmeDst -Force
+        if ([System.IO.Path]::GetFullPath($headersReadmeSrc) -ine [System.IO.Path]::GetFullPath($headersReadmeDst)) {
+            Copy-Item -LiteralPath $headersReadmeSrc -Destination $headersReadmeDst -Force
+        }
     } elseif (-not (Test-Path -LiteralPath $headersReadmeDst -PathType Leaf)) {
         @'
 MENYOO DX12 - Custom Menu Header Banners (menyooStuff\Headers\)
@@ -1166,6 +1173,7 @@ credited in the menu footer bar.
         $langInstalled = 0
         foreach ($lf in @(Get-ChildItem -LiteralPath $srcLanguages -File -ErrorAction SilentlyContinue)) {
             $dstLang = Join-Path "$TargetStuff\languages" $lf.Name
+            if ([System.IO.Path]::GetFullPath($lf.FullName) -ieq [System.IO.Path]::GetFullPath($dstLang)) { continue }
             if ($lf.Name -ieq "README.txt" -or (-not (Test-Path -LiteralPath $dstLang -PathType Leaf))) {
                 Copy-Item -LiteralPath $lf.FullName -Destination $dstLang -Force
                 if ($lf.Extension -ieq ".json") { $langInstalled++ }
@@ -1205,6 +1213,7 @@ credited in the menu footer bar.
     if ($srcScripts) {
         foreach ($sf in @(Get-ChildItem -LiteralPath $srcScripts -File -ErrorAction SilentlyContinue)) {
             $dstScript = Join-Path "$TargetStuff\scripts" $sf.Name
+            if ([System.IO.Path]::GetFullPath($sf.FullName) -ieq [System.IO.Path]::GetFullPath($dstScript)) { continue }
             if ($sf.Name -ieq "README.txt" -or (-not (Test-Path -LiteralPath $dstScript -PathType Leaf))) {
                 Copy-Item -LiteralPath $sf.FullName -Destination $dstScript -Force
             }
@@ -1213,13 +1222,13 @@ credited in the menu footer bar.
 
     # Only copy custom user-captured previews if present in menyooStuff\Previews (never auto-copy generic AI assets\Previews).
     $srcPreviews = "$srcBase\menyooStuff\Previews"
-    if ((Test-Path -LiteralPath $srcPreviews -PathType Container) -and (@(Get-ChildItem -LiteralPath $srcPreviews -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0)) {
+    if ((Test-Path -LiteralPath $srcPreviews -PathType Container) -and ([System.IO.Path]::GetFullPath($srcPreviews).TrimEnd('\') -ine [System.IO.Path]::GetFullPath("$TargetStuff\Previews").TrimEnd('\')) -and (@(Get-ChildItem -LiteralPath $srcPreviews -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1).Count -gt 0)) {
         Copy-TreeLiteral $srcPreviews "$TargetStuff\Previews"
     }
 
     # Optional Portrait Info Cards pack (only installed if user explicitly placed menyooStuff\Cards)
     $srcCards = "$srcBase\menyooStuff\Cards"
-    if (Test-Path -LiteralPath $srcCards -PathType Container) {
+    if ((Test-Path -LiteralPath $srcCards -PathType Container) -and ([System.IO.Path]::GetFullPath($srcCards).TrimEnd('\') -ine [System.IO.Path]::GetFullPath("$TargetStuff\Cards").TrimEnd('\'))) {
         $cardImages = @(Get-ChildItem -LiteralPath $srcCards -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in ".png", ".webp" })
         if ($cardImages.Count -gt 0) {
             Write-Host "[Cards] Installing $($cardImages.Count) optional Portrait Info Cards -> $TargetStuff\Cards ..." -ForegroundColor Cyan
@@ -1228,15 +1237,34 @@ credited in the menu footer bar.
         }
     }
 
+    $srcCfgExample = @(
+        "$srcBase\config\menyooConfig.example.ini",
+        "$srcBase\menyooStuff\menyooConfig.example.ini"
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($srcCfgExample) {
+        $exampleCfgDst = "$TargetStuff\menyooConfig.example.ini"
+        if ([System.IO.Path]::GetFullPath($srcCfgExample) -ine [System.IO.Path]::GetFullPath($exampleCfgDst)) {
+            Copy-Item -LiteralPath $srcCfgExample -Destination $exampleCfgDst -Force
+        }
+    }
     $srcCfg = @(
         "$srcBase\config\menyooConfig.example.ini",
+        "$srcBase\menyooStuff\menyooConfig.example.ini",
         "$srcBase\menyooStuff\menyooConfig.ini"
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     $cfgDst = "$TargetStuff\menyooConfig.ini"
-    if ($srcCfg -and (-not (Test-Path -LiteralPath $cfgDst))) {
-        Copy-Item -LiteralPath $srcCfg -Destination $cfgDst -Force
-        Write-Host "[Config] Created default config: $cfgDst" -ForegroundColor Green
-    } else {
+    if (-not $SkipSeedUserConfig) {
+        if (-not (Test-Path -LiteralPath $cfgDst -PathType Leaf)) {
+            if ($srcCfg) {
+                Copy-Item -LiteralPath $srcCfg -Destination $cfgDst -Force
+                Write-Host "[Config] Created default config: $cfgDst" -ForegroundColor Green
+            } else {
+                Write-Host "[Config] No template found; Menyoo will auto-create menyooConfig.ini on first launch." -ForegroundColor Cyan
+            }
+        } else {
+            Write-Host "[Config] Preserved existing config: $cfgDst" -ForegroundColor Yellow
+        }
+    } elseif (Test-Path -LiteralPath $cfgDst -PathType Leaf) {
         Write-Host "[Config] Preserved existing config: $cfgDst" -ForegroundColor Yellow
     }
 
@@ -1300,7 +1328,10 @@ credited in the menu footer bar.
         "$srcBase\menyooStuff\keybinds.example.ini"
     ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
     if ($srcKeybindsEx) {
-        Copy-Item -LiteralPath $srcKeybindsEx -Destination "$TargetStuff\keybinds.example.ini" -Force
+        $kbExDst = "$TargetStuff\keybinds.example.ini"
+        if ([System.IO.Path]::GetFullPath($srcKeybindsEx) -ine [System.IO.Path]::GetFullPath($kbExDst)) {
+            Copy-Item -LiteralPath $srcKeybindsEx -Destination $kbExDst -Force
+        }
     }
 
     if (Test-Path -LiteralPath "$srcBase\config\names.example.json") {
@@ -2035,6 +2066,7 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if (Test-IsCargoBuildDir $norm) { return }
         if ($seen.Contains($norm)) { return }
+        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$') } |
             Sort-Object LastWriteTime -Descending |
@@ -2069,6 +2101,75 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
         }
     }
     return @($found)
+}
+
+function Test-IsDesktopLauncherRoot([string]$Dir) {
+    if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) {
+        return [PSCustomObject]@{ IsLauncherRoot = $false; Reasons = @(); HasModsDir = $false; HasEnginesDir = $false; EngineCandidates = @() }
+    }
+    try { $norm = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\', '/') } catch { $norm = $Dir.TrimEnd('\', '/') }
+
+    $reasons = New-Object System.Collections.Generic.List[string]
+    $hasEnginesDir  = Test-Path -LiteralPath (Join-Path $norm "engines") -PathType Container
+    $hasInternalDir = Test-Path -LiteralPath (Join-Path $norm "_internal") -PathType Container
+    $hasModsDir     = Test-Path -LiteralPath (Join-Path $norm "mods") -PathType Container
+    $hasWebView2    = (Test-Path -LiteralPath (Join-Path $norm "WebView2Loader.dll") -PathType Leaf) -or
+                      (Test-Path -LiteralPath (Join-Path $norm "_internal\WebView2Loader.dll") -PathType Leaf)
+    $hasElectron    = (Test-Path -LiteralPath (Join-Path $norm "resources\app.asar") -PathType Leaf) -or
+                      (Test-Path -LiteralPath (Join-Path $norm "chrome_100_percent.pak") -PathType Leaf)
+
+    if ($hasEnginesDir)  { $reasons.Add("engines\ subfolder") }
+    if ($hasInternalDir) { $reasons.Add("_internal\ bundle folder") }
+    if ($hasWebView2)    { $reasons.Add("WebView2Loader.dll") }
+    if ($hasElectron)    { $reasons.Add("Electron / Chromium UI resources") }
+
+    $exes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+    $launcherExes = @($exes | Where-Object { $_.Name -match '(?i)(launcher|updater|frontend|manager)[^\\]*\.exe$' })
+    $nonWrapExes  = @($exes | Where-Object {
+        ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
+        ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$')
+    })
+    $hasDirectAgility = ((Test-Path -LiteralPath (Join-Path $norm "D3D12\D3D12Core.dll") -PathType Leaf) -or
+                         (Test-Path -LiteralPath (Join-Path $norm "D3D12Core.dll") -PathType Leaf)) -and ($nonWrapExes.Count -gt 0)
+    $directDx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+
+    # Only scan local engine subfolders inside $norm (engines\*\bin\, bins\, bin\, etc.) when markers or launcher EXEs exist.
+    $engineCands = @()
+    $strongMarkers = ($hasEnginesDir -or $hasInternalDir -or $hasWebView2 -or $hasElectron)
+    if ($strongMarkers -or ($launcherExes.Count -gt 0 -and $directDx12Exes.Count -eq 0 -and (-not $hasDirectAgility))) {
+        $allComp = @(Find-CompanionDx12EngineDirs $norm)
+        $localComp = @($allComp | Where-Object { $_.Dir.StartsWith("$norm\", [System.StringComparison]::OrdinalIgnoreCase) })
+        $engineCands = if ($localComp.Count -gt 0) { $localComp } else { $allComp }
+    }
+
+    $isLauncherRoot = $false
+    if ($strongMarkers -and (-not $hasDirectAgility)) {
+        $isLauncherRoot = $true
+    } elseif (($launcherExes.Count -gt 0) -and ($directDx12Exes.Count -eq 0) -and (-not $hasDirectAgility) -and ($hasModsDir -or $engineCands.Count -gt 0)) {
+        $reasons.Add("launcher executable ($($launcherExes[0].Name))")
+        $isLauncherRoot = $true
+    }
+
+    return [PSCustomObject]@{
+        IsLauncherRoot   = $isLauncherRoot
+        Reasons          = @($reasons)
+        HasModsDir       = $hasModsDir
+        HasEnginesDir    = $hasEnginesDir
+        EngineCandidates = @($engineCands)
+    }
+}
+
+function Get-MenyooStuffDirForTarget([string]$RunnerDir, [string]$ProxyRelPath, [bool]$PreferModsStuff = $false) {
+    if (-not $RunnerDir) { return "" }
+    $rootStuff = Join-Path $RunnerDir "menyooStuff"
+    if ($ProxyRelPath -like "mods\*") {
+        $modsStuff = Join-Path $RunnerDir "mods\menyooStuff"
+        if (Test-Path -LiteralPath $modsStuff -PathType Container) { return $modsStuff }
+        if ($PreferModsStuff) { return $modsStuff }
+        if (Test-Path -LiteralPath $rootStuff -PathType Container) { return $rootStuff }
+        return $modsStuff
+    }
+    return $rootStuff
 }
 
 function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [string]$InstallMode = "") {
@@ -2229,7 +2330,135 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
         }
     }
 
-    if ($dx12Exes.Count -eq 0 -and (-not $hasD3D12Core)) {
+    $forceLauncherModsMode = $false
+    $launcherInfo = Test-IsDesktopLauncherRoot $Dir
+    if ($launcherInfo.IsLauncherRoot) {
+        $reasonTxt = if ($launcherInfo.Reasons.Count -gt 0) { $launcherInfo.Reasons -join ", " } else { "desktop launcher layout" }
+        Write-Host ""
+        Write-Host "  ==========================================================================" -ForegroundColor Yellow
+        Write-Host "   [!] DESKTOP GAME LAUNCHER FOLDER DETECTED!" -ForegroundColor Yellow
+        Write-Host "  ==========================================================================" -ForegroundColor Yellow
+        Write-Host "   Picked folder : $Dir" -ForegroundColor White
+        Write-Host "   Detected      : $reasonTxt" -ForegroundColor DarkGray
+        Write-Host "   This folder looks like a desktop game launcher, not the game engine folder." -ForegroundColor Yellow
+        Write-Host "   Installing dxgi.dll next to the launcher can break its UI." -ForegroundColor Yellow
+        Write-Host ""
+
+        $engCands = @($launcherInfo.EngineCandidates)
+        if ($AllowRedirect) {
+            if ($launcherInfo.HasModsDir -and $engCands.Count -gt 0) {
+                Write-Host "   Choose a safe install location (dxgi.dll will NOT be placed beside the launcher):" -ForegroundColor Cyan
+                Write-Host "     [1] Install as mods\MenyooDX12.dll + mods\menyooStuff\ (Recommended -- keeps launcher UI untouched)" -ForegroundColor Green
+                for ($i = 0; $i -lt $engCands.Count; $i++) {
+                    Write-Host ("     [{0}] Install into engine folder: {1}  ({2})" -f ($i + 2), $engCands[$i].Dir, ($engCands[$i].Exes -join ", ")) -ForegroundColor White
+                }
+                Write-Host "     [B] Browse for your game engine folder" -ForegroundColor Cyan
+                Write-Host "     [Q] Cancel install" -ForegroundColor DarkGray
+                Write-Host ""
+                $lAns = ("$(Read-Host "  Press Enter for [1] mods\MenyooDX12.dll, enter a number, [B]rowse, or [Q]uit")").Trim()
+                if ($lAns -ieq "Q") {
+                    throw "Install cancelled. Select your engine folder (e.g. engines\...\bin\) or use mods\MenyooDX12.dll."
+                } elseif (-not $lAns -or $lAns -eq "1") {
+                    $forceLauncherModsMode = $true
+                    Write-Host "  [Safe Mode] Installing as mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher UI stays untouched." -ForegroundColor Green
+                } elseif (($lAns -match '^\d+$') -and ([int]$lAns -ge 2) -and ([int]$lAns -le ($engCands.Count + 1))) {
+                    $Dir = $engCands[[int]$lAns - 2].Dir
+                    Write-Host "  [Redirect] Installing into engine folder: $Dir" -ForegroundColor Green
+                } elseif ($lAns -ieq "B") {
+                    $rePicked = Pick-FolderDialog "Select your game engine .exe folder (NOT the desktop launcher root)"
+                    if (-not $rePicked) { $rePicked = ("$(Read-Host "  Paste your game engine folder path")").Trim() }
+                    if (-not $rePicked) { throw "Install cancelled." }
+                    $rePicked = $rePicked.Trim().Trim('"')
+                    if ($rePicked.Length -gt 3) { $rePicked = $rePicked.TrimEnd('\', '/') }
+                    if (-not (Test-Path -LiteralPath $rePicked -PathType Container)) { throw "Folder not found: '$rePicked'" }
+                    $Dir = (Resolve-Path -LiteralPath $rePicked).Path
+                } else {
+                    $forceLauncherModsMode = $true
+                    Write-Host "  [Safe Mode] Installing as mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher UI stays untouched." -ForegroundColor Green
+                }
+            } elseif ($engCands.Count -gt 0) {
+                Write-Host "   Found engine folder(s) inside this launcher:" -ForegroundColor Green
+                for ($i = 0; $i -lt $engCands.Count; $i++) {
+                    Write-Host ("     [{0}] {1}  ({2})" -f ($i + 1), $engCands[$i].Dir, ($engCands[$i].Exes -join ", ")) -ForegroundColor Cyan
+                }
+                Write-Host "     [M] Install as mods\MenyooDX12.dll + mods\menyooStuff\ (keeps launcher UI untouched)" -ForegroundColor White
+                Write-Host "     [B] Browse for a different folder" -ForegroundColor White
+                Write-Host "     [Q] Cancel install" -ForegroundColor DarkGray
+                Write-Host ""
+                $lAns = ("$(Read-Host "  Press Enter for [1], enter [1-$($engCands.Count)], [M]ods mode, [B]rowse, or [Q]uit")").Trim()
+                if ($lAns -ieq "Q") {
+                    throw "Install cancelled. Select your engine folder (e.g. engines\...\bin\) or use mods\MenyooDX12.dll."
+                } elseif ($lAns -ieq "M") {
+                    $forceLauncherModsMode = $true
+                    Write-Host "  [Safe Mode] Installing as mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher UI stays untouched." -ForegroundColor Green
+                } elseif (-not $lAns) {
+                    $Dir = $engCands[0].Dir
+                    Write-Host "  [Redirect] Installing into engine folder: $Dir" -ForegroundColor Green
+                } elseif (($lAns -match '^\d+$') -and ([int]$lAns -ge 1) -and ([int]$lAns -le $engCands.Count)) {
+                    $Dir = $engCands[[int]$lAns - 1].Dir
+                    Write-Host "  [Redirect] Installing into engine folder: $Dir" -ForegroundColor Green
+                } elseif ($lAns -ieq "B") {
+                    $rePicked = Pick-FolderDialog "Select your game engine .exe folder (NOT the desktop launcher root)"
+                    if (-not $rePicked) { $rePicked = ("$(Read-Host "  Paste your game engine folder path")").Trim() }
+                    if (-not $rePicked) { throw "Install cancelled." }
+                    $rePicked = $rePicked.Trim().Trim('"')
+                    if ($rePicked.Length -gt 3) { $rePicked = $rePicked.TrimEnd('\', '/') }
+                    if (-not (Test-Path -LiteralPath $rePicked -PathType Container)) { throw "Folder not found: '$rePicked'" }
+                    $Dir = (Resolve-Path -LiteralPath $rePicked).Path
+                } else {
+                    $Dir = $engCands[0].Dir
+                    Write-Host "  [Redirect] Installing into engine folder: $Dir" -ForegroundColor Green
+                }
+            } else {
+                Write-Host "   Menyoo will install as mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher's" -ForegroundColor Green
+                Write-Host "   own DXGI/UI keeps working." -ForegroundColor Green
+                Write-Host "     [1] Install as mods\MenyooDX12.dll + mods\menyooStuff\ (Recommended)" -ForegroundColor Green
+                Write-Host "     [B] Browse for your game engine .exe folder instead" -ForegroundColor Cyan
+                Write-Host "     [Q] Cancel install" -ForegroundColor DarkGray
+                Write-Host ""
+                $lAns = ("$(Read-Host "  Press Enter for [1] mods\MenyooDX12.dll, [B]rowse, or [Q]uit")").Trim()
+                if ($lAns -ieq "Q") {
+                    throw "Install cancelled."
+                } elseif ($lAns -ieq "B") {
+                    $rePicked = Pick-FolderDialog "Select your game engine .exe folder (NOT the desktop launcher root)"
+                    if (-not $rePicked) { $rePicked = ("$(Read-Host "  Paste your game engine folder path")").Trim() }
+                    if (-not $rePicked) { throw "Install cancelled." }
+                    $rePicked = $rePicked.Trim().Trim('"')
+                    if ($rePicked.Length -gt 3) { $rePicked = $rePicked.TrimEnd('\', '/') }
+                    if (-not (Test-Path -LiteralPath $rePicked -PathType Container)) { throw "Folder not found: '$rePicked'" }
+                    $Dir = (Resolve-Path -LiteralPath $rePicked).Path
+                } else {
+                    $forceLauncherModsMode = $true
+                    Write-Host "  [Safe Mode] Installing as mods\MenyooDX12.dll + mods\menyooStuff\." -ForegroundColor Green
+                }
+            }
+        } else {
+            # Unattended (-GameDir): NEVER drop dxgi.dll or version.dll beside a desktop launcher EXE!
+            $reqProxy = $ProxyName.Trim().ToLowerInvariant()
+            if ($reqProxy -eq "dxgi" -or $reqProxy -eq "version") {
+                $engHint = if ($engCands.Count -gt 0) { " or pass -GameDir `"$($engCands[0].Dir)`"" } else { "" }
+                throw "Refusing to install $reqProxy.dll next to a desktop game launcher in '$Dir' (this can break the launcher UI). Re-run with -ProxyName mods to install into mods\MenyooDX12.dll$engHint."
+            }
+            if ($launcherInfo.HasModsDir -or ($reqProxy -eq "mods")) {
+                $forceLauncherModsMode = $true
+                Write-Host "   [Safe Mode] Targeting mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher's own DXGI/UI keeps working." -ForegroundColor Green
+            } elseif ($engCands.Count -gt 0) {
+                $Dir = $engCands[0].Dir
+                Write-Host "   [Redirect] Automatically targeting engine folder instead of launcher root: $Dir" -ForegroundColor Green
+            } else {
+                $forceLauncherModsMode = $true
+                Write-Host "   [Safe Mode] Targeting mods\MenyooDX12.dll + mods\menyooStuff\ so the launcher's own DXGI/UI keeps working." -ForegroundColor Green
+            }
+        }
+        $hasMsGameCfg = Test-Path -LiteralPath (Join-Path $Dir "MicrosoftGame.Config")
+        $hasRpfFiles  = Test-HasRpfFiles $Dir
+        $exes = @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+        $nonWrapExes = @($exes | Where-Object { $_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$' })
+        $hasD3D12Core = ((Test-Path -LiteralPath (Join-Path $Dir "D3D12\D3D12Core.dll")) -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll"))) -and ($nonWrapExes.Count -gt 0)
+        $dx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+    }
+
+    if ((-not $forceLauncherModsMode) -and $dx12Exes.Count -eq 0 -and (-not $hasD3D12Core)) {
         $isD3D12Subdir = (((Split-Path -Leaf $Dir) -ieq "D3D12") -or (Test-Path -LiteralPath (Join-Path $Dir "D3D12Core.dll") -PathType Leaf)) -and ($exes.Count -eq 0)
         $companions = @(Find-CompanionDx12EngineDirs $Dir)
         if ($companions.Count -gt 0) {
@@ -2316,10 +2545,6 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $bins = Ensure-Built
 
     $effectiveMode = Resolve-MenyooInstallMode $InstallMode $Dir
-    $srcDll = Resolve-ModeProxyDll $RepoRoot $effectiveMode $bins.Dll
-    if (-not $srcDll -or -not (Test-Path -LiteralPath $srcDll)) {
-        throw "Could not find dxgi.dll."
-    }
     $dstDll = Join-Path $Dir "dxgi.dll"
     $verDll = Join-Path $Dir "version.dll"
     $modsDir = Join-Path $Dir "mods"
@@ -2336,12 +2561,22 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
 
     # Determine target proxy filename (`dxgi.dll`, `version.dll`, or `mods\MenyooDX12.dll`).
     $existingProxyRel = Get-InstalledMenyooProxyRelPath $Dir
-    $targetProxyRel = switch ($ProxyName.Trim().ToLowerInvariant()) {
-        "version" { "version.dll" }
-        "mods"    { "mods\MenyooDX12.dll" }
-        "dxgi"    { "dxgi.dll" }
-        default   { if ($existingProxyRel) { $existingProxyRel } else { "dxgi.dll" } }
+    if ($forceLauncherModsMode) {
+        $targetProxyRel = if ($existingProxyRel -like "mods\*") { $existingProxyRel } else { "mods\MenyooDX12.dll" }
+    } else {
+        $targetProxyRel = switch ($ProxyName.Trim().ToLowerInvariant()) {
+            "version" { "version.dll" }
+            "mods"    { "mods\MenyooDX12.dll" }
+            "dxgi"    { "dxgi.dll" }
+            default   { if ($existingProxyRel) { $existingProxyRel } else { "dxgi.dll" } }
+        }
     }
+    $stuff = Get-MenyooStuffDirForTarget $Dir $targetProxyRel $forceLauncherModsMode
+    $marker = Join-Path $stuff ".menyoo_dxgi_installed"
+    $verMarker = Join-Path $stuff ".menyoo_version_installed"
+    $modsMarker = Join-Path $stuff ".menyoo_mods_installed"
+    $thirdPartyChainMark = Join-Path $stuff ".menyoo_chained_from_thirdparty_dxgi"
+    $optiRenamedMark = Join-Path $stuff ".menyoo_renamed_optiscaler_from_dxgi"
 
     $dstLockedForRead = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (Test-FileLockedExclusively $dstDll)
     $hasThirdPartyDxgi = (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not $dstLockedForRead) -and (-not (Test-IsMenyooProxyDll $dstDll))
@@ -2351,7 +2586,7 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     # When an existing third-party dxgi.dll (OptiScaler / ReShade / Streamline / DLSS / camera) is detected during
     # interactive install (and user didn't force -ProxyName), offer `version.dll` coexistence as the recommended choice
     # so OptiScaler + Streamline FG / ReShade / DLSS 5 keep `dxgi.dll` 100% untouched!
-    if ($hasThirdPartyDxgi -and (-not $ProxyName) -and (-not $existingProxyRel) -and $AllowRedirect) {
+    if ($hasThirdPartyDxgi -and (-not $ProxyName) -and (-not $existingProxyRel) -and (-not $forceLauncherModsMode) -and $AllowRedirect) {
         $preKb = 0
         try {
             $pfi = Get-Item -LiteralPath $dstDll -ErrorAction SilentlyContinue
@@ -2413,6 +2648,10 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $preservedOptiScaler = $false
     $activeThirdPartyHash = ""
     $installedProxyPath = Join-Path $Dir $targetProxyRel
+    $srcDll = Resolve-ModeProxyDll $RepoRoot $effectiveMode $bins.Dll $targetProxyRel
+    if (-not $srcDll -or -not (Test-Path -LiteralPath $srcDll)) {
+        throw "Could not find Menyoo proxy DLL for mode '$effectiveMode' ($targetProxyRel)."
+    }
 
     if ($targetProxyRel -ieq "dxgi.dll") {
         # Clean up any accidental self-backup / self-chain of an older Menyoo dxgi.dll from a prior manual install.
@@ -2714,28 +2953,40 @@ function Unregister-InstalledMenyooDir([string]$Dir) {
 
 function Get-InstalledMenyooProxyRelPath([string]$RunnerDir) {
     if (-not $RunnerDir -or (-not (Test-Path -LiteralPath $RunnerDir -PathType Container))) { return "" }
-    $pf = Join-Path $RunnerDir "menyooStuff\install_proxy.txt"
-    if (Test-Path -LiteralPath $pf -PathType Leaf) {
-        try {
-            $raw = (Get-Content -LiteralPath $pf -Raw -ErrorAction Stop).Trim()
-            if ($raw -ieq "version.dll") {
-                $vp = Join-Path $RunnerDir "version.dll"
-                if ((-not (Test-Path -LiteralPath $vp -PathType Leaf)) -or (Test-FileLockedExclusively $vp) -or (Test-IsMenyooProxyDll $vp)) {
-                    return "version.dll"
+    foreach ($pfRel in @("mods\menyooStuff\install_proxy.txt", "menyooStuff\install_proxy.txt")) {
+        $pf = Join-Path $RunnerDir $pfRel
+        if (Test-Path -LiteralPath $pf -PathType Leaf) {
+            try {
+                $raw = (Get-Content -LiteralPath $pf -Raw -ErrorAction Stop).Trim()
+                if ($raw -ieq "version.dll") {
+                    $vp = Join-Path $RunnerDir "version.dll"
+                    if ((-not (Test-Path -LiteralPath $vp -PathType Leaf)) -or (Test-FileLockedExclusively $vp) -or (Test-IsMenyooProxyDll $vp)) {
+                        return "version.dll"
+                    }
+                } elseif ($raw -ieq "mods\MenyooDX12.dll" -or $raw -ieq "mods\menyoo.dll") {
+                    return $raw
+                } elseif ($raw -ieq "dxgi.dll") {
+                    return "dxgi.dll"
                 }
-            } elseif ($raw -ieq "mods\MenyooDX12.dll" -or $raw -ieq "mods\menyoo.dll") {
-                return $raw
-            } elseif ($raw -ieq "dxgi.dll") {
-                return "dxgi.dll"
-            }
-        } catch {}
+            } catch {}
+        }
     }
-    $verDll = Join-Path $RunnerDir "version.dll"
-    if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) { return "version.dll" }
+    foreach ($mmRel in @("mods\menyooStuff\.menyoo_mods_installed", "menyooStuff\.menyoo_mods_installed")) {
+        $mm = Join-Path $RunnerDir $mmRel
+        if (Test-Path -LiteralPath $mm -PathType Leaf) {
+            try {
+                $mval = (Get-Content -LiteralPath $mm -Raw -ErrorAction Stop).Trim()
+                if ($mval -like "mods\*") { return $mval }
+            } catch {}
+            return "mods\MenyooDX12.dll"
+        }
+    }
     foreach ($mRel in @("mods\MenyooDX12.dll", "mods\menyoo.dll")) {
         $mp = Join-Path $RunnerDir $mRel
         if ((Test-Path -LiteralPath $mp -PathType Leaf) -and (Test-IsMenyooProxyDll $mp)) { return $mRel }
     }
+    $verDll = Join-Path $RunnerDir "version.dll"
+    if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) { return "version.dll" }
     $dxgiDll = Join-Path $RunnerDir "dxgi.dll"
     if ((Test-Path -LiteralPath $dxgiDll -PathType Leaf) -and (Test-IsMenyooProxyDll $dxgiDll)) { return "dxgi.dll" }
     return ""
@@ -2924,6 +3175,15 @@ if exist "%~dp0menyooStuff" (
         echo Skipped removing menyooStuff because user-data backup failed.
     )
 )
+if exist "%~dp0mods\menyooStuff" (
+    set "MENYOO_UNINST_DIR=%~dp0"
+    powershell -NoProfile -Command "$ErrorActionPreference='Stop';try{$d=$env:MENYOO_UNINST_DIR;if($d.Length -gt 3){$d=$d.TrimEnd('\','/')};$s=Join-Path $d 'mods\menyooStuff';$dirs=@('Vehicles','Outfits','Loadouts','Spooner','Maps');$files=@('menyooConfig.ini','Favourites.ini','MenuFavourites.tsv','teleports.json','saved_outfits.json','keybinds.ini','startup_preset.ini');$skipScr=@('README.txt','demo_stunt_boost.ms');$cDirs=@($dirs|Where-Object{$p=Join-Path $s $_;(Test-Path -LiteralPath $p -PathType Container)-and(@(Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue|Where-Object{$_.Name -notlike '.menyoo_*' -and $_.Name -notlike '*.log'}).Count -gt 0)});$scrDir=Join-Path $s 'scripts';$cScr=if(Test-Path -LiteralPath $scrDir -PathType Container){@(Get-ChildItem -LiteralPath $scrDir -Recurse -File -Force -ErrorAction SilentlyContinue|Where-Object{$_.Name -notlike '.menyoo_*' -and $_.Name -notlike '*.log' -and $skipScr -notcontains $_.Name})}else{@()};$hdrDir=Join-Path $s 'Headers';$cHdr=if(Test-Path -LiteralPath $hdrDir -PathType Container){@(Get-ChildItem -LiteralPath $hdrDir -Recurse -File -Force -ErrorAction SilentlyContinue|Where-Object{$_.Name -notlike '.menyoo_*' -and $_.Name -notlike '*.log' -and $_.Name -ine 'README.txt'})}else{@()};$cFiles=@($files|Where-Object{Test-Path -LiteralPath (Join-Path $s $_) -PathType Leaf});if($cDirs.Count -eq 0 -and $cScr.Count -eq 0 -and $cHdr.Count -eq 0 -and $cFiles.Count -eq 0){exit 0};$ts=(Get-Date).ToString('yyyyMMdd-HHmmss');$bk=Join-Path $d ('Menyoo-Backup-'+$ts);$n=0;while(Test-Path -LiteralPath $bk){$n++;$bk=Join-Path $d ('Menyoo-Backup-'+$ts+'_'+$n)};New-Item -ItemType Directory -Path $bk -Force|Out-Null;$cnt=0;foreach($dn in $cDirs){$sr=(Resolve-Path -LiteralPath (Join-Path $s $dn)).Path.TrimEnd('\','/');foreach($f in @(Get-ChildItem -LiteralPath $sr -Recurse -File -Force|Where-Object{$_.Name -notlike '.menyoo_*' -and $_.Name -notlike '*.log'})){$rel=$f.FullName.Substring($sr.Length).TrimStart('\','/');$df=Join-Path (Join-Path $bk $dn) $rel;$dp=Split-Path -Parent $df;if($dp -and -not(Test-Path -LiteralPath $dp -PathType Container)){New-Item -ItemType Directory -Path $dp -Force|Out-Null};Copy-Item -LiteralPath $f.FullName -Destination $df -Force;$cnt++}};if($cScr.Count -gt 0){$sr=(Resolve-Path -LiteralPath $scrDir).Path.TrimEnd('\','/');foreach($f in $cScr){$rel=$f.FullName.Substring($sr.Length).TrimStart('\','/');$df=Join-Path (Join-Path $bk 'scripts') $rel;$dp=Split-Path -Parent $df;if($dp -and -not(Test-Path -LiteralPath $dp -PathType Container)){New-Item -ItemType Directory -Path $dp -Force|Out-Null};Copy-Item -LiteralPath $f.FullName -Destination $df -Force;$cnt++}};if($cHdr.Count -gt 0){$sr=(Resolve-Path -LiteralPath $hdrDir).Path.TrimEnd('\','/');foreach($f in $cHdr){$rel=$f.FullName.Substring($sr.Length).TrimStart('\','/');$df=Join-Path (Join-Path $bk 'Headers') $rel;$dp=Split-Path -Parent $df;if($dp -and -not(Test-Path -LiteralPath $dp -PathType Container)){New-Item -ItemType Directory -Path $dp -Force|Out-Null};Copy-Item -LiteralPath $f.FullName -Destination $df -Force;$cnt++}};foreach($fn in $cFiles){Copy-Item -LiteralPath (Join-Path $s $fn) -Destination (Join-Path $bk $fn) -Force;$cnt++};Write-Host ('[Backup] Saved '+$cnt+' user file(s) to: '+$bk);exit 0}catch{Write-Host ('[Backup] WARNING: Backup failed - keeping mods\menyooStuff intact: '+$_.Exception.Message);exit 1}"
+    if not errorlevel 1 (
+        rmdir /s /q "%~dp0mods\menyooStuff"
+    ) else (
+        echo Skipped removing mods\menyooStuff because user-data backup failed.
+    )
+)
 powershell -NoProfile -Command "$d=$env:MENYOO_UNINST_DIR;if($d.Length -gt 3){$d=$d.TrimEnd('\','/')};function IsM([string]$p){try{$fi=Get-Item -LiteralPath $p -ErrorAction Stop;if($fi.Length -lt 16 -or $fi.Length -gt 32MB){return $false};try{$vi=$fi.VersionInfo;if($vi -and (($vi.ProductName -match '(?i)Menyoo\s*DX12') -or ($vi.InternalName -ieq 'menyoo_dx12_proxy'))){return $true}}catch{};$fs=[IO.File]::Open($p,'Open','Read',[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete);try{$b=New-Object byte[] $fs.Length;$n=$fs.Read($b,0,$b.Length)}finally{$fs.Dispose()};$a=[Text.Encoding]::ASCII.GetString($b,0,$n);if($a.IndexOf('MenyooDX12ProxyMarker') -ge 0 -or $a.IndexOf('menyoo_proxy.log') -ge 0 -or $a.IndexOf('menyoo_dx12_proxy') -ge 0){return $true};$el=($n -band -2);if($el -ge 22){$u=[Text.Encoding]::Unicode.GetString($b,0,$el);if($u.IndexOf('Menyoo DX12') -ge 0 -or $u.IndexOf('menyoo_dx12_proxy') -ge 0){return $true}}}catch{};return $false};$dirs=New-Object System.Collections.Generic.List[string];$seen=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase);$add={param($x);if($x -and (Test-Path -LiteralPath $x -PathType Container)){try{$n=(Resolve-Path -LiteralPath $x).Path.TrimEnd('\','/')}catch{return};if((-not $n.Equals($d,[StringComparison]::OrdinalIgnoreCase)) -and $seen.Add($n)){$dirs.Add($n)}}};foreach($s in @('bin','bin\x64','bins','bins\x64')){& $add (Join-Path $d $s)};$cb=Join-Path $d 'bins';if(Test-Path -LiteralPath $cb -PathType Container){foreach($c in @(Get-ChildItem -LiteralPath $cb -Directory -ErrorAction SilentlyContinue|Select-Object -First 12)){& $add $c.FullName;& $add (Join-Path $c.FullName 'bin')}};$par=Split-Path -Parent $d;if($par -and $par.Length -gt 3){& $add $par;foreach($s in @('bin','bin\x64','bins','bins\x64')){& $add (Join-Path $par $s)};$pb=Join-Path $par 'bins';if(Test-Path -LiteralPath $pb -PathType Container){foreach($c in @(Get-ChildItem -LiteralPath $pb -Directory -ErrorAction SilentlyContinue|Select-Object -First 12)){& $add $c.FullName;& $add (Join-Path $c.FullName 'bin')}};if((Split-Path -Leaf $par) -match '^(?i)bins?$'){foreach($c in @(Get-ChildItem -LiteralPath $par -Directory -ErrorAction SilentlyContinue|Select-Object -First 12)){& $add $c.FullName;& $add (Join-Path $c.FullName 'bin')}}};$hits=New-Object System.Collections.Generic.List[string];foreach($sd in $dirs){foreach($r in @('dxgi.dll','version.dll','dxgi_chain.dll','dinput8.dll','winmm.dll','dxgi-original.dll','mods\MenyooDX12.dll','mods\menyoo.dll','plugins\dxgi.dll')){$fp=Join-Path $sd $r;if((Test-Path -LiteralPath $fp -PathType Leaf) -and (IsM $fp)){$hits.Add($fp)}};$md=Join-Path $sd 'mods';if(Test-Path -LiteralPath $md -PathType Container){foreach($mf in @(Get-ChildItem -LiteralPath $md -File -ErrorAction SilentlyContinue|Where-Object{$_.Extension -ieq '.dll' -or $_.Extension -ieq '.asi'})){if((-not $hits.Contains($mf.FullName)) -and (IsM $mf.FullName)){$hits.Add($mf.FullName)}}}};if($hits.Count -gt 0){Write-Host ('[!] WARNING: Found '+$hits.Count+' other surviving Menyoo DLL copy/copies in nearby runner folder(s):');foreach($h in $hits){Write-Host ('    -> '+$h)};Write-Host '    Delete those copies or run Uninstall-Menyoo.cmd there too so Menyoo stops loading!'}"
 netsh advfirewall firewall show rule name="Menyoo DX12 Co-Op UDP" >nul 2>&1
 if not errorlevel 1 (
@@ -2953,7 +3213,7 @@ function Test-HasMenyooInstall([string]$Dir) {
         # Never treat the Release ZIP extraction folder itself as an installed game folder!
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
     } catch { return $false }
-    foreach ($mRel in @("menyooStuff\.menyoo_dxgi_installed", "menyooStuff\.menyoo_version_installed", "menyooStuff\.menyoo_mods_installed")) {
+    foreach ($mRel in @("menyooStuff\.menyoo_dxgi_installed", "menyooStuff\.menyoo_version_installed", "menyooStuff\.menyoo_mods_installed", "mods\menyooStuff\.menyoo_mods_installed")) {
         if (Test-Path -LiteralPath (Join-Path $Dir $mRel) -PathType Leaf) { return $true }
     }
     if (@(Find-MenyooProxyDllsInDir $Dir).Count -gt 0) { return $true }
@@ -3144,14 +3404,16 @@ function Uninstall-FromGameFolder([string]$Dir, [bool]$AllowPrompt = $false, [bo
         Write-Host "[Uninstall] Restored ultrawide\dxgi.dll from disabled state." -ForegroundColor Yellow
     }
     Restore-LauncherMenuPs1Dxgi $Dir $stuff
-    if (Test-Path -LiteralPath $stuff -PathType Container) {
-        $bkRes = Backup-MenyooUserData $Dir $stuff
-        if ($bkRes.Ok) {
-            Remove-Item -LiteralPath $stuff -Recurse -Force
-            Write-Host "[Uninstall] Removed $stuff" -ForegroundColor Green
-            $removedAny = $true
-        } else {
-            Write-Host "[Uninstall] Skipped removing $stuff because user-data backup did not complete." -ForegroundColor Yellow
+    foreach ($stuffCand in @($stuff, (Join-Path $Dir "mods\menyooStuff"))) {
+        if (Test-Path -LiteralPath $stuffCand -PathType Container) {
+            $bkRes = Backup-MenyooUserData $Dir $stuffCand
+            if ($bkRes.Ok) {
+                Remove-Item -LiteralPath $stuffCand -Recurse -Force
+                Write-Host "[Uninstall] Removed $stuffCand" -ForegroundColor Green
+                $removedAny = $true
+            } else {
+                Write-Host "[Uninstall] Skipped removing $stuffCand because user-data backup did not complete." -ForegroundColor Yellow
+            }
         }
     }
     if (Test-Path -LiteralPath $updater -PathType Leaf) {
@@ -3267,6 +3529,7 @@ function Find-AutoDetectedDx12Targets {
         if ($norm.StartsWith("$RepoRoot\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ((-not $IsUpgradeHint) -and ($norm -match '^[A-Za-z]:\\(Windows|ProgramData|\$Recycle\.Bin|System Volume Information)(\\|$)')) { return }
         if ($seen.Contains($norm)) { return }
+        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -notmatch $skipExeRx) -and ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$') } |
             Sort-Object LastWriteTime -Descending |
@@ -3298,10 +3561,14 @@ function Find-AutoDetectedDx12Targets {
         foreach ($sub in @("bins", "bins\x64", "bin", "bin\x64", "engine", "Binaries\Win64")) {
             & $tryCandidate (Join-Path $Root $sub) $false
         }
-        $rootBins = Join-Path $Root "bins"
-        if (Test-Path -LiteralPath $rootBins -PathType Container) {
-            foreach ($bSub in @(Get-ChildItem -LiteralPath $rootBins -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
-                & $tryCandidate $bSub.FullName $false
+        foreach ($vcName in @("engines", "bins")) {
+            $rootVc = Join-Path $Root $vcName
+            if (Test-Path -LiteralPath $rootVc -PathType Container) {
+                foreach ($bSub in @(Get-ChildItem -LiteralPath $rootVc -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
+                    & $tryCandidate $bSub.FullName $false
+                    & $tryCandidate (Join-Path $bSub.FullName "bin") $false
+                    & $tryCandidate (Join-Path $bSub.FullName "bins") $false
+                }
             }
         }
         $kids = @(Get-ChildItem -LiteralPath $Root -Directory -ErrorAction SilentlyContinue |
@@ -3313,10 +3580,14 @@ function Find-AutoDetectedDx12Targets {
             foreach ($sub in @("bins", "bins\x64", "bin", "bin\x64", "engine", "Binaries\Win64")) {
                 & $tryCandidate (Join-Path $k.FullName $sub) $false
             }
-            $kBins = Join-Path $k.FullName "bins"
-            if (Test-Path -LiteralPath $kBins -PathType Container) {
-                foreach ($bSub in @(Get-ChildItem -LiteralPath $kBins -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
-                    & $tryCandidate $bSub.FullName $false
+            foreach ($vcName in @("engines", "bins")) {
+                $kVc = Join-Path $k.FullName $vcName
+                if (Test-Path -LiteralPath $kVc -PathType Container) {
+                    foreach ($bSub in @(Get-ChildItem -LiteralPath $kVc -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)) {
+                        & $tryCandidate $bSub.FullName $false
+                        & $tryCandidate (Join-Path $bSub.FullName "bin") $false
+                        & $tryCandidate (Join-Path $bSub.FullName "bins") $false
+                    }
                 }
             }
             if ($MaxDepth -ge 2) {
@@ -3475,7 +3746,10 @@ function Compare-SemVer([string]$VerA, [string]$VerB) {
 
 function Get-LocalMenyooVersion([string]$TargetDir = "") {
     $candidates = New-Object System.Collections.Generic.List[string]
-    if ($TargetDir) { $candidates.Add((Join-Path $TargetDir "menyooStuff\version.txt")) }
+    if ($TargetDir) {
+        $candidates.Add((Join-Path $TargetDir "mods\menyooStuff\version.txt"))
+        $candidates.Add((Join-Path $TargetDir "menyooStuff\version.txt"))
+    }
     if ($RepoRoot) { $candidates.Add((Join-Path $RepoRoot "menyooStuff\version.txt")) }
     foreach ($vf in $candidates) {
         if ($vf -and (Test-Path -LiteralPath $vf -PathType Leaf)) {
@@ -3507,12 +3781,14 @@ function Write-MenyooVersionFile([string]$StuffDir, [string]$VersionTag) {
 
 function Get-InstalledMenyooMode([string]$RunnerDir = "") {
     if ($RunnerDir) {
-        $mf = Join-Path $RunnerDir "menyooStuff\install_mode.txt"
-        if (Test-Path -LiteralPath $mf -PathType Leaf) {
-            try {
-                $raw = (Get-Content -LiteralPath $mf -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
-                if ($raw -in @("trainer", "online", "both")) { return $raw }
-            } catch {}
+        foreach ($mfRel in @("mods\menyooStuff\install_mode.txt", "menyooStuff\install_mode.txt")) {
+            $mf = Join-Path $RunnerDir $mfRel
+            if (Test-Path -LiteralPath $mf -PathType Leaf) {
+                try {
+                    $raw = (Get-Content -LiteralPath $mf -Raw -ErrorAction Stop).Trim().ToLowerInvariant()
+                    if ($raw -in @("trainer", "online", "both")) { return $raw }
+                } catch {}
+            }
         }
     }
     return ""
@@ -3547,16 +3823,70 @@ function Write-MenyooInstallModeFile([string]$StuffDir, [string]$ModeKey) {
     } catch {}
 }
 
-function Resolve-ModeProxyDll([string]$PkgRoot, [string]$ModeKey, [string]$FallbackDll = "") {
+function Resolve-ModeProxyDll([string]$PkgRoot, [string]$ModeKey, [string]$FallbackDll = "", [string]$ProxyRelPath = "dxgi.dll") {
     $norm = Resolve-MenyooInstallMode $ModeKey
+    $role = if ($ProxyRelPath -ieq "version.dll") {
+        "version"
+    } elseif ($ProxyRelPath -like "mods\*") {
+        "asi"
+    } else {
+        "dxgi"
+    }
     if ($PkgRoot) {
-        $modeDll = Join-Path $PkgRoot "bins\$norm\dxgi.dll"
-        if (Test-Path -LiteralPath $modeDll -PathType Leaf) {
-            return $modeDll
-        }
-        $rootDll = Join-Path $PkgRoot "dxgi.dll"
-        if (Test-Path -LiteralPath $rootDll -PathType Leaf) {
-            return $rootDll
+        if ($role -eq "version") {
+            # Single-role version.dll build (ONLY version.dll exports -- zero dxgi exports).
+            $modeVer = Join-Path $PkgRoot "bins\$norm\version.dll"
+            if (Test-Path -LiteralPath $modeVer -PathType Leaf) {
+                return $modeVer
+            }
+            $bothVer = Join-Path $PkgRoot "bins\both\version.dll"
+            if (Test-Path -LiteralPath $bothVer -PathType Leaf) {
+                if ($norm -ne "both") {
+                    Write-Host "[Proxy] Using single-role bins\both\version.dll so Windows version.dll exports stay valid." -ForegroundColor Cyan
+                }
+                return $bothVer
+            }
+            # Backwards-compat fallback only for older dual-export archives that lack bins\*\version.dll.
+            if ($norm -ne "both") {
+                $legacyModeDll = Join-Path $PkgRoot "bins\$norm\dxgi.dll"
+                if (Test-Path -LiteralPath $legacyModeDll -PathType Leaf) { return $legacyModeDll }
+            }
+            $rootDll = Join-Path $PkgRoot "dxgi.dll"
+            if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+        } elseif ($role -eq "asi") {
+            # Single-role ASI/mods DLL (proxy-asi: ZERO Windows system DLL exports).
+            $modeAsi = Join-Path $PkgRoot "bins\$norm\MenyooDX12.dll"
+            if (Test-Path -LiteralPath $modeAsi -PathType Leaf) {
+                return $modeAsi
+            }
+            if ($norm -eq "both") {
+                $rootDll = Join-Path $PkgRoot "dxgi.dll"
+                if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+                $bothDll = Join-Path $PkgRoot "bins\both\dxgi.dll"
+                if (Test-Path -LiteralPath $bothDll -PathType Leaf) { return $bothDll }
+            } else {
+                $modeDxgi = Join-Path $PkgRoot "bins\$norm\dxgi.dll"
+                if (Test-Path -LiteralPath $modeDxgi -PathType Leaf) { return $modeDxgi }
+                $bothAsi = Join-Path $PkgRoot "bins\both\MenyooDX12.dll"
+                if (($norm -eq "trainer") -and (Test-Path -LiteralPath $bothAsi -PathType Leaf)) { return $bothAsi }
+                $rootDll = Join-Path $PkgRoot "dxgi.dll"
+                if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+            }
+        } else {
+            # Primary drop-in dxgi.dll (ONLY dxgi.dll exports):
+            # - both mode prefers root dxgi.dll (avoids redundant duplicate bins\both\dxgi.dll), falling back to bins\both\dxgi.dll.
+            # - trainer / online modes prefer bins\<mode>\dxgi.dll, falling back to root dxgi.dll.
+            if ($norm -eq "both") {
+                $rootDll = Join-Path $PkgRoot "dxgi.dll"
+                if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+                $bothDll = Join-Path $PkgRoot "bins\both\dxgi.dll"
+                if (Test-Path -LiteralPath $bothDll -PathType Leaf) { return $bothDll }
+            } else {
+                $modeDll = Join-Path $PkgRoot "bins\$norm\dxgi.dll"
+                if (Test-Path -LiteralPath $modeDll -PathType Leaf) { return $modeDll }
+                $rootDll = Join-Path $PkgRoot "dxgi.dll"
+                if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+            }
         }
     }
     return $FallbackDll
@@ -3600,6 +3930,8 @@ function Write-UpdateMenyooCmd([string]$DstPath) {
         '(',
         '    if exist "%~dp0scripts\install.ps1" (',
         '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*',
+        '    ) else if exist "%~dp0mods\menyooStuff\install.ps1" (',
+        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0mods\menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*',
         '    ) else if exist "%~dp0menyooStuff\install.ps1" (',
         '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*',
         '    ) else if exist "%~dp0install.ps1" (',
@@ -3657,7 +3989,7 @@ function Test-ExtractedMenyooPackageIntegrity([string]$PkgRoot) {
         return [PSCustomObject]@{ Ok = $false; DllSize = $dllSize; Anchor = ""; Reason = "truncated dxgi.dll ($dllSize bytes)" }
     }
     $anchor = ""
-    foreach ($rel in @("menyooStuff\languages\en-US.json", "config\menyooConfig.example.ini", "menyooStuff\menyooConfig.ini")) {
+    foreach ($rel in @("menyooStuff\languages\en-US.json", "menyooStuff\menyooConfig.example.ini", "config\menyooConfig.example.ini", "menyooStuff\menyooConfig.ini")) {
         if (Test-Path -LiteralPath (Join-Path $PkgRoot $rel) -PathType Leaf) {
             $anchor = $rel
             break
@@ -3691,7 +4023,7 @@ function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [stri
         }
     }
     $destStuff = Join-Path $DestRoot "menyooStuff"
-    Stage-StuffDir $destStuff $PkgRoot
+    Stage-StuffDir $destStuff $PkgRoot -SkipSeedUserConfig
     Write-MenyooVersionFile $destStuff $ReleaseTag
     Unblock-MenyooFiles $DestRoot
     Write-Host "[Update] Updated extracted Menyoo DX12 folder to ${ReleaseTag}: $DestRoot" -ForegroundColor Green
@@ -3704,13 +4036,42 @@ function Install-UpdateIntoRunnerDir([string]$PkgRoot, [string]$RunnerDir, [stri
         throw "Runner folder not found: '$RunnerDir'"
     }
     $RunnerDir = (Resolve-Path -LiteralPath $RunnerDir).Path
-    $effectiveMode = Resolve-MenyooInstallMode $RequestedMode $RunnerDir
-    $srcDll = Resolve-ModeProxyDll $PkgRoot $effectiveMode (Join-Path $PkgRoot "dxgi.dll")
     $installedProxyRel = Get-InstalledMenyooProxyRelPath $RunnerDir
+    $lrInfo = Test-IsDesktopLauncherRoot $RunnerDir
+    if ($lrInfo.IsLauncherRoot) {
+        if ($installedProxyRel -like "mods\*") {
+            Write-Host "[Update] Preserving desktop-launcher mods\ coexistence layout ($installedProxyRel -- dxgi.dll will NOT be placed beside the launcher)." -ForegroundColor Cyan
+        } else {
+            $installedEngines = @($lrInfo.EngineCandidates | Where-Object { Test-HasMenyooInstall $_.Dir })
+            if ($installedEngines.Count -gt 0) {
+                Write-Host "[Update] Detected existing Menyoo installation inside engine folder (leaving launcher root untouched): $($installedEngines[0].Dir)" -ForegroundColor Yellow
+                $RunnerDir = $installedEngines[0].Dir
+                $installedProxyRel = Get-InstalledMenyooProxyRelPath $RunnerDir
+                $lrInfo = Test-IsDesktopLauncherRoot $RunnerDir
+            } elseif ($lrInfo.HasModsDir -or (Test-Path -LiteralPath (Join-Path $RunnerDir "mods\menyooStuff") -PathType Container)) {
+                Write-Host "[Update] Desktop launcher root detected -- updating safely into mods\MenyooDX12.dll (never placing dxgi.dll beside the launcher)." -ForegroundColor Yellow
+                $installedProxyRel = "mods\MenyooDX12.dll"
+                $rootDxgi = Join-Path $RunnerDir "dxgi.dll"
+                if ((Test-Path -LiteralPath $rootDxgi -PathType Leaf) -and (Test-IsMenyooProxyDll $rootDxgi)) {
+                    Remove-Item -LiteralPath $rootDxgi -Force -ErrorAction SilentlyContinue
+                    Write-Host "[Update] Removed stray Menyoo dxgi.dll from launcher root so launcher UI keeps working." -ForegroundColor Yellow
+                }
+            } elseif ($lrInfo.EngineCandidates.Count -gt 0) {
+                Write-Host "[Update] Desktop launcher root detected -- redirecting update into engine folder: $($lrInfo.EngineCandidates[0].Dir)" -ForegroundColor Yellow
+                $RunnerDir = $lrInfo.EngineCandidates[0].Dir
+                $installedProxyRel = Get-InstalledMenyooProxyRelPath $RunnerDir
+                $lrInfo = Test-IsDesktopLauncherRoot $RunnerDir
+            } else {
+                throw "Refusing to write dxgi.dll into desktop launcher root '$RunnerDir' during update (can break launcher UI). Point Update-Menyoo to your engine folder (e.g. engines\...\bin\) or use mods\MenyooDX12.dll."
+            }
+        }
+    }
     if (-not $installedProxyRel) { $installedProxyRel = "dxgi.dll" }
+    $effectiveMode = Resolve-MenyooInstallMode $RequestedMode $RunnerDir
+    $srcDll = Resolve-ModeProxyDll $PkgRoot $effectiveMode (Join-Path $PkgRoot "dxgi.dll") $installedProxyRel
     $dstDll = Join-Path $RunnerDir $installedProxyRel
     $dstParent = Split-Path -Parent $dstDll
-    $stuff  = Join-Path $RunnerDir "menyooStuff"
+    $stuff  = Get-MenyooStuffDirForTarget $RunnerDir $installedProxyRel ([bool]$lrInfo.IsLauncherRoot)
 
     if (($installedProxyRel -ieq "version.dll") -and (Test-Path -LiteralPath $dstDll -PathType Leaf) -and (-not (Test-FileLockedExclusively $dstDll)) -and (-not (Test-IsMenyooProxyDll $dstDll))) {
         Write-Host ""

@@ -8,7 +8,7 @@ A modular DirectX 12 trainer, overlay, and 1:1 shared-world co-op mod menu for W
 
 ## Install
 
-1. Download **`Menyoo-DX12-v4.3.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v4.3.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`**, pick **`[1] Trainer`**, **`[2] Online Co-Op`**, or **`[3] Both`** (with optional Chaos & Fun Pack addon), and select your launcher / runner folder — or copy `dxgi.dll` as **`MenyooDX12.dll`** into a runner's `mods\` folder with `menyooStuff\`.
 3. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
 
@@ -16,6 +16,7 @@ A modular DirectX 12 trainer, overlay, and 1:1 shared-world co-op mod menu for W
 - Run **`Install-Menyoo.cmd`** and pick **`[1] Install as version.dll`** when prompted — it leaves your existing `dxgi.dll` (OptiScaler, ReShade, another mod menu, or multiplayer loader) untouched so both run together automatically.
 - **Never rename `dxgi.dll` to a random DLL name:** Windows checks DLL export tables, so arbitrary names will not load; always use **`version.dll`** (or **`mods\MenyooDX12.dll`** for `mods\` / ASI loaders) instead.
 - **`Update-Menyoo.cmd`** hot-swaps updates in 1 click (preserving mode & saves) and **`Uninstall-Menyoo.cmd`** automatically backs up your Menyoo saves/config to **`Menyoo-Backup-*`** before removing files and restoring chained DLLs.
+- **Manual ZIP updates keep your settings:** Release ZIPs ship `menyooStuff\menyooConfig.example.ini` instead of `menyooConfig.ini`, so extracting over an existing install never wipes your keybinds or settings (`Install-Menyoo.cmd` seeds `menyooConfig.ini` on fresh installs, or Menyoo creates it on first launch).
 
 ## Highlights
 

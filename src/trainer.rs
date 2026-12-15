@@ -18,8 +18,8 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use super::config::MenyooConfig;
 use super::menu::SavedCoord;
 
-/// Active external / embedded RVA schema revision (`v3.4.5` Auto-Drive verified RVAs + Manual Transmission `CTransmission` clamping).
-pub const RVA_SCHEMA_VERSION: u32 = 56;
+/// Active external / embedded RVA schema revision (`v4.3.1` GameMode Replay exit + loading/letterbox/script-cam director RVAs).
+pub const RVA_SCHEMA_VERSION: u32 = 59;
 
 /// Named vehicle entry loaded dynamically from `rvas.json` or live RAM (kept strictly outside git).
 #[derive(Clone, Debug)]
@@ -3262,6 +3262,30 @@ pub struct RvaTable {
     pub fn_spinlock_acquire: u64,
     /// Releases an engine spinlock (`void(u64 lock_ptr)`).
     pub fn_spinlock_release: u64,
+    /// Active 2D loading-screen context counter (`u32`, non-zero while loading screens active).
+    pub g_loading_screen_ctx: u64,
+    /// Active 2D loading-screen render flag (`u8`, bit 0 set while loading artwork renders).
+    pub g_loading_screen_active: u64,
+    /// Camera letterbox active request counter (`u16`).
+    pub g_cam_letterbox_req_count: u64,
+    /// Camera letterbox visual blend factor (`f32`, `0.0` normal .. `1.0` full black bars).
+    pub g_cam_letterbox_blend: u64,
+    /// Camera letterbox HUD occlusion blend factor (`f32`).
+    pub g_cam_letterbox_hud_blend: u64,
+    /// UI HUD letterbox occlusion manager pointer slot (`*(ptr) + 0x29` bit 0).
+    pub g_ui_hud_letterbox_mgr: u64,
+    /// Script camera director singleton pointer slot (`camScriptDirector*`).
+    pub g_cam_script_director: u64,
+    /// Immediately stops script camera director rendering (`void(u64 script_dir, u32 a2, u32 a3)`).
+    pub fn_cam_script_dir_stop_now: u64,
+    /// Destroys all active script cameras on `camScriptDirector` (`void(u64 script_dir, u8 a2)`).
+    pub fn_cam_script_dir_destroy_all: u64,
+    /// `CGameModeMgr*` singleton pointer slot (`+0x50` return URL `atString`, `+0x74` `m_state` where `3` = exiting).
+    pub g_game_mode_mgr: u64,
+    /// Engine-native `CGameModeMgr::MarkGameModeForExit` (`void()`, transitions cleanly via `m_returnUrl`).
+    pub fn_mark_game_mode_for_exit: u64,
+    /// Engine-native `CGameModeMgr::LaunchGameMode` (`u8(u32 mode_key)`, `0x1de05eb0` = Free Roam session without NEWGAME).
+    pub fn_launch_game_mode: u64,
     /// Dynamic MetaVehicle mod category label -> hash pairs loaded from `veh_mod_categories`.
     pub veh_mod_categories: Vec<(String, u32)>,
     // Optional built-in cheat vehicle hashes loaded from `rvas.json`
@@ -6230,6 +6254,26 @@ impl RvaTable {
         t.fn_spinlock_release = rva_hex!("spinlock_release")
             .or_else(|| rva_hex!("fn_spinlock_release"))
             .unwrap_or(0);
+        t.g_loading_screen_ctx = rva_hex!("g_loading_screen_ctx").unwrap_or(0);
+        t.g_loading_screen_active = rva_hex!("g_loading_screen_active").unwrap_or(0);
+        t.g_cam_letterbox_req_count = rva_hex!("g_cam_letterbox_req_count").unwrap_or(0);
+        t.g_cam_letterbox_blend = rva_hex!("g_cam_letterbox_blend").unwrap_or(0);
+        t.g_cam_letterbox_hud_blend = rva_hex!("g_cam_letterbox_hud_blend").unwrap_or(0);
+        t.g_ui_hud_letterbox_mgr = rva_hex!("g_ui_hud_letterbox_mgr").unwrap_or(0);
+        t.g_cam_script_director = rva_hex!("g_cam_script_director").unwrap_or(0);
+        t.fn_cam_script_dir_stop_now = rva_hex!("cam_script_dir_stop_now")
+            .or_else(|| rva_hex!("fn_cam_script_dir_stop_now"))
+            .unwrap_or(0);
+        t.fn_cam_script_dir_destroy_all = rva_hex!("cam_script_dir_destroy_all")
+            .or_else(|| rva_hex!("fn_cam_script_dir_destroy_all"))
+            .unwrap_or(0);
+        t.g_game_mode_mgr = rva_hex!("g_game_mode_mgr").unwrap_or(0);
+        t.fn_mark_game_mode_for_exit = rva_hex!("mark_game_mode_for_exit")
+            .or_else(|| rva_hex!("fn_mark_game_mode_for_exit"))
+            .unwrap_or(0);
+        t.fn_launch_game_mode = rva_hex!("launch_game_mode")
+            .or_else(|| rva_hex!("fn_launch_game_mode"))
+            .unwrap_or(0);
 
         let mut vmc = disk_text.map(parse_veh_mod_categories).unwrap_or_default();
         if vmc.is_empty() && use_embedded_extras {
@@ -8011,6 +8055,18 @@ impl RvaTable {
             self.g_anim_scene_spinlock_arr,
             self.fn_spinlock_acquire,
             self.fn_spinlock_release,
+            self.g_loading_screen_ctx,
+            self.g_loading_screen_active,
+            self.g_cam_letterbox_req_count,
+            self.g_cam_letterbox_blend,
+            self.g_cam_letterbox_hud_blend,
+            self.g_ui_hud_letterbox_mgr,
+            self.g_cam_script_director,
+            self.fn_cam_script_dir_stop_now,
+            self.fn_cam_script_dir_destroy_all,
+            self.g_game_mode_mgr,
+            self.fn_mark_game_mode_for_exit,
+            self.fn_launch_game_mode,
         ]
         .into_iter()
         .filter(|&v| v != 0)
@@ -17666,7 +17722,7 @@ mod tests {
         assert_eq!(t55.populated_count(), base_count + 1);
 
         // Schema v56 (`v3.4.5`): Manual Transmission `CTransmission` + `#65` Cosmetic Auto-Repair RVAs
-        assert_eq!(RVA_SCHEMA_VERSION, 56);
+        assert!(RVA_SCHEMA_VERSION >= 56);
         let raw56 = r#"{
             "schema_version": 56,
             "functions": {
@@ -18435,5 +18491,69 @@ mod tests {
         assert_eq!(empty.fn_uifeed_post_objective, 0);
         assert_eq!(empty.fn_cam_request_fade, 0);
         assert_eq!(empty.rva_set_mission_flag_call_site, 0);
+    }
+
+    #[test]
+    fn v431_schema_v58_loading_letterbox_script_dir_and_example_zero_test() {
+        assert!(RVA_SCHEMA_VERSION >= 58);
+        assert_eq!(RVA_SCHEMA_VERSION, 59);
+        let json = r#"{
+            "schema_version": 59,
+            "globals": {
+                "g_loading_screen_ctx": "0x07453ed0",
+                "g_loading_screen_active": "0x07453ed4",
+                "g_cam_letterbox_req_count": "0x098c16c8",
+                "g_cam_letterbox_blend": "0x098c16cc",
+                "g_cam_letterbox_hud_blend": "0x098c16d0",
+                "g_ui_hud_letterbox_mgr": "0x074f8b58",
+                "g_cam_script_director": "0x099fecf0",
+                "g_game_mode_mgr": "0x0aae3b70"
+            },
+            "functions": {
+                "cam_script_dir_stop_now": "0x018edfa0",
+                "cam_script_dir_destroy_all": "0x01b9a270",
+                "mark_game_mode_for_exit": "0x05b78330",
+                "launch_game_mode": "0x03c2b030"
+            }
+        }"#;
+        let t = RvaTable::load_from_json_str(json);
+        assert_eq!(t.g_loading_screen_ctx, 0x0745_3ed0);
+        assert_eq!(t.g_loading_screen_active, 0x0745_3ed4);
+        assert_eq!(t.g_cam_letterbox_req_count, 0x098c_16c8);
+        assert_eq!(t.g_cam_letterbox_blend, 0x098c_16cc);
+        assert_eq!(t.g_cam_letterbox_hud_blend, 0x098c_16d0);
+        assert_eq!(t.g_ui_hud_letterbox_mgr, 0x074f_8b58);
+        assert_eq!(t.g_cam_script_director, 0x099f_ecf0);
+        assert_eq!(t.fn_cam_script_dir_stop_now, 0x018e_dfa0);
+        assert_eq!(t.fn_cam_script_dir_destroy_all, 0x01b9_a270);
+        assert_eq!(t.g_game_mode_mgr, 0x0aae_3b70);
+        assert_eq!(t.fn_mark_game_mode_for_exit, 0x05b7_8330);
+        assert_eq!(t.fn_launch_game_mode, 0x03c2_b030);
+
+        // Verify `config/rvas.example.json` has schema 59 and ZERO non-zero hex RVA values.
+        let example_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("config")
+            .join("rvas.example.json");
+        let example_txt = std::fs::read_to_string(&example_path)
+            .expect("config/rvas.example.json must be readable");
+        assert!(example_txt.contains("\"schema_version\": 59"));
+        let ex_tbl = RvaTable::load_from_json_str(&example_txt);
+        assert_eq!(ex_tbl.g_loading_screen_ctx, 0);
+        assert_eq!(ex_tbl.g_loading_screen_active, 0);
+        assert_eq!(ex_tbl.g_cam_letterbox_req_count, 0);
+        assert_eq!(ex_tbl.g_cam_letterbox_blend, 0);
+        assert_eq!(ex_tbl.g_cam_letterbox_hud_blend, 0);
+        assert_eq!(ex_tbl.g_ui_hud_letterbox_mgr, 0);
+        assert_eq!(ex_tbl.g_cam_script_director, 0);
+        assert_eq!(ex_tbl.fn_cam_script_dir_stop_now, 0);
+        assert_eq!(ex_tbl.fn_cam_script_dir_destroy_all, 0);
+        assert_eq!(ex_tbl.g_game_mode_mgr, 0);
+        assert_eq!(ex_tbl.fn_mark_game_mode_for_exit, 0);
+        assert_eq!(ex_tbl.fn_launch_game_mode, 0);
+        let nonzero_example_entries = ex_tbl.raw_rvas.values().filter(|&&v| v != 0).count();
+        assert_eq!(
+            nonzero_example_entries, 0,
+            "config/rvas.example.json must keep all RVA entries zeroed"
+        );
     }
 }

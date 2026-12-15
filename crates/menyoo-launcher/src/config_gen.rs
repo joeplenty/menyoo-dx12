@@ -335,6 +335,82 @@ pub struct StagedJoinSummary {
     pub dll_note: String,
 }
 
+/// Returns `true` when `dir` / `exe_path` looks like a desktop game launcher front-end root
+/// (PyInstaller `_internal\`, WebView2 `WebView2Loader.dll`, Electron `resources\app.asar`,
+/// or a launcher `.exe` alongside an `engines\` subfolder — with NO direct `D3D12Core.dll`
+/// engine runtime in `dir`). Placing `dxgi.dll` next to such a launcher breaks its own UI.
+pub fn is_desktop_launcher_root(dir: &Path, exe_path: &Path) -> bool {
+    let exe_low = exe_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let exe_is_launcher = exe_low.contains("launcher")
+        || exe_low.contains("updater")
+        || exe_low.contains("installer");
+    let has_direct_agility = !exe_is_launcher
+        && (dir.join("D3D12Core.dll").is_file()
+            || dir.join("D3D12").join("D3D12Core.dll").is_file());
+    if has_direct_agility {
+        return false;
+    }
+    let has_engines = dir.join("engines").is_dir();
+    let has_internal = dir.join("_internal").is_dir();
+    let has_webview2 = dir.join("WebView2Loader.dll").is_file()
+        || dir.join("_internal").join("WebView2Loader.dll").is_file();
+    let has_electron = dir.join("resources").join("app.asar").is_file()
+        || dir.join("chrome_100_percent.pak").is_file();
+    if has_engines || has_internal || has_webview2 || has_electron {
+        return true;
+    }
+    exe_is_launcher && (dir.join("mods").is_dir() || dir.join("bin").is_dir() || dir.join("bins").is_dir())
+}
+
+/// Scans standard engine subfolders (`engines\*\bin`, `engines\*`, `bins\*`, `bins`, `bin`)
+/// under a desktop launcher root for actual game/runner binary folders.
+pub fn find_engine_bin_candidates(launcher_root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut push_if_has_exe = |cand: PathBuf| {
+        if !cand.is_dir() || out.iter().any(|p| p == &cand) {
+            return;
+        }
+        let has_exe = std::fs::read_dir(&cand)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                e.path().is_file()
+                    && name.ends_with(".exe")
+                    && !name.contains("launcher")
+                    && !name.contains("installer")
+                    && !name.contains("updater")
+                    && !name.starts_with("unins")
+            });
+        if has_exe {
+            out.push(cand);
+        }
+    };
+    for container in ["engines", "bins"] {
+        let cdir = launcher_root.join(container);
+        if let Ok(rd) = std::fs::read_dir(&cdir) {
+            for ent in rd.filter_map(|e| e.ok()) {
+                let p = ent.path();
+                if p.is_dir() {
+                    push_if_has_exe(p.join("bin"));
+                    push_if_has_exe(p.join("bins"));
+                    push_if_has_exe(p);
+                }
+            }
+        }
+    }
+    for direct in ["bin", "bins"] {
+        push_if_has_exe(launcher_root.join(direct));
+    }
+    out
+}
+
 /// Stages the pure Online-Only DLL (if available and safe to place) and writes
 /// `<runner_dir>/menyooStuff/auto_join.json` (schema v1).
 pub fn stage_join_files(
@@ -347,7 +423,30 @@ pub fn stage_join_files(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .context("Configured runner executable has no parent directory")?;
-    let stuff_dir = runner_dir.join("menyooStuff");
+    let launcher_root = is_desktop_launcher_root(runner_dir, runner_exe);
+    let mods_dir = runner_dir.join("mods");
+    let use_mods_coex = launcher_root
+        && (mods_dir.is_dir() || mods_dir.join("MenyooDX12.dll").is_file());
+    if launcher_root && !use_mods_coex {
+        let engines = find_engine_bin_candidates(runner_dir);
+        if let Some(first_eng) = engines.first() {
+            bail!(
+                "This folder looks like a desktop game launcher, not the game engine folder. Installing {} next to the launcher can break its UI. Pick the engine .exe inside {} in Settings (or create a mods\\ folder for mods\\MenyooDX12.dll coexistence).",
+                install_mode.filename(),
+                first_eng.display()
+            );
+        }
+        bail!(
+            "This folder looks like a desktop game launcher, not the game engine folder. Installing {} next to the launcher can break its UI. Pick your game engine .exe in Settings instead (or use a mods\\ folder).",
+            install_mode.filename()
+        );
+    }
+
+    let stuff_dir = if use_mods_coex {
+        mods_dir.join("menyooStuff")
+    } else {
+        runner_dir.join("menyooStuff")
+    };
     std::fs::create_dir_all(&stuff_dir)
         .with_context(|| format!("Failed to create {}", stuff_dir.display()))?;
 
@@ -357,12 +456,18 @@ pub fn stage_join_files(
     if let Some(src_dll) = bundled_online_dll
         && src_dll.is_file()
     {
-        let dst_dll = runner_dir.join(install_mode.filename());
+        let (dst_dll, target_label) = if use_mods_coex {
+            std::fs::create_dir_all(&mods_dir)
+                .with_context(|| format!("Failed to create {}", mods_dir.display()))?;
+            (mods_dir.join("MenyooDX12.dll"), "mods\\MenyooDX12.dll")
+        } else {
+            (runner_dir.join(install_mode.filename()), install_mode.filename())
+        };
         let dst_exists = dst_dll.exists();
         if dst_exists && !is_menyoo_proxy_dll(&dst_dll) {
             bail!(
                 "Refusing to overwrite non-Menyoo {} at {}. Switch Install Mode to {} in Settings.",
-                install_mode.filename(),
+                target_label,
                 dst_dll.display(),
                 match install_mode {
                     DllInstallMode::DxgiDll => DllInstallMode::VersionDll.filename(),
@@ -390,9 +495,13 @@ pub fn stage_join_files(
                     dst_dll.display()
                 )
             })?;
-            dll_note = format!("Staged Online-Only {}", install_mode.filename());
+            dll_note = if use_mods_coex {
+                "Launcher root detected — staged Online-Only mods\\MenyooDX12.dll (launcher UI untouched)".to_owned()
+            } else {
+                format!("Staged Online-Only {target_label}")
+            };
         } else {
-            dll_note = format!("{} already up to date", install_mode.filename());
+            dll_note = format!("{target_label} already up to date");
         }
         staged_dll_path = Some(dst_dll);
     } else {
@@ -443,19 +552,30 @@ pub fn stage_join_running_game(
         .context("Configured runner executable has no parent directory")?;
 
     // Check that a proxy DLL exists in the runner folder without opening it for write!
+    let mods_dll = runner_dir.join("mods").join("MenyooDX12.dll");
+    let use_mods_coex = is_desktop_launcher_root(runner_dir, &runner_exe)
+        && (mods_dll.is_file() || runner_dir.join("mods").join("menyooStuff").is_dir());
     let preferred_dll = runner_dir.join(profile.install_mode.filename());
     let alt_dll = runner_dir.join(match profile.install_mode {
         DllInstallMode::DxgiDll => DllInstallMode::VersionDll.filename(),
         DllInstallMode::VersionDll => DllInstallMode::DxgiDll.filename(),
     });
-    let existing_dll = if preferred_dll.is_file() {
+    let existing_dll = if use_mods_coex && mods_dll.is_file() {
+        Some(mods_dll)
+    } else if preferred_dll.is_file() {
         Some(preferred_dll)
     } else if alt_dll.is_file() {
         Some(alt_dll)
+    } else if mods_dll.is_file() {
+        Some(mods_dll)
     } else {
         None
     };
-    let stuff_dir = runner_dir.join("menyooStuff");
+    let stuff_dir = if use_mods_coex {
+        runner_dir.join("mods").join("menyooStuff")
+    } else {
+        runner_dir.join("menyooStuff")
+    };
     std::fs::create_dir_all(&stuff_dir)
         .with_context(|| format!("Failed to create {}", stuff_dir.display()))?;
     let payload = AutoJoinPayload::from_server(server, password, profile);
@@ -713,5 +833,66 @@ mod v426_direct_connect_tests {
         let uid = "0123456789abcdef0123456789abcdef";
         assert_eq!(display_player_uid(uid, false), MASKED_PLAYER_UID);
         assert_eq!(display_player_uid(uid, true), uid);
+    }
+
+    #[test]
+    fn v431_desktop_launcher_root_uses_mods_coex_or_blocks_root_dxgi() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundled = tmp.path().join("bundled_online.dll");
+        std::fs::write(&bundled, b"MZ...MenyooDX12ProxyMarker...").unwrap();
+        let profile = LauncherProfile::default();
+        let srv = &crate::model::demo_servers()[0];
+        let payload = AutoJoinPayload::from_server(srv, "", &profile);
+
+        // 1. PyInstaller + WebView2 launcher root WITH mods\ -> stages mods\MenyooDX12.dll + mods\menyooStuff\auto_join.json, NEVER root dxgi.dll!
+        let lr_mods = tmp.path().join("DesktopLauncherWithMods");
+        std::fs::create_dir_all(lr_mods.join("_internal")).unwrap();
+        std::fs::create_dir_all(lr_mods.join("mods")).unwrap();
+        std::fs::write(lr_mods.join("_internal").join("WebView2Loader.dll"), b"MZ").unwrap();
+        let lr_exe = lr_mods.join("MyDesktopApp.exe");
+        std::fs::write(&lr_exe, b"MZ").unwrap();
+        assert!(is_desktop_launcher_root(&lr_mods, &lr_exe));
+
+        let res = stage_join_files(&lr_exe, Some(&bundled), DllInstallMode::DxgiDll, &payload)
+            .expect("launcher root with mods\\ must stage safely into mods\\MenyooDX12.dll");
+        assert!(!lr_mods.join("dxgi.dll").exists(), "dxgi.dll must NEVER be written in launcher root");
+        assert!(lr_mods.join("mods").join("MenyooDX12.dll").is_file());
+        assert_eq!(res.auto_join_path, lr_mods.join("mods").join("menyooStuff").join("auto_join.json"));
+        assert!(res.auto_join_path.is_file());
+
+        // 2. Launcher root WITH engines\runner1\bin\engine.exe (and NO mods\) -> refuses root dxgi.dll and names the engine folder!
+        let lr_eng = tmp.path().join("DesktopLauncherWithEngines");
+        let eng_bin = lr_eng.join("engines").join("runner1").join("bin");
+        std::fs::create_dir_all(&eng_bin).unwrap();
+        std::fs::write(lr_eng.join("GameLauncher.exe"), b"MZ").unwrap();
+        std::fs::write(eng_bin.join("dx12_engine.exe"), b"MZ").unwrap();
+        std::fs::write(eng_bin.join("D3D12Core.dll"), b"MZ").unwrap();
+        assert!(is_desktop_launcher_root(&lr_eng, &lr_eng.join("GameLauncher.exe")));
+        let cands = find_engine_bin_candidates(&lr_eng);
+        assert_eq!(cands, vec![eng_bin.clone()]);
+
+        let err = stage_join_files(
+            &lr_eng.join("GameLauncher.exe"),
+            Some(&bundled),
+            DllInstallMode::DxgiDll,
+            &payload,
+        )
+        .expect_err("launcher root without mods\\ must refuse staging dxgi.dll next to launcher");
+        let msg = err.to_string();
+        assert!(msg.contains("desktop game launcher"), "unexpected error: {msg}");
+        assert!(msg.contains("runner1"), "error should point to detected engine dir: {msg}");
+        assert!(!lr_eng.join("dxgi.dll").exists());
+
+        // 3. Real engine bin\ folder inside engines\runner1\bin\ -> NOT a launcher root, stages dxgi.dll normally!
+        assert!(!is_desktop_launcher_root(&eng_bin, &eng_bin.join("dx12_engine.exe")));
+        let ok_eng = stage_join_files(
+            &eng_bin.join("dx12_engine.exe"),
+            Some(&bundled),
+            DllInstallMode::DxgiDll,
+            &payload,
+        )
+        .expect("real engine bin\\ folder must stage dxgi.dll normally");
+        assert!(eng_bin.join("dxgi.dll").is_file());
+        assert_eq!(ok_eng.auto_join_path, eng_bin.join("menyooStuff").join("auto_join.json"));
     }
 }

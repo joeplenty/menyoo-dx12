@@ -26,6 +26,12 @@ impl MenyooState {
                     true,
                 ));
                 items.push(MenuItem::submenu(
+                    "Peds & Bodyguards",
+                    SubmenuId::PedSpawner,
+                    "Spawn NPCs, Armed Defenders/Attackers, Pet Companion, Wave Arena & Squad AI!",
+                    true,
+                ));
+                items.push(MenuItem::submenu(
                     "Cleanup",
                     SubmenuId::WorldCleanup,
                     "Clear nearby cars/peds/props, freeze traffic & reset world state!",

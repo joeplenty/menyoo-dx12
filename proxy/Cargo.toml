@@ -1,6 +1,6 @@
 [package]
 name = "menyoo-dx12-proxy"
-version = "4.3.0"
+version = "4.3.1"
 edition = "2024"
 rust-version = "1.88"
 license-file = "../LICENSE"
@@ -12,7 +12,10 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [features]
-default = ["coop"]
+default = ["coop", "proxy-dxgi"]
+proxy-dxgi = []
+proxy-version = []
+proxy-asi = []
 coop = ["menyoo-dx12/coop"]
 coop-standalone = ["menyoo-dx12/coop-standalone"]
 live-verify = ["menyoo-dx12/live-verify"]

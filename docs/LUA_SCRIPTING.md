@@ -160,7 +160,7 @@ end)
 
 ## 4. Bundled Starter Resources
 
-Two ready-to-use resources ship in [`examples/server-resources/`](../examples/server-resources/) and inside `Menyoo-Online-v4.3.0-Windows-x64.zip`:
+Two ready-to-use resources ship in [`examples/server-resources/`](../examples/server-resources/) and inside `Menyoo-Online-v4.3.1-Windows-x64.zip`:
 
 ### `freeroam-core`
 - Grants `$5,000` starter cash on first join and shows a welcome toast.

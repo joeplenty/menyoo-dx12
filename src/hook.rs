@@ -223,6 +223,7 @@ pub const AUTOPILOT_STATUS_CRUISE: u8 = 2;
 pub const AUTOPILOT_STATUS_NO_WAYPOINT: u8 = 3;
 pub const AUTOPILOT_STATUS_ARRIVED: u8 = 4;
 pub const AUTOPILOT_STATUS_NO_VEHICLE: u8 = 5;
+pub const AUTOPILOT_STATUS_UNSUPPORTED_VEH: u8 = 6;
 
 /// Verified `ePedScriptConfigFlags` pairs `(flag_id, value_when_unflinchable)` for
 /// `No Hit Reactions (Unflinchable)` (`PCF_DisableMeleeHitReactions`, `PCF_PedIgnoresAnimInterruptEvents`,
@@ -552,6 +553,12 @@ pub enum MainThreadCmd {
     /// `0=Repair, 1=MaxUpgrade, 2=MaxPerfOnly, 3=FlipUpright, 4=ToggleLock, 5=ToggleEngine, 6=WarpDriver, 7=WashClean`.
     SpoonerTargetVehAction(u8),
     SpoonerTargetPedGiveWeapon(u32),
+    SpoonerTargetPedSetRelationship(u8),
+    SpoonerTargetPedClearTasks,
+    SpoonerTargetVehSetPaint {
+        primary: u8,
+        secondary: u8,
+    },
     SpoonerTargetPedScenario,
     SpoonerTargetPedPlayAnim {
         dict_hash: u32,
@@ -1413,6 +1420,7 @@ struct SpoonerSpawnPreviewState {
     wanted_hash64: u64,
     in_flight_kind: u8,
     in_flight_hash64: u64,
+    in_flight_gen: u64,
     active_kind: u8,
     active_hash64: u64,
     active_ptr: u64,
@@ -1455,6 +1463,7 @@ struct PendingPropLocate {
     invincible: bool,
     pre_existing: Vec<u64>,
     attach_spec: Option<PlacedPropAttachSpec>,
+    preview_gen: u64,
     retries_left: u32,
 }
 
@@ -1523,7 +1532,7 @@ enum VehPostSpawn {
     SavedCustom,
     ServerPlaced { pos: [f32; 3], heading_deg: f32 },
     SpoonerPlaced(SpoonerVehPlacement),
-    SpoonerPreview(u64),
+    SpoonerPreview(u64, u64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1560,7 +1569,12 @@ struct PendingMissionLaunch {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MissionUiReplayStage {
-    PreClean { ticks: u32, quit_sent: bool },
+    PreClean {
+        ticks: u32,
+        quit_sent: bool,
+        exiting_replay: bool,
+        post_exit_settle: u16,
+    },
     InvokeDirectReplay { retries: u8, cooldown: u8 },
     OpenProgressUiApp { ticks: u32, retry_stage: u8 },
     WaitSubscriber { ticks: u32 },
@@ -1675,6 +1689,7 @@ struct PendingPedSpawn {
     add_to_spooner: bool,
     offset_override: Option<[f32; 3]>,
     escort_seat: Option<(u64, i32)>,
+    preview_gen: u64,
     retries_left: u32,
 }
 
@@ -1717,6 +1732,10 @@ static PAUSE_SAFE_TICKS: AtomicU64 = AtomicU64::new(0);
 static GAME_PAUSED_ADDR: AtomicU64 = AtomicU64::new(0);
 static GAME_PAUSED_LIVE: AtomicBool = AtomicBool::new(false);
 static PAUSE_UIAPP_ACTIVE_LIVE: AtomicBool = AtomicBool::new(false);
+static COOP_HUD_SUPPRESSED_LIVE: AtomicBool = AtomicBool::new(false);
+static COOP_TRANSITION_SETTLE_TICKS: AtomicU32 = AtomicU32::new(0);
+static COOP_TRANSITION_PINS_RELEASED: AtomicBool = AtomicBool::new(false);
+static COOP_HOST_DOOR_LAST_PEER_COUNT: AtomicUsize = AtomicUsize::new(0);
 static CAM_HOOK_STATE: Mutex<Option<ActiveCamHook>> = Mutex::new(None);
 static SKY_TC_HOOK_STATE: Mutex<Option<ActiveCamHook>> = Mutex::new(None);
 static SKY_TC_ORIG_TARGET: AtomicU64 = AtomicU64::new(0);
@@ -1875,6 +1894,17 @@ static CAM_ENT_RIGHT_OFF: AtomicU64 = AtomicU64::new(0x10);
 static CAM_ENT_FWD_OFF: AtomicU64 = AtomicU64::new(0x20);
 static CAM_ENT_UP_OFF: AtomicU64 = AtomicU64::new(0x30);
 static CAM_ENT_POS_OFF: AtomicU64 = AtomicU64::new(0x40);
+// `v4.3.1` (`GH #158`): Lock-free camera director/flag addresses read every frame inside
+// `menyoo_cam_fov_post_update` so Custom/Native 1P & Custom 3P yield with ZERO tick lag on
+// ATM, barber, shop, cutscene, letterbox, and scripted camera cuts!
+static CAM_FLAG_CUT_CIN_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_FLAG_SCRIPT_DIR_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_FLAG_TP_FOLLOW_DOM_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_DOM_DIR_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_GP_DIR_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_ACTIVE_DIRS_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_ANIM_SCENE_DIR_ADDR: AtomicU64 = AtomicU64::new(0);
+static CAM_LETTERBOX_BLEND_ADDR: AtomicU64 = AtomicU64::new(0);
 static FP_EYE_Z_BITS: AtomicU32 = AtomicU32::new(0.66f32.to_bits());
 static FP_FWD_OFF_BITS: AtomicU32 = AtomicU32::new(0.14f32.to_bits());
 static FP_FOV_BITS: AtomicU32 = AtomicU32::new(82.0f32.to_bits());
@@ -2278,6 +2308,7 @@ static TP_CAM_CUSTOM_Z_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static TP_CAM_BLEND_ALPHA_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static TP_CAM_BLEND_LAST_US: AtomicU64 = AtomicU64::new(0);
 static CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE: AtomicBool = AtomicBool::new(false);
+static CAM_IN_INTERIOR_LIVE: AtomicBool = AtomicBool::new(false);
 static IN_CUTSCENE_LIVE: AtomicBool = AtomicBool::new(false);
 static TP_CAM_AUTO_PAUSED_AIM_SCOPE: AtomicBool = AtomicBool::new(false);
 static CAM_IS_NATIVE_FP_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -3696,8 +3727,10 @@ static CUSTOM_BODY_MORPHS: Mutex<[Vec<(u32, f32)>; 3]> =
     Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
 static HAS_CUSTOM_BODY_MORPHS: AtomicBool = AtomicBool::new(false);
 static NEVER_WANTED_WAS_ACTIVE: AtomicBool = AtomicBool::new(false);
-static TELEPORT_FALL_SHIELD_TICKS: AtomicU32 = AtomicU32::new(0);
+static TELEPORT_FALL_SHIELD_UNTIL_US: AtomicU64 = AtomicU64::new(0);
+static TELEPORT_FALL_SHIELD_HARD_CAP_US: AtomicU64 = AtomicU64::new(0);
 static TELEPORT_FALL_SHIELD_PED: AtomicU64 = AtomicU64::new(0);
+static TELEPORT_FALL_SHIELD_ADDED_MASK: AtomicU32 = AtomicU32::new(0);
 static AUTO_WEATHER_CYCLE_ON: AtomicBool = AtomicBool::new(false);
 static AUTO_WEATHER_INTERVAL_SECS: AtomicU32 = AtomicU32::new(300);
 static AUTO_WEATHER_LAST_MS: AtomicU64 = AtomicU64::new(0);
@@ -5979,6 +6012,7 @@ pub fn pause_safe_ticks() -> u64 {
 const UIAPP_HASH_PAUSE_MAP: u32 = 0x8646_b488;
 const UIAPP_HASH_PAUSE_SUB_A: u32 = 0x7b28_cd27;
 const UIAPP_HASH_PAUSE_SUB_B: u32 = 0xd18a_333e;
+const UIAPP_HASH_LOADING_FRONTEND: u32 = 0xbaab_6434;
 
 #[inline]
 pub(crate) fn pause_menu_uiapp_hashes(rvas: &RvaTable) -> [u32; 5] {
@@ -5997,6 +6031,250 @@ pub(crate) fn pause_menu_uiapp_hashes(rvas: &RvaTable) -> [u32; 5] {
 #[inline]
 pub(crate) fn combine_pause_menu_active(g_paused: bool, any_pause_uiapp_running: bool) -> bool {
     g_paused || any_pause_uiapp_running
+}
+
+/// Pure Co-Op HUD suppression predicate (`v4.3.1` `#1862` / `#1863`):
+/// returns `true` on Pause Menu/Map, 2D loading screens, black screen fades (`>= 0.15` or faded-out),
+/// letterboxed scenes (`blend > 0.01` or UI HUD letterbox occlusion), and active cutscenes — while
+/// guaranteed `false` in normal unpaused 3D gameplay (and NEVER hiding the main `F7` Menyoo menu!).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub(crate) fn compute_should_suppress_coop_hud(
+    game_paused: bool,
+    loading_ctx: u32,
+    loading_active_flags: u8,
+    loading_uiapp_running: bool,
+    fade_alpha: f32,
+    fade_flags: u8,
+    letterbox_blend: f32,
+    hud_letterbox_occluding: bool,
+    cutscene_active: bool,
+    cam_cutscene_or_cin_flag: u8,
+    dom_dir_is_anim_scene: bool,
+) -> bool {
+    game_paused
+        || loading_ctx != 0
+        || (loading_active_flags & 1) != 0
+        || loading_uiapp_running
+        || (fade_alpha.is_finite() && fade_alpha >= 0.15)
+        || (fade_flags & 0x02) != 0
+        || (letterbox_blend.is_finite() && letterbox_blend > 0.01)
+        || hud_letterbox_occluding
+        || cutscene_active
+        || cam_cutscene_or_cin_flag != 0
+        || dom_dir_is_anim_scene
+}
+
+/// Pure world-transition / loading detector (`v4.3.1` `#1862` / `#1863`):
+/// suspends Co-Op streaming pins, entity spawning, and `StoryPartnerBridge` writes during cross-chapter
+/// loads, 2D loading screens, protagonist swaps, black fades, and pending Replay transitions so
+/// `CStreaming` drains cleanly without black-screen deadlocks.
+#[inline]
+pub(crate) fn compute_world_transition_or_loading(
+    loading_ctx: u32,
+    loading_active_flags: u8,
+    changing_player_ped: bool,
+    screen_faded_out: bool,
+    loading_uiapp_running: bool,
+    pending_mission_ui: bool,
+) -> bool {
+    loading_ctx != 0
+        || (loading_active_flags & 1) != 0
+        || changing_player_ped
+        || screen_faded_out
+        || loading_uiapp_running
+        || pending_mission_ui
+}
+
+/// Pure 45-tick post-transition settle counter (`v4.3.1` `#1863`):
+/// arms `45` ticks while `in_transition` is `true`, then counts down cleanly after loading + fade-in end.
+#[inline]
+pub(crate) fn step_coop_transition_settle_counter(
+    in_transition: bool,
+    cur_settle: u32,
+) -> (bool, u32) {
+    if in_transition {
+        (true, 45)
+    } else if cur_settle > 0 {
+        (true, cur_settle - 1)
+    } else {
+        (false, 0)
+    }
+}
+
+/// Pure Pause-Menu mission action defer guard (`v4.3.1` `#1863`):
+/// defers `0=SkipStage`, `1=RestartStage`, and `2=RestartMission` while world transition/loading
+/// is active so half-loaded cross-chapter transitions never deadlock; NEVER blocks `3=QuitMission`!
+#[inline]
+pub(crate) fn should_defer_pause_mission_action(
+    action: u8,
+    world_transition_or_loading: bool,
+) -> bool {
+    world_transition_or_loading && matches!(action, 0 | 1 | 2)
+}
+
+/// Lock-free check whether Co-Op HUD overlays (pill, 3D nametags, minimap blips, party/story HUD,
+/// banners, killfeed, chat, compass, fallback strip) should hide on this Present frame.
+/// NEVER used to hide the main `F7` Menyoo menu itself!
+pub fn should_suppress_coop_hud() -> bool {
+    is_game_paused() || COOP_HUD_SUPPRESSED_LIVE.load(Ordering::Relaxed)
+}
+
+/// Read-only main-thread probe whether the engine itself is currently inside a world transition,
+/// 2D loading splash, protagonist swap, or black screen fade (excluding our own `HAS_PENDING_MISSION_UI`
+/// so `MissionUiReplayStage::PreClean` can detect when Replay-exit loading actually completes!).
+fn is_engine_world_transition_or_loading_live(base: u64, rvas: &RvaTable) -> bool {
+    if base <= 0x10000 {
+        return false;
+    }
+    let loading_ctx = if rvas.g_loading_screen_ctx != 0 {
+        trainer::safe_read::<u32>((base + rvas.g_loading_screen_ctx) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let loading_active_flags = if rvas.g_loading_screen_active != 0 {
+        trainer::safe_read::<u8>((base + rvas.g_loading_screen_active) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let changing_ped = is_changing_player_ped_live(base, rvas);
+    let faded_out = is_screen_faded_out_live(base, rvas);
+    let loading_uiapp = rvas.fn_is_uiapp_running_by_hash != 0
+        && uiapp_is_running(base, rvas, UIAPP_HASH_LOADING_FRONTEND);
+    compute_world_transition_or_loading(
+        loading_ctx,
+        loading_active_flags,
+        changing_ped,
+        faded_out,
+        loading_uiapp,
+        false,
+    )
+}
+
+/// Read-only main-thread probe whether a world transition, 2D loading splash, protagonist swap,
+/// black screen fade, or pending mission Replay UI launch is currently active.
+fn is_world_transition_or_loading_live(base: u64, rvas: &RvaTable) -> bool {
+    is_engine_world_transition_or_loading_live(base, rvas)
+        || HAS_PENDING_MISSION_UI.load(Ordering::Acquire)
+}
+
+/// Read-only main-thread probe for `COOP_HUD_SUPPRESSED_LIVE` (`#1862` / `#1863`).
+fn is_coop_hud_suppressed_live(base: u64, rvas: &RvaTable, game_paused: bool) -> bool {
+    if game_paused {
+        return true;
+    }
+    if base <= 0x10000 {
+        return false;
+    }
+    let loading_ctx = if rvas.g_loading_screen_ctx != 0 {
+        trainer::safe_read::<u32>((base + rvas.g_loading_screen_ctx) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let loading_active_flags = if rvas.g_loading_screen_active != 0 {
+        trainer::safe_read::<u8>((base + rvas.g_loading_screen_active) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let loading_uiapp = rvas.fn_is_uiapp_running_by_hash != 0
+        && uiapp_is_running(base, rvas, UIAPP_HASH_LOADING_FRONTEND);
+    let fade_alpha = if rvas.g_cam_fade_alpha != 0 {
+        trainer::safe_read::<f32>((base + rvas.g_cam_fade_alpha) as usize).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let fade_flags = if rvas.g_cam_fade_flags != 0 {
+        trainer::safe_read::<u8>((base + rvas.g_cam_fade_flags) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let letterbox_blend = if rvas.g_cam_letterbox_blend != 0 {
+        trainer::safe_read::<f32>((base + rvas.g_cam_letterbox_blend) as usize).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let hud_lb_occluding = if rvas.g_ui_hud_letterbox_mgr != 0
+        && let Some(mgr) = trainer::safe_read::<u64>((base + rvas.g_ui_hud_letterbox_mgr) as usize)
+        && mgr > 0x10000
+    {
+        (trainer::safe_read::<u8>((mgr + 0x29) as usize).unwrap_or(0) & 1) != 0
+    } else {
+        false
+    };
+    let cutscene_active = is_any_cutscene_active_live(base, rvas);
+    let cam_cut_cin = if rvas.cam_flag_cutscene_or_cin != 0 {
+        trainer::safe_read::<u8>((base + rvas.cam_flag_cutscene_or_cin) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let dom_dir = if rvas.cam_dominant_director_ptr != 0 {
+        trainer::safe_read::<u64>((base + rvas.cam_dominant_director_ptr) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let anim_dir = if rvas.cam_anim_scene_dir != 0 {
+        trainer::safe_read::<u64>((base + rvas.cam_anim_scene_dir) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let dom_is_anim = dom_dir > 0x10000 && anim_dir > 0x10000 && dom_dir == anim_dir;
+    compute_should_suppress_coop_hud(
+        game_paused,
+        loading_ctx,
+        loading_active_flags,
+        loading_uiapp,
+        fade_alpha,
+        fade_flags,
+        letterbox_blend,
+        hud_lb_occluding,
+        cutscene_active,
+        cam_cut_cin,
+        dom_is_anim,
+    )
+}
+
+/// Releases all active Co-Op model streaming pins (`COOP_PED_PINS`, `COOP_VEH_PINS`, deferred WS pins,
+/// and `COOP_REMOTE_DONOR_PINS`) without despawning existing peers so `CStreaming` drains cleanly on
+/// cross-chapter loads or protagonist swaps (`v4.3.1` `#1862` / `#1863`).
+fn release_coop_streaming_pins_for_transition(base: u64, rvas: &RvaTable) {
+    COOP_VEH_INFLIGHT_PEER.store(0, Ordering::Release);
+    COOP_VEH_INFLIGHT_TICK.store(0, Ordering::Relaxed);
+    if let Ok(mut inf) = COOP_VEH_INFLIGHT_MAP.try_lock() {
+        inf.clear();
+    }
+    if let Ok(mut wdp) = COOP_WS_DEFERRED_PIN_RELEASES.try_lock() {
+        wdp.clear();
+    }
+    if let Ok(mut pins) = COOP_VEH_PINS.try_lock() {
+        for &mut (_, _, ref mut tok, _) in pins.iter_mut() {
+            if *tok != 0 {
+                release_str_request(base, rvas, tok);
+            }
+        }
+        pins.clear();
+    }
+    if let Ok(mut ppins) = COOP_PED_PINS.try_lock() {
+        for &mut (_, _, ref mut tok, _) in ppins.iter_mut() {
+            if *tok != 0 {
+                release_str_request(base, rvas, tok);
+            }
+        }
+        ppins.clear();
+    }
+    if let Ok(mut rdp) = COOP_REMOTE_DONOR_PINS.try_lock() {
+        for mut pin in rdp.drain(..) {
+            if pin.fallback_tok != 0 {
+                release_str_request(base, rvas, &mut pin.fallback_tok);
+            }
+            if let Some(mut r) = pin.look_req
+                && rvas.fn_stream_req_dtor != 0
+            {
+                let dtor: extern "system" fn(*mut StreamReq24) =
+                    unsafe { std::mem::transmute((base + rvas.fn_stream_req_dtor) as usize) };
+                dtor(r.as_mut() as *mut StreamReq24);
+            }
+        }
+    }
 }
 
 /// Lock-free check whether the engine is currently paused or showing the Pause Menu / Pause Map.
@@ -6542,6 +6820,7 @@ static WATER_PLANE_Z_BITS: AtomicU32 = AtomicU32::new(0.45f32.to_bits());
 static AUTOPILOT_SPEED_BITS: AtomicU32 = AtomicU32::new(28.0f32.to_bits());
 static AUTOPILOT_STYLE: AtomicU32 = AtomicU32::new(0);
 static AUTOPILOT_STATUS: AtomicU8 = AtomicU8::new(AUTOPILOT_STATUS_IDLE);
+static AUTOPILOT_STATUS_SEQ: AtomicU64 = AtomicU64::new(0);
 static AUTOPILOT_DEST_X_BITS: AtomicU32 = AtomicU32::new(0);
 static AUTOPILOT_DEST_Y_BITS: AtomicU32 = AtomicU32::new(0);
 static AUTOPILOT_HAS_DEST: AtomicBool = AtomicBool::new(false);
@@ -6606,6 +6885,9 @@ static SPOONER_STATE: Mutex<SpoonerState> = Mutex::new(SpoonerState {
     },
 });
 static SPOONER_CAM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SPOONER_LIVE_CAM_WITH_MENU: AtomicBool = AtomicBool::new(false);
+static SPOONER_CAM_PREV_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SPOONER_CAM_FROZE_PED: AtomicBool = AtomicBool::new(false);
 static SPOONER_DRAG_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SPOONER_DRAG_PTR: AtomicU64 = AtomicU64::new(0);
 static SPOONER_DRAG_KIND: AtomicU8 = AtomicU8::new(255);
@@ -6622,14 +6904,22 @@ static SPOONER_PREVIEW_STATE: Mutex<SpoonerSpawnPreviewState> = Mutex::new(Spoon
     wanted_hash64: 0,
     in_flight_kind: 0,
     in_flight_hash64: 0,
+    in_flight_gen: 0,
     active_kind: 0,
     active_hash64: 0,
     active_ptr: 0,
     yaw_deg: 0.0,
     last_req_ms: 0,
 });
+static SPOONER_PREVIEW_GEN: AtomicU64 = AtomicU64::new(1);
 static HAS_SPOONER_PREVIEW_WORK: AtomicBool = AtomicBool::new(false);
 static SPOONER_PREVIEW_PROP_PENDING: AtomicU64 = AtomicU64::new(0);
+static SPOONER_PREVIEW_PROP_PENDING_GEN: AtomicU64 = AtomicU64::new(0);
+static SPOONER_PREVIEW_PED_PENDING_GEN: AtomicU64 = AtomicU64::new(0);
+static SPOONER_ORPHAN_PREVIEW_DELETE_QUEUE: Mutex<Vec<(u64, u8, u8)>> = Mutex::new(Vec::new());
+static HAS_SPOONER_ORPHAN_PREVIEW: AtomicBool = AtomicBool::new(false);
+static SPOONER_PED_DISARM_SETTLE: Mutex<Vec<(u64, u8)>> = Mutex::new(Vec::new());
+static HAS_SPOONER_PED_DISARM_SETTLE: AtomicBool = AtomicBool::new(false);
 static SPOONER_PENDING_PED_PLACEMENT: Mutex<Option<SpoonerPedPlacement>> = Mutex::new(None);
 static SPOONER_SCENE_SPAWN_QUEUE: Mutex<VecDeque<trainer::SavedSpoonerEntityEx>> =
     Mutex::new(VecDeque::new());
@@ -6809,8 +7099,20 @@ pub fn set_initial_population(ped_density: f32, veh_density: f32) {
     VEH_DENSITY_BITS.store(vd.to_bits(), Ordering::Relaxed);
 }
 static LOD_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
-static PENDING_WP_SETTLE: Mutex<Option<([f32; 3], u32, bool, bool, Option<u64>, bool)>> =
-    Mutex::new(None);
+#[derive(Clone, Copy, Debug)]
+struct PendingWpSettle {
+    target: [f32; 3],
+    started_us: u64,
+    deadline_us: u64,
+    post_snap_ticks: u32,
+    snapped: bool,
+    prefer_open_street: bool,
+    settle_veh: Option<u64>,
+    is_explicit_3d: bool,
+    tick_count: u32,
+}
+
+static PENDING_WP_SETTLE: Mutex<Option<PendingWpSettle>> = Mutex::new(None);
 static SEATBELT_FORCED_NO_RAGDOLL: AtomicBool = AtomicBool::new(false);
 static CCTV_MODIFIED_NPCS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static NEXT_STORY_AUTO_MATCH_TICK: AtomicU64 = AtomicU64::new(0);
@@ -7803,7 +8105,19 @@ pub fn set_autopilot_style(style_idx: u32) {
 
 /// Returns the current Auto-Pilot status (`AUTOPILOT_STATUS_*`).
 pub fn autopilot_status() -> u8 {
-    AUTOPILOT_STATUS.load(Ordering::Relaxed)
+    AUTOPILOT_STATUS.load(Ordering::Acquire)
+}
+
+/// Monotonic sequence counter bumped on every Auto-Pilot status transition or rejection so the UI
+/// reliably re-toasts repeated clicks (e.g. clicking Drive to Waypoint again while on a boat).
+pub fn autopilot_status_seq() -> u64 {
+    AUTOPILOT_STATUS_SEQ.load(Ordering::Acquire)
+}
+
+#[inline]
+fn set_autopilot_status(status: u8) {
+    AUTOPILOT_STATUS.store(status, Ordering::Release);
+    AUTOPILOT_STATUS_SEQ.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Returns `true` when Auto-Pilot is actively driving to a waypoint or cruising.
@@ -8015,8 +8329,27 @@ pub fn enqueue_spooner_load_scene_ex(scene: trainer::SavedSpoonerSceneEx) -> boo
 pub fn set_spooner_cam_active(active: bool) {
     SPOONER_CAM_ACTIVE.store(active, Ordering::Release);
     if !active {
+        SPOONER_LIVE_CAM_WITH_MENU.store(false, Ordering::Release);
         SPOONER_DRAG_ACTIVE.store(false, Ordering::Release);
         SPOONER_DRAG_PTR.store(0, Ordering::Release);
+        SPOONER_PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
+        SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
+        SPOONER_PREVIEW_PROP_PENDING_GEN.store(0, Ordering::Release);
+        SPOONER_PREVIEW_PED_PENDING_GEN.store(0, Ordering::Release);
+        let has_active_preview = {
+            let mut g = SPOONER_PREVIEW_STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            g.wanted_kind = 0;
+            g.wanted_hash64 = 0;
+            g.in_flight_kind = 0;
+            g.in_flight_hash64 = 0;
+            g.in_flight_gen = 0;
+            g.active_ptr > 0x10000
+        };
+        if has_active_preview {
+            HAS_SPOONER_PREVIEW_WORK.store(true, Ordering::Release);
+        }
     }
     if let Ok(mut s) = SPOONER_STATE.try_lock() {
         s.hud.spooner_cam_active = active;
@@ -8025,6 +8358,9 @@ pub fn set_spooner_cam_active(active: bool) {
             s.hud.hovered_ptr = 0;
             s.hud.hovered_kind = 255;
             s.hud.obb_valid = false;
+            s.hud.preview_active = false;
+            s.hud.preview_kind = 0;
+            s.hud.preview_hash64 = 0;
         }
     }
 }
@@ -8032,6 +8368,39 @@ pub fn set_spooner_cam_active(active: bool) {
 /// `v4.2.9` (`@scortyshow`): Returns `true` when Classic Spooner camera/crosshair mode is active.
 pub fn is_spooner_cam_active() -> bool {
     SPOONER_CAM_ACTIVE.load(Ordering::Acquire)
+}
+
+/// `v4.3.1` (`@scortyshow`): Keeps Spooner Free Cam mouse-look, WASD/Q/E movement, crosshair
+/// raycast, and ghost preview live while the Spooner Spawn List menu is open.
+pub fn set_spooner_live_cam_with_menu(active: bool) {
+    SPOONER_LIVE_CAM_WITH_MENU.store(active, Ordering::Release);
+}
+
+/// `v4.3.1` (`@scortyshow`): Returns `true` when Spooner Free Cam remains live while the Spooner
+/// Spawn List menu is open.
+pub fn is_spooner_live_cam_with_menu() -> bool {
+    SPOONER_LIVE_CAM_WITH_MENU.load(Ordering::Acquire)
+}
+
+/// Pure helper: returns `true` when Spooner live-cam mode should bypass the `menu_open` pause
+/// for Free Cam look and flight while browsing the Spooner Spawn List.
+#[inline]
+pub(crate) fn should_allow_spooner_live_cam_with_menu(
+    spooner_cam_active: bool,
+    live_cam_with_menu: bool,
+) -> bool {
+    spooner_cam_active && live_cam_with_menu
+}
+
+/// Pure helper: returns `true` when exiting a camera mode should unfreeze the local player/vehicle
+/// without clobbering another active camera freeze or explicit manual player freeze.
+#[inline]
+pub(crate) fn should_unfreeze_player_on_cam_exit(
+    cam_was_freezing: bool,
+    other_cam_still_active: bool,
+    player_manual_frozen: bool,
+) -> bool {
+    cam_was_freezing && !other_cam_still_active && !player_manual_frozen
 }
 
 /// `v4.2.9` (`@scortyshow`): Lock-free-friendly snapshot of live Classic Spooner crosshair aim,
@@ -8465,6 +8834,7 @@ pub fn install(base: u64, rvas: &RvaTable) -> Result<(), &'static str> {
     }
     GAME_PAUSED_LIVE.store(false, Ordering::Release);
     PAUSE_UIAPP_ACTIVE_LIVE.store(false, Ordering::Release);
+    COOP_HUD_SUPPRESSED_LIVE.store(false, Ordering::Release);
 
     // Install optional pause-safe main-thread hook (`pause_safe_tick_callsite`) so UIApp
     // mission replay & Pause Map FOW toggles keep ticking even when the engine is paused!
@@ -8594,7 +8964,10 @@ extern "system" fn menyoo_cam_orbit_pos_update_hook(comp: u64) {
     }
     let orig_fn: extern "system" fn(u64) = unsafe { std::mem::transmute(orig_addr) };
     let tp_alpha = f32::from_bits(TP_CAM_BLEND_ALPHA_BITS.load(Ordering::Relaxed));
-    if tp_alpha <= 0.002 || comp <= 0x10000 {
+    if tp_alpha <= 0.002
+        || comp <= 0x10000
+        || CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire)
+    {
         orig_fn(comp);
         return;
     }
@@ -8728,6 +9101,46 @@ pub(crate) fn is_scripted_or_interaction_cam(
         || is_anim_scene
 }
 
+/// Pure `v4.3.1` (`GH #158`) First-Person camera yield predicate: yields both Custom 1P and
+/// Native 1P overrides whenever cutscenes, phone, ATM/wardrobe UIApps, letterbox, or scripted
+/// interaction cameras take over so 1P NEVER locks onto a static ped head or fights ATM views!
+#[inline]
+pub(crate) fn should_yield_fp_cam(
+    cam_suspended: bool,
+    live_scripted_or_interaction: bool,
+) -> bool {
+    cam_suspended || live_scripted_or_interaction
+}
+
+/// Pure `v4.3.1` (`GH #158`) Third-Person camera blend/yield evaluator:
+/// - Hard-yield (`tp_hard_yield || cam_suspended || live_scripted_or_interaction`): IMMEDIATELY
+///   returns `0.0` (zero 0.25 s raw-offset smear onto ATM, cutscene, or scripted camera cuts!).
+/// - Smooth yield (`in_interior || tp_aim_scope_paused || !tp_enabled`): smoothly blends `0.0 <-> 1.0`
+///   via `step_tp_cam_blend_alpha` (`~0.25 s`) when walking into/out of safehouse interiors or aiming!
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn eval_tp_cam_effective_alpha(
+    cur_alpha: f32,
+    tp_enabled: bool,
+    cam_suspended: bool,
+    live_scripted_or_interaction: bool,
+    tp_hard_yield: bool,
+    tp_aim_scope_paused: bool,
+    in_interior: bool,
+    prev_us_zero: bool,
+    dt_s: f32,
+) -> f32 {
+    if tp_hard_yield || cam_suspended || live_scripted_or_interaction {
+        return 0.0;
+    }
+    let want_active = tp_enabled && !tp_aim_scope_paused && !in_interior;
+    if prev_us_zero {
+        if want_active { 1.0 } else { 0.0 }
+    } else {
+        step_tp_cam_blend_alpha(cur_alpha, want_active, dt_s)
+    }
+}
+
 /// Lock-free post-camera-update callback: runs EVERY frame right after the engine camera system
 /// updates `g_RenderedCamFrame` (`cam_mat_base`) and right before `grcViewport` renders 3D!
 /// Drives True First-Person Mode (On-Foot + Vehicle POV), Detached Photo/Drone Cam, and Live FOV!
@@ -8735,6 +9148,51 @@ extern "system" fn menyoo_cam_fov_post_update() {
     let mask = LOOP_MASK_EX.load(Ordering::Relaxed);
     let mask2 = LOOP_MASK_EX2.load(Ordering::Relaxed);
     let cam_suspended = CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire);
+    // `v4.3.1` (`GH #158`): Zero-lag frame-accurate scripted/interaction/letterbox camera probe!
+    let live_flag_cut_cin = {
+        let a = CAM_FLAG_CUT_CIN_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u8>(a).unwrap_or(0) } else { 0 }
+    };
+    let live_flag_script_dir = {
+        let a = CAM_FLAG_SCRIPT_DIR_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u8>(a).unwrap_or(0) } else { 0 }
+    };
+    let live_flag_tp_follow_dom = {
+        let a = CAM_FLAG_TP_FOLLOW_DOM_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u8>(a).unwrap_or(1) } else { 1 }
+    };
+    let live_dom_dir = {
+        let a = CAM_DOM_DIR_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u64>(a).unwrap_or(0) } else { 0 }
+    };
+    let live_gp_dir = {
+        let a = CAM_GP_DIR_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u64>(a).unwrap_or(0) } else { 0 }
+    };
+    let live_active_dirs = {
+        let a = CAM_ACTIVE_DIRS_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u32>(a).unwrap_or(1) } else { 1 }
+    };
+    let live_anim_scene_dir = {
+        let a = CAM_ANIM_SCENE_DIR_ADDR.load(Ordering::Relaxed) as usize;
+        if a > 0x10000 { trainer::safe_read::<u64>(a).unwrap_or(0) } else { 0 }
+    };
+    let live_letterbox = {
+        let a = CAM_LETTERBOX_BLEND_ADDR.load(Ordering::Relaxed) as usize;
+        a > 0x10000
+            && trainer::safe_read::<f32>(a).is_some_and(|v| v.is_finite() && v > 0.01)
+    };
+    let live_scripted_or_interaction = is_scripted_or_interaction_cam(
+        live_letterbox,
+        live_dom_dir,
+        live_gp_dir,
+        live_anim_scene_dir,
+        live_active_dirs,
+        live_flag_cut_cin,
+        live_flag_script_dir,
+        live_flag_tp_follow_dom,
+    );
+    let fp_yielded = should_yield_fp_cam(cam_suspended, live_scripted_or_interaction);
     // Zero-lag frame-accurate optic scope / binoculars zoom detector (`RE-6a/b`): inspect the
     // engine's fresh pre-override vertical FOV BEFORE touching it!
     let fov_addr = CAM_FOV_ADDR.load(Ordering::Relaxed) as usize;
@@ -8745,11 +9203,15 @@ extern "system" fn menyoo_cam_fov_post_update() {
     };
     let want_detached = (mask & LOOP_EX_DETACHED_CAM) != 0;
     let scope_zoom_live = !want_detached && is_engine_optic_scope_fov(raw_engine_fov);
-    let want_fov = (mask & LOOP_EX_CAM_FOV_LOCK) != 0 && !cam_suspended && !scope_zoom_live;
-    let want_fp = (mask & LOOP_EX_FIRST_PERSON) != 0;
-    let want_native_fp = (mask & LOOP_EX_NATIVE_FIRST_PERSON) != 0
+    let want_fov = (mask & LOOP_EX_CAM_FOV_LOCK) != 0
+        && !cam_suspended
+        && !live_scripted_or_interaction
+        && !scope_zoom_live;
+    let want_fp = (mask & LOOP_EX_FIRST_PERSON) != 0 && !fp_yielded;
+    let want_native_fp = ((mask & LOOP_EX_NATIVE_FIRST_PERSON) != 0
         || ((mask2 & LOOP_EX2_FIRST_PERSON_IN_VEHICLE) != 0
-            && NATIVE_FP_WAS_ACTIVE.load(Ordering::Relaxed));
+            && NATIVE_FP_WAS_ACTIVE.load(Ordering::Relaxed)))
+        && !fp_yielded;
     let want_noclip = (LOOP_MASK.load(Ordering::Relaxed) & LOOP_FREECAM_NOCLIP) != 0;
     let want_fc_look = (FREECAM_MOUSE_LOOK_ON.load(Ordering::Relaxed)
         || NOCLIP_PAD_LOOK_ACTIVE.load(Ordering::Relaxed))
@@ -8768,10 +9230,11 @@ extern "system" fn menyoo_cam_fov_post_update() {
     let fp_scope_active = CAM_FP_SCOPE_ACTIVE.load(Ordering::Acquire) || scope_zoom_live;
     let native_fp_fov_ov = f32::from_bits(NATIVE_FP_FOV_OVERRIDE_BITS.load(Ordering::Relaxed));
     let want_native_fp_fov = native_fp_fov_ov >= 45.0
-        && !cam_suspended
+        && !fp_yielded
         && !fp_scope_active
         && (want_native_fp || native_fp_live);
     let tp_aim_scope_paused = TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Acquire) || scope_zoom_live;
+    let in_interior = CAM_IN_INTERIOR_LIVE.load(Ordering::Relaxed);
     let tp_fov_cfg = sanitize_third_person_fov_deg(crate::config::third_person_fov());
     let tp_hard_yield = want_fp
         || want_native_fp
@@ -8780,29 +9243,35 @@ extern "system" fn menyoo_cam_fov_post_update() {
         || want_noclip
         || want_dolly
         || want_wardrobe_cam;
-    let tp_cam_eligible = TP_CAM_CUSTOM_ENABLED.load(Ordering::Acquire)
+    let tp_enabled = TP_CAM_CUSTOM_ENABLED.load(Ordering::Acquire);
+    let tp_cam_eligible = tp_enabled
         && !cam_suspended
+        && !live_scripted_or_interaction
         && !tp_aim_scope_paused
+        && !in_interior
         && !tp_hard_yield;
     let want_tp_fov = tp_fov_cfg >= 20.0
         && !cam_suspended
+        && !live_scripted_or_interaction
         && !tp_aim_scope_paused
+        && !in_interior
         && !tp_hard_yield;
     let tp_alpha = if tp_cam_eligible || f32::from_bits(TP_CAM_BLEND_ALPHA_BITS.load(Ordering::Relaxed)) > 0.002 {
         let now_us = hook_monotonic_us();
         let prev_us = TP_CAM_BLEND_LAST_US.swap(now_us, Ordering::Relaxed);
         let cur_a = f32::from_bits(TP_CAM_BLEND_ALPHA_BITS.load(Ordering::Relaxed));
-        let next_a = if tp_hard_yield {
-            // Immediate yield to 1P / FreeCam / Dolly / Wardrobe so explicit camera modes never fight!
-            0.0
-        } else if prev_us == 0 {
-            if tp_cam_eligible { 1.0 } else { 0.0 }
-        } else {
-            // Smooth ~0.25s exponential blend-in AND blend-out when pausing/resuming for
-            // Aiming, Scopes, Phone, Cutscenes, or ATM (`GH #86`).
-            let dt = (now_us.saturating_sub(prev_us) as f32) * 1e-6;
-            step_tp_cam_blend_alpha(cur_a, tp_cam_eligible, dt)
-        };
+        let dt = (now_us.saturating_sub(prev_us) as f32) * 1e-6;
+        let next_a = eval_tp_cam_effective_alpha(
+            cur_a,
+            tp_enabled,
+            cam_suspended,
+            live_scripted_or_interaction,
+            tp_hard_yield,
+            tp_aim_scope_paused,
+            in_interior,
+            prev_us == 0,
+            dt,
+        );
         TP_CAM_BLEND_ALPHA_BITS.store(next_a.to_bits(), Ordering::Relaxed);
         next_a
     } else {
@@ -9071,12 +9540,20 @@ extern "system" fn menyoo_cam_fov_post_update() {
                                             pp[2] + vr[2] * off_x + vu[2] * uz + cf[2] * fwd_off + vf[2] * veh_shift_m,
                                         ])
                                     } else {
-                                        let (rx, fy, uz) = (-0.42f32 + off_x, 0.14 + fwd_off + veh_shift_m, eye_z - 0.08);
-                                        Some([
-                                            vp[0] + vr[0] * rx + vf[0] * fy + vu[0] * uz,
-                                            vp[1] + vr[1] * rx + vf[1] * fy + vu[1] * uz,
-                                            vp[2] + vr[2] * rx + vf[2] * fy + vu[2] * uz,
-                                        ])
+                                        // `GH #158`: Ped has dismounted / moved >= 5 m from stale `current_vehicle`:
+                                        // follow on-foot `pp` instead of locking camera onto the empty parked seat `vp`!
+                                        let cam_pd2 = (pp[0] - cam_pos[0]).powi(2)
+                                            + (pp[1] - cam_pos[1]).powi(2)
+                                            + (pp[2] - cam_pos[2]).powi(2);
+                                        if cam_pd2 < 1600.0 {
+                                            Some([
+                                                pp[0] + cr[0] * off_x + cf[0] * fwd_off,
+                                                pp[1] + cr[1] * off_x + cf[1] * fwd_off,
+                                                pp[2] + eye_z + cr[2] * off_x + cf[2] * fwd_off,
+                                            ])
+                                        } else {
+                                            None
+                                        }
                                     }
                                 } else {
                                     let (rx, fy, uz) = match vmode {
@@ -9238,7 +9715,7 @@ extern "system" fn menyoo_cam_fov_post_update() {
         f32::from_bits(CAM_FOV_OVERRIDE_BITS.load(Ordering::Relaxed))
     } else if active_fp_mode != 0 || want_native_fp_fov {
         if active_fp_mode == 1 {
-            if cam_suspended || fp_scope_active {
+            if fp_yielded || fp_scope_active {
                 return;
             }
             if want_native_fp_fov {
@@ -9249,7 +9726,7 @@ extern "system" fn menyoo_cam_fov_post_update() {
                 return; // Native FP `fov == 0.0` touches ZERO FOV bytes!
             }
         } else if active_fp_mode == 2 {
-            if fp_scope_active {
+            if fp_yielded || fp_scope_active {
                 return;
             }
             if blended_fp.fov >= 20.0 {
@@ -9349,6 +9826,22 @@ extern "system" fn menyoo_pause_safe_tick_trampoline() {
     if need_pause_ui_poll {
         let uiapp_active = is_pause_or_map_uiapp_active_live(base, &rvas);
         PAUSE_UIAPP_ACTIVE_LIVE.store(uiapp_active, Ordering::Relaxed);
+        let paused_now = combine_pause_menu_active(
+            GAME_PAUSED_LIVE.load(Ordering::Relaxed),
+            uiapp_active,
+        );
+        let hud_suppressed = is_coop_hud_suppressed_live(base, &rvas, paused_now);
+        COOP_HUD_SUPPRESSED_LIVE.store(hud_suppressed, Ordering::Relaxed);
+        // `v4.3.1` (`#1862` / `#1863`): Even while `main_tick` is paused during cross-chapter
+        // loading screens, immediately release Co-Op streaming pins & arm the 45-tick post-load
+        // settle cooldown so `CStreaming` drains cleanly without black-screen deadlock!
+        if crate::coop::is_active() && is_world_transition_or_loading_live(base, &rvas) {
+            COOP_TRANSITION_SETTLE_TICKS.store(45, Ordering::Relaxed);
+            if !COOP_TRANSITION_PINS_RELEASED.swap(true, Ordering::AcqRel) {
+                release_coop_streaming_pins_for_transition(base, &rvas);
+                release_story_partner_ped_control(base, &rvas);
+            }
+        }
         if !has_mission_ui && pause_batch.is_empty() && !need_fow_watchdog {
             return;
         }
@@ -9493,6 +9986,38 @@ fn install_cam_fov_hook(base: u64, rvas: &RvaTable) {
     CAM_ENT_FWD_OFF.store(rvas.ped_forward_vec, Ordering::Release);
     CAM_ENT_UP_OFF.store(rvas.ped_up_vec, Ordering::Release);
     CAM_ENT_POS_OFF.store(rvas.ped_pos_packed, Ordering::Release);
+    CAM_FLAG_CUT_CIN_ADDR.store(
+        if rvas.cam_flag_cutscene_or_cin != 0 { base + rvas.cam_flag_cutscene_or_cin } else { 0 },
+        Ordering::Release,
+    );
+    CAM_FLAG_SCRIPT_DIR_ADDR.store(
+        if rvas.cam_flag_script_dir_rendering != 0 { base + rvas.cam_flag_script_dir_rendering } else { 0 },
+        Ordering::Release,
+    );
+    CAM_FLAG_TP_FOLLOW_DOM_ADDR.store(
+        if rvas.cam_flag_tp_follow_dominant != 0 { base + rvas.cam_flag_tp_follow_dominant } else { 0 },
+        Ordering::Release,
+    );
+    CAM_DOM_DIR_ADDR.store(
+        if rvas.cam_dominant_director_ptr != 0 { base + rvas.cam_dominant_director_ptr } else { 0 },
+        Ordering::Release,
+    );
+    CAM_GP_DIR_ADDR.store(
+        if rvas.cam_director_ptr != 0 { base + rvas.cam_director_ptr } else { 0 },
+        Ordering::Release,
+    );
+    CAM_ACTIVE_DIRS_ADDR.store(
+        if rvas.cam_active_director_count != 0 { base + rvas.cam_active_director_count } else { 0 },
+        Ordering::Release,
+    );
+    CAM_ANIM_SCENE_DIR_ADDR.store(
+        if rvas.cam_anim_scene_dir != 0 { base + rvas.cam_anim_scene_dir } else { 0 },
+        Ordering::Release,
+    );
+    CAM_LETTERBOX_BLEND_ADDR.store(
+        if rvas.g_cam_letterbox_blend != 0 { base + rvas.g_cam_letterbox_blend } else { 0 },
+        Ordering::Release,
+    );
     let mut old_prot = 0u32;
     let patched = unsafe {
         if VirtualProtect(callsite as *const _, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) == 0 {
@@ -10604,8 +11129,10 @@ pub fn uninstall() -> Result<(), &'static str> {
     }
     HAS_CUSTOM_BODY_MORPHS.store(false, Ordering::Relaxed);
     NEVER_WANTED_WAS_ACTIVE.store(false, Ordering::Relaxed);
-    TELEPORT_FALL_SHIELD_TICKS.store(0, Ordering::Relaxed);
+    TELEPORT_FALL_SHIELD_UNTIL_US.store(0, Ordering::Release);
+    TELEPORT_FALL_SHIELD_HARD_CAP_US.store(0, Ordering::Relaxed);
     TELEPORT_FALL_SHIELD_PED.store(0, Ordering::Relaxed);
+    TELEPORT_FALL_SHIELD_ADDED_MASK.store(0, Ordering::Relaxed);
     AUTO_WEATHER_CYCLE_ON.store(false, Ordering::Release);
     clear_player_body_skeleton();
     PLAYER_SCALE_BITS.store(1.0f32.to_bits(), Ordering::Relaxed);
@@ -11053,6 +11580,7 @@ pub fn uninstall() -> Result<(), &'static str> {
     GAME_PAUSED_ADDR.store(0, Ordering::Release);
     GAME_PAUSED_LIVE.store(false, Ordering::Release);
     PAUSE_UIAPP_ACTIVE_LIVE.store(false, Ordering::Release);
+    COOP_HUD_SUPPRESSED_LIVE.store(false, Ordering::Release);
         unsafe {
             if VirtualProtect(ph.callsite as *const _, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
                 std::ptr::write_unaligned((ph.callsite + 1) as *mut i32, ph.orig_rel32);
@@ -11068,6 +11596,15 @@ pub fn uninstall() -> Result<(), &'static str> {
         && let Some(ch) = cam_guard.take()
     {
         CAM_FOV_ADDR.store(0, Ordering::Release);
+        CAM_FLAG_CUT_CIN_ADDR.store(0, Ordering::Release);
+        CAM_FLAG_SCRIPT_DIR_ADDR.store(0, Ordering::Release);
+        CAM_FLAG_TP_FOLLOW_DOM_ADDR.store(0, Ordering::Release);
+        CAM_DOM_DIR_ADDR.store(0, Ordering::Release);
+        CAM_GP_DIR_ADDR.store(0, Ordering::Release);
+        CAM_ACTIVE_DIRS_ADDR.store(0, Ordering::Release);
+        CAM_ANIM_SCENE_DIR_ADDR.store(0, Ordering::Release);
+        CAM_LETTERBOX_BLEND_ADDR.store(0, Ordering::Release);
+        CAM_IN_INTERIOR_LIVE.store(false, Ordering::Release);
         unsafe {
             if VirtualProtect(ch.callsite as *const _, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
                 std::ptr::write_unaligned((ch.callsite + 1) as *mut i32, ch.orig_rel32);
@@ -11410,7 +11947,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || WORLD_FROZEN_ACTIVE.load(Ordering::Relaxed)
         || HAS_PENDING_WP_SETTLE.load(Ordering::Relaxed)
         || NEVER_WANTED_WAS_ACTIVE.load(Ordering::Relaxed)
-        || TELEPORT_FALL_SHIELD_TICKS.load(Ordering::Relaxed) > 0
+        || TELEPORT_FALL_SHIELD_UNTIL_US.load(Ordering::Relaxed) != 0
         || (AUTO_WEATHER_CYCLE_ON.load(Ordering::Relaxed) && tick % 30 == 0)
         || GRAV_GUN_HELD_PTR.load(Ordering::Relaxed) != 0
         || TELEKINESIS_HELD_PTR.load(Ordering::Relaxed) != 0
@@ -11443,8 +11980,11 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || HAS_GHOST_PREVIEW_WORK.load(Ordering::Relaxed)
         || GHOST_PREVIEW_ACTIVE_VEH.load(Ordering::Relaxed) != 0
         || SPOONER_CAM_ACTIVE.load(Ordering::Relaxed)
+        || SPOONER_CAM_FROZE_PED.load(Ordering::Relaxed)
         || SPOONER_DRAG_ACTIVE.load(Ordering::Relaxed)
         || HAS_SPOONER_PREVIEW_WORK.load(Ordering::Relaxed)
+        || HAS_SPOONER_ORPHAN_PREVIEW.load(Ordering::Relaxed)
+        || HAS_SPOONER_PED_DISARM_SETTLE.load(Ordering::Relaxed)
         || HAS_SPOONER_SCENE_QUEUE.load(Ordering::Relaxed)
         || DOLLY_PLAYING.load(Ordering::Relaxed)
         || WAVE_SURVIVAL_ACTIVE.load(Ordering::Relaxed)
@@ -11498,8 +12038,10 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || (AUTO_WEATHER_CYCLE_ON.load(Ordering::Relaxed) && tick % 15 == 0)
         || TP_CAM_CUSTOM_ENABLED.load(Ordering::Relaxed)
         || sanitize_third_person_fov_deg(crate::config::third_person_fov()) >= 20.0
+        || (loops_ex & LOOP_EX_FIRST_PERSON) != 0
         || f32::from_bits(NATIVE_FP_FOV_OVERRIDE_BITS.load(Ordering::Relaxed)) >= 45.0
         || CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Relaxed)
+        || CAM_IN_INTERIOR_LIVE.load(Ordering::Relaxed)
         || TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Relaxed)
         || DISABLE_LENS_FLARE_WAS_ACTIVE.load(Ordering::Relaxed)
         || crate::config::partner_god_mode()
@@ -11526,6 +12068,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || crate::config::free_purchases()
         || crate::config::disable_afk_cam()
         || (crate::config::no_gym_cooldown() && tick % 30 == 0)
+        || need_live_physique_first_dump(tick)
         || VEH_MASS_ACTIVE.load(Ordering::Relaxed);
     let need_ex = loops_ex != 0 || loops_ex2 != 0 || need_ex_teardown;
     let need_custom_grip = VEH_GRIP_MULT_OVERRIDE_BITS.load(Ordering::Relaxed) != 0;
@@ -11829,12 +12372,18 @@ extern "system" fn menyoo_main_tick_trampoline() {
         step_super_jump(base, &rvas);
     }
 
-    // 4. Per-tick 3D physics, movement & Spooner keyboard manipulation (only when menu closed!).
+    // 4. Per-tick 3D physics, movement & Spooner keyboard manipulation (only when menu closed,
+    //    except Spooner Free Cam + mouse look + ghost preview when `SPOONER_LIVE_CAM_WITH_MENU`!).
+    let spooner_live_cam = should_allow_spooner_live_cam_with_menu(
+        SPOONER_CAM_ACTIVE.load(Ordering::Acquire),
+        is_spooner_live_cam_with_menu(),
+    );
+    let cam_menu_paused = menu_open && !spooner_live_cam;
     let freecam_active =
         (loops & LOOP_FREECAM_NOCLIP) != 0 || (loops_ex & LOOP_EX_DETACHED_CAM) != 0;
     let pt_mov = (prof && ((loops & PER_TICK_MASK) != 0 || freecam_active)).then(Instant::now);
     if freecam_active || FREECAM_LOOK_SEEDED.load(Ordering::Relaxed) {
-        step_freecam_mouse_look(base, &rvas, freecam_active, menu_open);
+        step_freecam_mouse_look(base, &rvas, freecam_active, cam_menu_paused);
     }
     if (loops & LOOP_FREECAM_NOCLIP) == 0 && NOCLIP_ANCHOR_VALID.load(Ordering::Relaxed) {
         NOCLIP_ANCHOR_VALID.store(false, Ordering::Release);
@@ -11902,6 +12451,12 @@ extern "system" fn menyoo_main_tick_trampoline() {
     }
     if HAS_SPOONER_PREVIEW_WORK.load(Ordering::Relaxed) {
         step_spooner_spawn_preview(base, &rvas);
+    }
+    if HAS_SPOONER_ORPHAN_PREVIEW.load(Ordering::Relaxed) {
+        drain_spooner_orphan_preview_queue(base, &rvas);
+    }
+    if HAS_SPOONER_PED_DISARM_SETTLE.load(Ordering::Relaxed) {
+        step_spooner_ped_disarm_settle(base, &rvas);
     }
     if HAS_SPOONER_SCENE_QUEUE.load(Ordering::Relaxed) {
         step_spooner_scene_spawn_queue(base, &rvas);
@@ -12248,6 +12803,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
             record_loop_profile_us(PROF_COOP_TICK, t0.elapsed().as_micros() as u64);
         }
     }
+    maybe_dump_script_char_physique_on_first_live_tick(base, &rvas, tick);
     
     let total_elapsed = t_tick_start.elapsed();
     let total_ms = total_elapsed.as_millis();
@@ -12666,7 +13222,7 @@ static VEH_AUTO_REPAIR_BASELINE: Mutex<VehicleAutoRepairBaseline> =
 pub(crate) fn vehicle_snapshot_needs_repair_tracked(
     veh: u64,
     snap: &VehicleDamageSnapshot,
-    veh_god_active: bool,
+    _veh_god_active: bool,
     baseline: &mut VehicleAutoRepairBaseline,
 ) -> bool {
     if baseline.veh != veh {
@@ -12793,7 +13349,7 @@ pub(crate) fn vehicle_snapshot_needs_repair_tracked(
         }
         return false;
     }
-    !veh_god_active
+    false
 }
 
 /// Stateless convenience helper for unit tests & diagnostics (`#798`).
@@ -17044,7 +17600,10 @@ fn step_first_person_and_detached_cam(
         FP_BODY_MODE.load(Ordering::Acquire),
         FP_HIDE_PED.load(Ordering::Relaxed),
     );
-    let active_custom_fp = want_fp && !want_detached;
+    let active_custom_fp = want_fp
+        && !want_detached
+        && !CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire)
+        && !TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Acquire);
     if active_custom_fp && fp_mode == 0 {
         if FP_PED_HIDDEN.swap(false, Ordering::Relaxed) && (loops & LOOP_INVISIBLE) == 0 {
             apply_player_invisible(base, rvas, false);
@@ -17066,10 +17625,57 @@ fn step_first_person_and_detached_cam(
         }
     }
 
-    // 2. Detached Photo / Drone FreeCam: auto-freezes player ped in place (restoring on exit unless
-    //    manually frozen) so WASD / Left Stick flies ONLY the camera with full ±180° roll!
+    // 2a. Scorty #1: Keep local player ped (or current vehicle if seated) cleanly frozen in place
+    //     while F9 Spooner mode is active, and clear any accidental `F` enter-vehicle task on entry
+    //     or while Spooner is active; always unfreeze cleanly on F9 exit unless manually frozen.
+    let spooner_cam_on = SPOONER_CAM_ACTIVE.load(Ordering::Acquire);
+    if spooner_cam_on {
+        let spooner_rising = !SPOONER_CAM_PREV_ACTIVE.swap(true, Ordering::AcqRel);
+        if (spooner_rising || (key_down(0x46) && tick % 4 == 0))
+            && read_current_vehicle(base, rvas).is_none()
+            && let Some(local_ped) = read_local_ped(base, rvas)
+            && local_ped > 0x10000
+        {
+            if rvas.fn_clear_ped_tasks_immediately != 0 {
+                let clr_imm: extern "system" fn(u64) = unsafe {
+                    std::mem::transmute((base + rvas.fn_clear_ped_tasks_immediately) as usize)
+                };
+                clr_imm(local_ped);
+            } else if rvas.fn_clear_ped_tasks != 0 {
+                let clr: extern "system" fn(u64) =
+                    unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks) as usize) };
+                clr(local_ped);
+            }
+        }
+        if !SPOONER_CAM_FROZE_PED.swap(true, Ordering::AcqRel) || tick % 30 == 0 {
+            apply_entity_freeze(base, rvas, true);
+        }
+    } else {
+        SPOONER_CAM_PREV_ACTIVE.store(false, Ordering::Release);
+        if should_unfreeze_player_on_cam_exit(
+            SPOONER_CAM_FROZE_PED.swap(false, Ordering::AcqRel),
+            want_detached,
+            PLAYER_MANUAL_FROZEN.load(Ordering::Relaxed),
+        ) {
+            if let Some(local_ped) = read_local_ped(base, rvas)
+                && local_ped > 0x10000
+                && TELEPORT_FALL_SHIELD_UNTIL_US.load(Ordering::Acquire) != 0
+            {
+                arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+            }
+            apply_entity_freeze(base, rvas, false);
+        }
+    }
+
+    // 2b. Detached Photo / Drone FreeCam: auto-freezes player ped in place (restoring on exit unless
+    //     manually frozen) so WASD / Left Stick flies ONLY the camera with full ±180° roll!
+    let detached_cam_menu_paused = menu_open
+        && !should_allow_spooner_live_cam_with_menu(
+            spooner_cam_on,
+            is_spooner_live_cam_with_menu(),
+        );
     if want_detached {
-        if !DETACHED_CAM_FROZE_PED.swap(true, Ordering::Relaxed) || tick % 30 == 0 {
+        if !DETACHED_CAM_FROZE_PED.swap(true, Ordering::AcqRel) || tick % 30 == 0 {
             apply_entity_freeze(base, rvas, true);
         }
         if !DETACHED_CAM_SEEDED.load(Ordering::Acquire) {
@@ -17090,7 +17696,7 @@ fn step_first_person_and_detached_cam(
         } else {
             trainer::read_camera_mat34(base, rvas).map(|(r, f, _, _)| (r, f))
         };
-        if !menu_open
+        if !detached_cam_menu_paused
             && let Some((right, fwd)) = cam_basis
         {
             let base_mult =
@@ -17152,8 +17758,8 @@ fn step_first_person_and_detached_cam(
             }
 
             // Live FOV Zoom (`=` / `+` / `D-Pad Up` = zoom in; `-` / `D-Pad Down` = zoom out, `15..=120°`).
-            let zoom_in = key_down(0xBB) || key_down(0x6B) || pad_btn(PAD_UP);
-            let zoom_out = key_down(0xBD) || key_down(0x6D) || pad_btn(PAD_DOWN);
+            let zoom_in = key_down(0xBB) || key_down(0x6B) || (!menu_open && pad_btn(PAD_UP));
+            let zoom_out = key_down(0xBD) || key_down(0x6D) || (!menu_open && pad_btn(PAD_DOWN));
             if zoom_in != zoom_out {
                 let cur_ov = f32::from_bits(CAM_FOV_OVERRIDE_BITS.load(Ordering::Relaxed));
                 let cur_fov = if cur_ov.is_finite() && (15.0..=120.0).contains(&cur_ov) {
@@ -17171,16 +17777,20 @@ fn step_first_person_and_detached_cam(
                 }
             }
 
-            // Quick `T` key (`0x54`, rising edge): teleport local player to Free Cam position!
-            let t_now = key_down(0x54);
-            let t_prev = DETACHED_CAM_TP_PREV_KEY.swap(t_now, Ordering::Relaxed);
-            if t_now && !t_prev && let Some(pos) = detached_cam_pos() {
-                write_entity_pos(base, rvas, pos, true);
-                apply_entity_freeze(base, rvas, true);
-                push_coop_toast(
-                    "Free Cam".to_owned(),
-                    "Teleported player to Free Cam!".to_owned(),
-                );
+            // Quick `T` key (`0x54`, rising edge): teleport local player to Free Cam position safely!
+            if !menu_open {
+                let t_now = key_down(0x54);
+                let t_prev = DETACHED_CAM_TP_PREV_KEY.swap(t_now, Ordering::Relaxed);
+                if t_now && !t_prev && let Some(pos) = detached_cam_pos() {
+                    apply_teleport_safe_ex(base, rvas, pos, false, true);
+                    apply_entity_freeze(base, rvas, true);
+                    push_coop_toast(
+                        "Free Cam".to_owned(),
+                        "Teleported player to Free Cam!".to_owned(),
+                    );
+                }
+            } else {
+                DETACHED_CAM_TP_PREV_KEY.store(false, Ordering::Relaxed);
             }
         } else {
             DETACHED_CAM_TP_PREV_KEY.store(false, Ordering::Relaxed);
@@ -17190,9 +17800,17 @@ fn step_first_person_and_detached_cam(
         if DETACHED_CAM_SEEDED.load(Ordering::Relaxed) {
             DETACHED_CAM_SEEDED.store(false, Ordering::Release);
         }
-        if DETACHED_CAM_FROZE_PED.swap(false, Ordering::Relaxed)
-            && !PLAYER_MANUAL_FROZEN.load(Ordering::Relaxed)
-        {
+        if should_unfreeze_player_on_cam_exit(
+            DETACHED_CAM_FROZE_PED.swap(false, Ordering::AcqRel),
+            spooner_cam_on,
+            PLAYER_MANUAL_FROZEN.load(Ordering::Relaxed),
+        ) {
+            if let Some(local_ped) = read_local_ped(base, rvas)
+                && local_ped > 0x10000
+                && TELEPORT_FALL_SHIELD_UNTIL_US.load(Ordering::Acquire) != 0
+            {
+                arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+            }
             apply_entity_freeze(base, rvas, false);
         }
     }
@@ -17267,7 +17885,9 @@ fn step_extra_powers_and_photo_freeze(
     //     whenever a deferred post-cutscene profile reapply is pending so `IN_CUTSCENE_LIVE` can
     //     never stall at `true` after a scripted swap finishes!).
     if tick % 6 == 0 {
-        let _ = is_game_paused_live(base, rvas);
+        let paused_now = is_game_paused_live(base, rvas);
+        let hud_suppressed = is_coop_hud_suppressed_live(base, rvas, paused_now);
+        COOP_HUD_SUPPRESSED_LIVE.store(hud_suppressed, Ordering::Relaxed);
     }
     if tick % 15 == 0
         && (PLAYER_SCALE_NATIVE_ACTIVE.load(Ordering::Relaxed)
@@ -17748,15 +18368,15 @@ fn step_extra_powers_and_photo_freeze(
     if TP_CAM_CUSTOM_ENABLED.load(Ordering::Relaxed)
         || sanitize_third_person_fov_deg(crate::config::third_person_fov()) >= 20.0
         || (loops_ex & LOOP_EX_CAM_FOV_LOCK) != 0
+        || (loops_ex & LOOP_EX_FIRST_PERSON) != 0
         || want_native_fp_eff
         || NATIVE_FP_WAS_ACTIVE.load(Ordering::Relaxed)
         || f32::from_bits(NATIVE_FP_FOV_OVERRIDE_BITS.load(Ordering::Relaxed)) >= 45.0
         || CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Relaxed)
+        || CAM_IN_INTERIOR_LIVE.load(Ordering::Relaxed)
         || TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Relaxed)
     {
-        if tick % 2 == 0 {
-            update_cam_cutscene_phone_suspend(base, rvas);
-        }
+        update_cam_cutscene_phone_suspend(base, rvas, tick);
     }
     if crate::config::partner_god_mode() || PARTNER_GOD_WAS_ACTIVE.load(Ordering::Relaxed) {
         step_partner_protagonist_god_mode(base, rvas, crate::config::partner_god_mode(), tick);
@@ -18871,7 +19491,7 @@ fn complete_veh_drop_ptr(
     }
     if !matches!(
         post,
-        Some(VehPostSpawn::GhostPreview(_)) | Some(VehPostSpawn::SpoonerPreview(_))
+        Some(VehPostSpawn::GhostPreview(_)) | Some(VehPostSpawn::SpoonerPreview(_, _))
     ) {
         let normal_spawn = !matches!(
             post,
@@ -18945,8 +19565,8 @@ fn complete_veh_drop_ptr(
                 let _ = warp_local_ped_into_vehicle_reliable(base, rvas, veh, 0);
             }
         }
-        Some(VehPostSpawn::SpoonerPreview(hash64)) => {
-            apply_spooner_preview_entity_ready(base, rvas, 1, hash64, veh);
+        Some(VehPostSpawn::SpoonerPreview(hash64, preview_gen)) => {
+            apply_spooner_preview_entity_ready(base, rvas, 1, hash64, veh, preview_gen);
         }
         Some(VehPostSpawn::SpoonerPlaced(sp)) => {
             DIAG_LAST_SPAWNED_VEH.store(veh, Ordering::Relaxed);
@@ -19086,7 +19706,7 @@ fn finish_vehicle_spawn_now(
                 | VehPostSpawn::GhostPreview(_)
                 | VehPostSpawn::Launch(_)
                 | VehPostSpawn::SpoonerPlaced(_)
-                | VehPostSpawn::SpoonerPreview(_)
+                | VehPostSpawn::SpoonerPreview(_, _)
         )
     );
     if keep_prev {
@@ -19129,7 +19749,7 @@ fn finish_vehicle_spawn_now(
         post,
         Some(VehPostSpawn::Chaos(_))
             | Some(VehPostSpawn::GhostPreview(_))
-            | Some(VehPostSpawn::SpoonerPreview(_))
+            | Some(VehPostSpawn::SpoonerPreview(_, _))
     ) {
         DIAG_LAST_SPAWNED_VEH.store(0, Ordering::Relaxed);
     }
@@ -19145,7 +19765,7 @@ fn finish_vehicle_spawn_now(
             {
                 (pos, heading_deg, 0.0, 0.0)
             }
-            Some(VehPostSpawn::SpoonerPreview(_)) => {
+            Some(VehPostSpawn::SpoonerPreview(_, _)) => {
                 let p = compute_spooner_preview_target_pos(base, rvas, 0.0);
                 let yaw = SPOONER_PREVIEW_STATE.try_lock().map(|g| g.yaw_deg).unwrap_or(0.0);
                 (p, yaw, 0.0, 0.0)
@@ -19617,7 +20237,18 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
                 }
             }
         }
-        MainThreadCmd::Teleport(pos) => write_entity_pos(base, rvas, pos, true),
+        MainThreadCmd::Teleport(pos) => {
+            if pos[2].is_finite() && pos[2] < 350.0 {
+                apply_teleport_safe_ex(base, rvas, pos, false, true);
+            } else {
+                if let Some(lp) = read_local_ped(base, rvas)
+                    && lp > 0x10000
+                {
+                    arm_teleport_fall_shield_ms(base, rvas, lp, 3_800);
+                }
+                write_entity_pos(base, rvas, pos, true);
+            }
+        }
         MainThreadCmd::SetPlayerInvisible(on) => apply_player_invisible(base, rvas, on),
         MainThreadCmd::SetSeatbelt(on) => {
             let loops = LOOP_MASK.load(Ordering::Relaxed);
@@ -19834,6 +20465,7 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
             collision,
         } => {
             let _ = (right, forward, up);
+            clear_and_destroy_spooner_preview(base, rvas);
             spawn_placed_prop_ex(
                 base,
                 rvas,
@@ -20151,6 +20783,10 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         }
         MainThreadCmd::SpoonerSetCamActive(active) => {
             set_spooner_cam_active(active);
+            if !active {
+                clear_and_destroy_spooner_preview(base, rvas);
+                drain_spooner_orphan_preview_queue(base, rvas);
+            }
         }
         MainThreadCmd::SpoonerSetDrag { active } => {
             spooner_set_drag(base, rvas, active);
@@ -20259,6 +20895,15 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         }
         MainThreadCmd::SpoonerTargetPedGiveWeapon(wep_h) => {
             spooner_target_ped_give_weapon(base, rvas, wep_h);
+        }
+        MainThreadCmd::SpoonerTargetPedSetRelationship(mode) => {
+            spooner_target_ped_set_relationship(base, rvas, mode);
+        }
+        MainThreadCmd::SpoonerTargetPedClearTasks => {
+            spooner_target_ped_clear_tasks(base, rvas);
+        }
+        MainThreadCmd::SpoonerTargetVehSetPaint { primary, secondary } => {
+            spooner_target_veh_set_paint(base, rvas, primary, secondary);
         }
         MainThreadCmd::SpoonerTargetPedScenario => {
             spooner_target_ped_scenario(base, rvas);
@@ -20429,8 +21074,12 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
             apply_ped_body_morph(base, rvas, key64, value);
         }
         MainThreadCmd::ApplyBodyFatMuscle { fat, muscle } => {
+            // GH #136: visual body sculpt sliders MUST NOT silently clobber protagonist RPG
+            // attributes (`a29` Muscle / `a19` Strength) when `muscle == 0.0`!
+            if should_apply_body_fat_muscle_touch_rpg_attrs() {
+                unreachable!("visual body sculpt sliders must never overwrite RPG attributes");
+            }
             apply_body_fat_muscle(base, rvas, fat, muscle);
-            sync_body_morph_to_fitness_stats(base, rvas, fat, muscle);
         }
         MainThreadCmd::SetBodyMuscleDefinition(def) => {
             apply_body_muscle_definition(base, rvas, def);
@@ -21395,26 +22044,42 @@ pub(crate) fn map_gym_level_to_physique_tier_and_xp(lvl: i32) -> (i32, i32) {
     }
 }
 
-/// Pure `v4.2.8` (`@django_1` Strength `5/5` steroid preservation): computes the paired
-/// `([obj + 0x18], [obj + 0x1c])` Strength tiers so setting Gym Strength to `4` or `5` NEVER
-/// downgrades an existing steroid `tier >= 4` (`5/5`) back down to `3` (`4/4`), while still
-/// allowing explicit lower levels (`1..=3`) to step down cleanly!
+/// Pure `GH #136` guard: visual `ApplyBodyFatMuscle` body-sculpt sliders MUST NEVER clobber
+/// protagonist RPG attributes (`a29` Muscle / `a19` Strength) when `muscle == 0.0`.
 #[inline]
-pub(crate) fn compute_physique_strength_tiers_preserving_steroids(
-    existing_18: i32,
+pub(crate) fn should_apply_body_fat_muscle_touch_rpg_attrs() -> bool {
+    false
+}
+
+/// Pure `GH #136` helper: detects corrupted `f32` denormal bits (`1..=10`) written into
+/// `ScriptCharacterPhysique` `FLOAT [obj + 0x18]` by older builds treating it as an `i32` tier,
+/// returning `Some(0.0)` when self-heal is needed and `None` when the field is already valid.
+#[inline]
+pub(crate) fn repair_physique_f32_denormal_bits(raw_bits: u32) -> Option<f32> {
+    if raw_bits != 0 && raw_bits <= 10 {
+        Some(0.0)
+    } else {
+        None
+    }
+}
+
+/// Pure `v4.3.1` (`GH #136` + `@django_1` Strength `5/5` steroid preservation): computes the sole
+/// `INT [obj + 0x1c]` Strength tier so setting Gym Strength to `4` or `5` NEVER downgrades an
+/// existing steroid `tier >= 4` (`5/5`) back down to `3` (`4/4`), while allowing explicit lower
+/// levels (`1..=3`) to step down cleanly (and NEVER touching `FLOAT [obj + 0x18]`!).
+#[inline]
+pub(crate) fn compute_physique_strength_tier_preserving_steroids(
     existing_1c: i32,
     requested_lvl: i32,
-) -> (i32, i32) {
+) -> i32 {
     let clamped_lvl = requested_lvl.clamp(1, 5);
     let (base_tier, _) = map_gym_level_to_physique_tier_and_xp(clamped_lvl);
-    let has_steroid = existing_18 >= 4 || existing_1c >= 4;
-    if has_steroid && clamped_lvl >= 4 {
-        (existing_18.max(base_tier), existing_1c.max(base_tier))
+    if existing_1c >= 4 && clamped_lvl >= 4 {
+        existing_1c.max(base_tier)
     } else if clamped_lvl == 5 {
-        let top = existing_18.max(existing_1c).max(base_tier);
-        (top, top)
+        existing_1c.max(base_tier)
     } else {
-        (base_tier, base_tier)
+        base_tier
     }
 }
 
@@ -21508,9 +22173,35 @@ fn collect_live_script_char_physique_objects(base: u64, rvas: &RvaTable) -> Vec<
     out
 }
 
+/// Self-heals any corrupted `f32` denormal (`bits in 1..=10`) at `ScriptCharacterPhysique`
+/// `FLOAT [obj + 0x18]` left by older builds (`GH #136`), resetting it cleanly to `0.0f32`.
+fn repair_script_char_physique_f32_denormals(
+    base: u64,
+    rvas: &RvaTable,
+    target_chash: u32,
+) -> usize {
+    let objs = collect_live_script_char_physique_objects(base, rvas);
+    let mut repaired = 0usize;
+    for (chash, obj) in objs {
+        if target_chash != 0 && chash != target_chash {
+            continue;
+        }
+        if let Some(raw_bits) = trainer::safe_read::<u32>((obj + 0x18) as usize)
+            && let Some(fixed) = repair_physique_f32_denormal_bits(raw_bits)
+        {
+            let _ = trainer::safe_write::<f32>((obj + 0x18) as usize, fixed);
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
 /// Writes Strength / Cardio / Focus workout levels and progress XP directly into the live
-/// `ScriptCharacterPhysique` managed instance driving the phone Fitness App, strictly preserving
-/// existing steroid `5/5` (`tier >= 4`) Strength ranks on `[obj + 0x18]` / `[obj + 0x1c]` (`@django_1`).
+/// `ScriptCharacterPhysique` managed instance driving the phone Fitness App:
+/// - NEVER writes `i32` to `FLOAT [obj + 0x18]` (repairs any denormal `bits in 1..=10 -> 0.0f32`!).
+/// - Updates `INT [obj + 0x1c]` Strength tier (strictly preserving steroid `>= 4` ranks).
+/// - Clears partial ring progress (`+0x2c = 0` for Cardio Lv. 5, `+0x38 = 0` for Focus Lv. 5) so
+///   maxed workout rings fill cleanly to 100%!
 fn apply_script_char_physique_levels(
     base: u64,
     rvas: &RvaTable,
@@ -21531,22 +22222,159 @@ fn apply_script_char_physique_levels(
         if target_chash != 0 && chash != target_chash {
             continue;
         }
-        let cur_18 = trainer::safe_read::<i32>((obj + 0x18) as usize).unwrap_or(0);
+        if let Some(raw_18) = trainer::safe_read::<u32>((obj + 0x18) as usize)
+            && let Some(fixed) = repair_physique_f32_denormal_bits(raw_18)
+        {
+            let _ = trainer::safe_write::<f32>((obj + 0x18) as usize, fixed);
+        }
         let cur_1c = trainer::safe_read::<i32>((obj + 0x1c) as usize).unwrap_or(0);
-        let (next_18, next_1c) =
-            compute_physique_strength_tiers_preserving_steroids(cur_18, cur_1c, muscle_lvl);
+        let next_1c = compute_physique_strength_tier_preserving_steroids(cur_1c, muscle_lvl);
         let _ = trainer::safe_write::<i32>((obj + 0x0c) as usize, m_xp);
         let _ = trainer::safe_write::<i32>((obj + 0x10) as usize, c_xp);
         let _ = trainer::safe_write::<i32>((obj + 0x14) as usize, f_xp);
-        let _ = trainer::safe_write::<i32>((obj + 0x18) as usize, next_18);
         let _ = trainer::safe_write::<i32>((obj + 0x1c) as usize, next_1c);
         let _ = trainer::safe_write::<i32>((obj + 0x24) as usize, c_tier);
         let _ = trainer::safe_write::<i32>((obj + 0x28) as usize, c_tier);
+        if cardio_lvl >= 5 {
+            let _ = trainer::safe_write::<i32>((obj + 0x2c) as usize, 0);
+        }
         let _ = trainer::safe_write::<i32>((obj + 0x30) as usize, f_tier);
         let _ = trainer::safe_write::<i32>((obj + 0x34) as usize, f_tier);
+        if focus_lvl >= 5 {
+            let _ = trainer::safe_write::<i32>((obj + 0x38) as usize, 0);
+        }
         updated += 1;
     }
     updated
+}
+
+#[cfg(feature = "live-verify")]
+static LIVE_PHYSIQUE_FIRST_DUMP_DONE: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn need_live_physique_first_dump(_tick: u64) -> bool {
+    #[cfg(feature = "live-verify")]
+    {
+        !LIVE_PHYSIQUE_FIRST_DUMP_DONE.load(Ordering::Relaxed) && _tick >= 60 && _tick % 30 == 0
+    }
+    #[cfg(not(feature = "live-verify"))]
+    {
+        false
+    }
+}
+
+fn maybe_dump_script_char_physique_on_first_live_tick(_base: u64, _rvas: &RvaTable, _tick: u64) {
+    #[cfg(feature = "live-verify")]
+    {
+        if LIVE_PHYSIQUE_FIRST_DUMP_DONE.load(Ordering::Relaxed) || _tick < 60 || _tick % 30 != 0 {
+            return;
+        }
+        if read_local_ped(_base, _rvas).is_none() {
+            return;
+        }
+        let objs = collect_live_script_char_physique_objects(_base, _rvas);
+        if objs.is_empty() {
+            return;
+        }
+        if !LIVE_PHYSIQUE_FIRST_DUMP_DONE.swap(true, Ordering::AcqRel) {
+            dump_script_char_physique_live(_base, _rvas, "first_live_3d");
+        }
+    }
+}
+
+/// `#[cfg(feature = "live-verify")]` read-only `ScriptCharacterPhysique` RAM dumper (`GH #136`):
+/// dumps BOTH protagonists' header fields (`obj+0x08..+0x40`, including `+0x18` as `f32` AND hex
+/// and `+0x40` as `u8`) plus every `(k: i32, v_i32: i32, v_f32: f32)` element of ALL 6 managed
+/// `List<T>` arrays at `obj + 0x48..+0x70` (capped safely at `<= 32` items per list).
+#[cfg(feature = "live-verify")]
+fn dump_script_char_physique_live(base: u64, rvas: &RvaTable, tag: &str) {
+    let objs = collect_live_script_char_physique_objects(base, rvas);
+    let mut lines: Vec<String> = Vec::new();
+    let local_attrs = read_local_ped(base, rvas).map(|ped| {
+        let a14 = read_ped_attr_rank_and_max(base, rvas, ped, 14).unwrap_or((-1, -1));
+        let a29 = read_ped_attr_rank_and_max(base, rvas, ped, 29).unwrap_or((-1, -1));
+        (ped, a14, a29)
+    });
+    lines.push(format!(
+        "[PHYSIQUE_DUMP:{tag}] count={} local={:?}",
+        objs.len(),
+        local_attrs
+    ));
+    let mut reader = trainer::FastSafeReader::new();
+    for (chash, obj) in objs {
+        let f08 = reader.read::<u32>((obj + 0x08) as usize).unwrap_or(0);
+        let f0c = reader.read::<i32>((obj + 0x0c) as usize).unwrap_or(0);
+        let f10 = reader.read::<i32>((obj + 0x10) as usize).unwrap_or(0);
+        let f14 = reader.read::<i32>((obj + 0x14) as usize).unwrap_or(0);
+        let raw18 = reader.read::<u32>((obj + 0x18) as usize).unwrap_or(0);
+        let f18 = f32::from_bits(raw18);
+        let f1c = reader.read::<i32>((obj + 0x1c) as usize).unwrap_or(0);
+        let f20 = reader.read::<i32>((obj + 0x20) as usize).unwrap_or(0);
+        let f24 = reader.read::<i32>((obj + 0x24) as usize).unwrap_or(0);
+        let f28 = reader.read::<i32>((obj + 0x28) as usize).unwrap_or(0);
+        let f2c = reader.read::<i32>((obj + 0x2c) as usize).unwrap_or(0);
+        let f30 = reader.read::<i32>((obj + 0x30) as usize).unwrap_or(0);
+        let f34 = reader.read::<i32>((obj + 0x34) as usize).unwrap_or(0);
+        let f38 = reader.read::<i32>((obj + 0x38) as usize).unwrap_or(0);
+        let f3c = reader.read::<u32>((obj + 0x3c) as usize).unwrap_or(0);
+        let f40 = reader.read::<u8>((obj + 0x40) as usize).unwrap_or(0);
+        lines.push(format!(
+            "[PHYSIQUE_DUMP:{tag}] chash=0x{chash:08x} obj=0x{obj:x} +08=0x{f08:08x} +0c={f0c} +10={f10} +14={f14} +18={f18:.6}(0x{raw18:08x}) +1c={f1c} +20={f20} +24={f24} +28={f28} +2c={f2c} +30={f30} +34={f34} +38={f38} +3c=0x{f3c:08x} +40={f40}"
+        ));
+        for list_off in [0x48u64, 0x50, 0x58, 0x60, 0x68, 0x70] {
+            let list_ptr = reader.read::<u64>((obj + list_off) as usize).unwrap_or(0);
+            if list_ptr <= 0x1_0000_0000 || list_ptr >= 0x7FFF_0000_0000 {
+                lines.push(format!(
+                    "[PHYSIQUE_DUMP:{tag}]   list+0x{list_off:02x}=0x{list_ptr:x} (null/invalid)"
+                ));
+                continue;
+            }
+            let arr_ptr = reader.read::<u64>((list_ptr + 0x08) as usize).unwrap_or(0);
+            let len = reader.read::<u32>((list_ptr + 0x10) as usize).unwrap_or(0);
+            if arr_ptr <= 0x1_0000_0000 || arr_ptr >= 0x7FFF_0000_0000 || len > 256 {
+                lines.push(format!(
+                    "[PHYSIQUE_DUMP:{tag}]   list+0x{list_off:02x}=0x{list_ptr:x} arr=0x{arr_ptr:x} len={len} (unreadable)"
+                ));
+                continue;
+            }
+            let cap = len.min(32);
+            let mut elems = Vec::with_capacity(cap as usize);
+            for idx in 0..u64::from(cap) {
+                let k = reader.read::<i32>((arr_ptr + 0x28 + idx * 8) as usize).unwrap_or(0);
+                let v_u32 = reader.read::<u32>((arr_ptr + 0x2c + idx * 8) as usize).unwrap_or(0);
+                let v_i32 = v_u32 as i32;
+                let v_f32 = f32::from_bits(v_u32);
+                elems.push(format!("(k=0x{:08x}/{},i={},f={:.4})", k as u32, k, v_i32, v_f32));
+            }
+            lines.push(format!(
+                "[PHYSIQUE_DUMP:{tag}]   list+0x{list_off:02x} len={len} elems=[{}]",
+                elems.join(", ")
+            ));
+        }
+    }
+    let write_to = |path: &std::path::Path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            for line in &lines {
+                let _ = writeln!(f, "{line}");
+            }
+            let _ = f.flush();
+        }
+    };
+    let stuff = crate::config::resolve_stuff_dir();
+    write_to(&stuff.join("menyoo_proxy.log"));
+    if let Ok(snap_dir) = std::env::var("MENYOO_SNAP_DIR")
+        && !snap_dir.is_empty()
+    {
+        write_to(&std::path::PathBuf::from(snap_dir).join("physique_live_dump.log"));
+    }
 }
 
 /// Removes active Strength (`type 1`) and Cardio (`type 0`) workout-window cooldown entries from
@@ -27755,6 +28583,15 @@ fn finish_prop_spawn_at_ex(
     let req_id = create_direct(&mut params, &z0, &z1, &z2, &z3);
     DIAG_LAST_PROP_REQ.store(req_id as u32, Ordering::Relaxed);
 
+    let preview_gen = if hash64 != 0
+        && SPOONER_PREVIEW_PROP_PENDING.load(Ordering::Acquire) == hash64
+    {
+        SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
+        SPOONER_PREVIEW_PROP_PENDING_GEN.swap(0, Ordering::AcqRel)
+    } else {
+        0
+    };
+
     if req_id != -1 {
         // Direct async object creation accepted: locate the newly spawned `CObject*` in `g_ObjectPool`!
         if !try_attach_spawned_prop(
@@ -27766,6 +28603,7 @@ fn finish_prop_spawn_at_ex(
             invincible,
             &pre_existing,
             None,
+            preview_gen,
         ) {
             queue_pending_prop_locate(PendingPropLocate {
                 hash64,
@@ -27774,6 +28612,7 @@ fn finish_prop_spawn_at_ex(
                 invincible,
                 pre_existing,
                 attach_spec: None,
+                preview_gen,
                 retries_left: 40,
             });
         }
@@ -28031,6 +28870,7 @@ fn try_attach_spawned_prop(
     invincible: bool,
     pre_existing: &[u64],
     attach_spec: Option<PlacedPropAttachSpec>,
+    preview_gen: u64,
 ) -> bool {
     let mut existing: Vec<u64> = SPOONER_STATE
         .try_lock()
@@ -28080,9 +28920,8 @@ fn try_attach_spawned_prop(
         } else {
             (0, 0, [0.0, 2.2, 0.6], [0.0; 3], 255, 1.0, true)
         };
-    if SPOONER_PREVIEW_PROP_PENDING.load(Ordering::Acquire) == hash64 && hash64 != 0 {
-        SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
-        apply_spooner_preview_entity_ready(base, rvas, 0, hash64, obj_ptr);
+    if preview_gen != 0 {
+        apply_spooner_preview_entity_ready(base, rvas, 0, hash64, obj_ptr, preview_gen);
         return true;
     }
     if let Ok(mut s) = SPOONER_STATE.try_lock() {
@@ -28146,6 +28985,7 @@ fn step_pending_prop_locate(base: u64, rvas: &RvaTable) {
             job.invincible,
             &job.pre_existing,
             job.attach_spec,
+            job.preview_gen,
         ) {
             continue;
         }
@@ -28351,39 +29191,40 @@ fn spooner_toggle_god(base: u64, rvas: &RvaTable) {
 }
 
 fn spooner_delete_selected(base: u64, rvas: &RvaTable) {
-    if rvas.fn_destroy_entity == 0 {
-        return;
-    }
-    let Ok(mut s) = SPOONER_STATE.try_lock() else {
-        return;
+    let ent_opt = {
+        let Ok(mut s) = SPOONER_STATE.try_lock() else {
+            return;
+        };
+        sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
+        if s.entities.is_empty() {
+            return;
+        }
+        let sel = s.selected;
+        let ent = s.entities.remove(sel);
+        sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
+        Some(ent)
     };
-    sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
-    if s.entities.is_empty() {
-        return;
+    if let Some(ent) = ent_opt {
+        let _ = destroy_spooner_entity_by_kind_safe(base, rvas, ent.ptr, ent.kind);
     }
-    let sel = s.selected;
-    let ent = s.entities.remove(sel);
-    let destroy: extern "system" fn(u64, u8) =
-        unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-    destroy(ent.ptr, 0);
-    sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
 }
 
 fn spooner_clear_all(base: u64, rvas: &RvaTable) {
-    if rvas.fn_destroy_entity == 0 {
-        return;
-    }
-    let Ok(mut s) = SPOONER_STATE.try_lock() else {
-        return;
+    let drained: Vec<(u64, u8)> = {
+        let Ok(mut s) = SPOONER_STATE.try_lock() else {
+            return;
+        };
+        let list: Vec<(u64, u8)> = s.entities.drain(..).map(|e| (e.ptr, e.kind)).collect();
+        sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
+        list
     };
-    let destroy: extern "system" fn(u64, u8) =
-        unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-    for ent in s.entities.drain(..) {
-        if ent.ptr > 0x10000 && trainer::safe_read::<u64>(ent.ptr as usize).is_some_and(|v| v > 0x10000) {
-            destroy(ent.ptr, 0);
+    for (ptr, kind) in drained {
+        if ptr > 0x10000
+            && trainer::safe_read::<u64>(ptr as usize).is_some_and(|v| v > 0x10000)
+        {
+            let _ = destroy_spooner_entity_by_kind_safe(base, rvas, ptr, kind);
         }
     }
-    sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
 }
 
 /// Live Spooner placement keys when Spooner Mode is ON and menu is closed:
@@ -31377,6 +32218,47 @@ fn read_vehicle_type(veh: u64, rvas: &RvaTable) -> Option<u8> {
     trainer::safe_read::<u8>((mi + rvas.model_info_veh_type) as usize)
 }
 
+/// Returns `true` for watercraft (`9=Boat`, `10=Canoe`, `11=RowingBoat`, `15=Submarine`).
+#[inline]
+pub(crate) fn is_watercraft_vehicle_type(vt: Option<u8>) -> bool {
+    matches!(vt, Some(9 | 10 | 11 | 15))
+}
+
+/// Returns `true` when `veh` is a boat, canoe, rowing boat, personal watercraft, or submarine
+/// (checking `CVehicleModelInfo` vehicle type first, with `[veh + veh_class_byte]` `9..=11`
+/// fallback if `read_vehicle_type` is unavailable).
+fn is_watercraft_vehicle(veh: u64, rvas: &RvaTable) -> bool {
+    if veh <= 0x10000 {
+        return false;
+    }
+    if let Some(vt) = read_vehicle_type(veh, rvas) {
+        return is_watercraft_vehicle_type(Some(vt));
+    }
+    if rvas.veh_class_byte != 0 {
+        return matches!(
+            trainer::safe_read::<u8>((veh + rvas.veh_class_byte) as usize),
+            Some(9..=11)
+        );
+    }
+    false
+}
+
+/// Returns `true` only for wheeled road vehicles (`Car=0`, `Quad=2`, `Bike=7`, `Bicycle=8`)
+/// eligible for road Auto-Drive (`Drive to Waypoint` / `Scenic Cruise`). Rejects watercraft
+/// (`9..=11`, `15`), aircraft (`1`, `5`, `6`), trains (`12..=14`), draft/mounted (`3`, `4`),
+/// and unknown (`None`).
+#[inline]
+pub(crate) fn vehicle_supports_road_autopilot(vt: Option<u8>) -> bool {
+    matches!(vt, Some(0 | 2 | 7 | 8))
+}
+
+/// Live vehicle gate for road Auto-Drive: rejects watercraft and all non-road vehicle types.
+fn vehicle_is_road_autopilot_safe(veh: u64, rvas: &RvaTable) -> bool {
+    veh > 0x10000
+        && !is_watercraft_vehicle(veh, rvas)
+        && vehicle_supports_road_autopilot(read_vehicle_type(veh, rvas))
+}
+
 /// Returns `true` only for motorized wheeled road vehicles (`Car=0`, `Quad=2`, `Bike=7`)
 /// that safely support automotive mod kits, wheel/tyre mods, hydraulics, and underglow neon.
 fn vehicle_supports_road_mods(veh_type: Option<u8>) -> bool {
@@ -31927,6 +32809,19 @@ fn step_veh_power_boost(base: u64, rvas: &RvaTable, allow_vel_assist: bool) {
         }
         return;
     };
+    if !vehicle_supports_road_mods(read_vehicle_type(veh, rvas)) {
+        if let Ok(mut st) = LAST_NATIVE_ENGINE_POWER.try_lock()
+            && let Some((prev_veh, orig_sub0, _)) = st.take()
+            && prev_veh > 0x10000
+            && trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, prev_veh)
+        {
+            write_vehicle_native_engine_power(base, rvas, prev_veh, orig_sub0, 0.0);
+        }
+        if let Ok(mut g) = POWER_BOOST_PREV_VEH.try_lock() {
+            *g = None;
+        }
+        return;
+    }
     let (sub0_delta, eng_pct) = engine_power_mult_to_perf_delta_and_pct(mult);
     if let Ok(mut st) = LAST_NATIVE_ENGINE_POWER.try_lock() {
         let need_write = match *st {
@@ -38276,6 +39171,18 @@ fn configure_ped_role(
         convert_ped_to_zombie(base, rvas, npc, player, true);
         return;
     }
+    if role == 9 || role == 10 {
+        // Scorty #4: Spooner spawned/preview peds MUST spawn 100% UNARMED & NEUTRAL
+        // (never fall through to combat-readiness flags or `arm_ped_with_weapon`!).
+        if invincible {
+            call_damage_proof(base, rvas, npc, true);
+        }
+        pacify_and_disarm_spooner_ped(base, rvas, npc, role == 10);
+        if role == 9 {
+            schedule_spooner_ped_disarm_settle(npc);
+        }
+        return;
+    }
 
     // Combat-readiness flags for both Defenders and Attackers
     set_ped_config_flag(base, rvas, npc, 150, false); // PCF_DisableShootingAt = false
@@ -38452,6 +39359,11 @@ fn start_ped_spawn_full(
         let _ = request_model_nonblocking(base, rvas, &mut token, model_id);
         let has_loaded: extern "system" fn(*const u32) -> u8 =
             unsafe { std::mem::transmute((base + rvas.fn_has_model_loaded) as usize) };
+        let preview_gen = if role == 10 {
+            SPOONER_PREVIEW_PED_PENDING_GEN.load(Ordering::Acquire)
+        } else {
+            0
+        };
         if has_loaded(&token) != 0 {
             finish_ped_spawn_now(
                 base,
@@ -38464,6 +39376,7 @@ fn start_ped_spawn_full(
                 add_to_spooner,
                 offset_override,
                 escort_seat,
+                preview_gen,
             );
             pin_or_release_ped_token(base, rvas, role, &mut token);
         } else if let Ok(mut p) = PENDING_PED_SPAWN.try_lock() {
@@ -38476,6 +39389,7 @@ fn start_ped_spawn_full(
                 add_to_spooner,
                 offset_override,
                 escort_seat,
+                preview_gen,
                 retries_left: 60,
             });
             HAS_PENDING_PED.store(true, Ordering::Release);
@@ -38487,6 +39401,11 @@ fn start_ped_spawn_full(
             release_str_request(base, rvas, &mut token);
         }
     } else {
+        let preview_gen = if role == 10 {
+            SPOONER_PREVIEW_PED_PENDING_GEN.load(Ordering::Acquire)
+        } else {
+            0
+        };
         finish_ped_spawn_now(
             base,
             rvas,
@@ -38498,6 +39417,7 @@ fn start_ped_spawn_full(
             add_to_spooner,
             offset_override,
             escort_seat,
+            preview_gen,
         );
     }
 }
@@ -38548,6 +39468,11 @@ fn step_pending_ped_spawn(base: u64, rvas: &RvaTable) {
         HAS_PENDING_PED.store(false, Ordering::Relaxed);
         return;
     }
+    if job.role == 10 && !is_spooner_preview_request_still_wanted(2, job.hash64, job.preview_gen) {
+        release_str_request(base, rvas, &mut job.token);
+        HAS_PENDING_PED.store(false, Ordering::Relaxed);
+        return;
+    }
     let has_loaded: extern "system" fn(*const u32) -> u8 =
         unsafe { std::mem::transmute((base + rvas.fn_has_model_loaded) as usize) };
     if has_loaded(&job.token) != 0 {
@@ -38563,6 +39488,7 @@ fn step_pending_ped_spawn(base: u64, rvas: &RvaTable) {
             job.add_to_spooner,
             job.offset_override,
             job.escort_seat,
+            job.preview_gen,
         );
         pin_or_release_ped_token(base, rvas, job.role, &mut job.token);
         HAS_PENDING_PED.store(false, Ordering::Relaxed);
@@ -38602,6 +39528,7 @@ fn finish_ped_spawn_now(
     add_to_spooner: bool,
     offset_override: Option<[f32; 3]>,
     escort_seat: Option<(u64, i32)>,
+    preview_gen: u64,
 ) {
     let Some(ped) = read_local_ped(base, rvas) else {
         return;
@@ -39014,6 +39941,11 @@ fn finish_ped_spawn_now(
         return;
     }
 
+    if role == 10 {
+        apply_spooner_preview_entity_ready(base, rvas, 2, hash64, new_ped, preview_gen);
+        return;
+    }
+
     configure_ped_role(base, rvas, new_ped, role, weapon_hash32, invincible);
 
     if let Some((escort_veh, seat_idx)) = escort_seat
@@ -39029,10 +39961,6 @@ fn finish_ped_spawn_now(
         }
     }
 
-    if role == 10 {
-        apply_spooner_preview_entity_ready(base, rvas, 2, hash64, new_ped);
-        return;
-    }
     if role == 9 {
         if let Ok(mut slot) = SPOONER_PENDING_PED_PLACEMENT.try_lock()
             && let Some(pp) = slot.take()
@@ -39078,6 +40006,10 @@ fn finish_ped_spawn_now(
         return;
     }
     if add_to_spooner {
+        if role == 0 {
+            pacify_and_disarm_spooner_ped(base, rvas, new_ped, false);
+            schedule_spooner_ped_disarm_settle(new_ped);
+        }
         if let Ok(mut s) = SPOONER_STATE.try_lock() {
             s.entities.push(SpoonerEntity {
                 kind: 2,
@@ -40470,39 +41402,26 @@ fn apply_arm_all_bodyguards(base: u64, rvas: &RvaTable, weapon_hash32: u32) {
 
 fn apply_clear_bodyguards(base: u64, rvas: &RvaTable) {
     LAST_BG_PLAYER_VEH.store(0, Ordering::Relaxed);
-    let Ok(mut bgs) = BODYGUARDS.try_lock() else {
-        return;
+    let drained: Vec<u64> = {
+        let Ok(mut bgs) = BODYGUARDS.try_lock() else {
+            return;
+        };
+        bgs.drain(..).collect()
     };
-    if rvas.fn_destroy_entity != 0 {
-        let destroy: extern "system" fn(u64, u8) =
-            unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-        for bg in bgs.drain(..) {
-            if trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, bg) {
-                if read_ped_vehicle_ptr(base, rvas, bg).is_some() {
-                    detach_ped_from_vehicle(base, rvas, bg);
-                }
-                destroy(bg, 0);
-            }
-        }
-    } else {
-        bgs.clear();
+    for bg in drained {
+        let _ = destroy_ped_deferred_safe(base, rvas, bg);
     }
 }
 
 fn apply_clear_attackers(base: u64, rvas: &RvaTable) {
-    let Ok(mut atks) = ATTACKERS.try_lock() else {
-        return;
+    let drained: Vec<u64> = {
+        let Ok(mut atks) = ATTACKERS.try_lock() else {
+            return;
+        };
+        atks.drain(..).collect()
     };
-    if rvas.fn_destroy_entity != 0 {
-        let destroy: extern "system" fn(u64, u8) =
-            unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-        for atk in atks.drain(..) {
-            if trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, atk) {
-                destroy(atk, 0);
-            }
-        }
-    } else {
-        atks.clear();
+    for atk in drained {
+        let _ = destroy_ped_deferred_safe(base, rvas, atk);
     }
 }
 
@@ -41218,6 +42137,7 @@ fn spawn_placed_prop_with_spec(
             invincible,
             &pre_existing,
             attach_spec,
+            0,
         )
     {
         queue_pending_prop_locate(PendingPropLocate {
@@ -41227,6 +42147,7 @@ fn spawn_placed_prop_with_spec(
             invincible,
             pre_existing,
             attach_spec,
+            preview_gen: 0,
             retries_left: 40,
         });
     }
@@ -42079,6 +43000,9 @@ fn apply_vehicle_hop_now(base: u64, rvas: &RvaTable) {
     let Some(veh) = active_or_last_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     if let Some((_r, fwd, _u, _pos)) = trainer::read_entity_basis_and_pos(veh, rvas) {
         let len = fwd[0].hypot(fwd[1]).max(0.001);
         set_entity_velocity_native(
@@ -42094,10 +43018,13 @@ fn apply_vehicle_instant_stop(base: u64, rvas: &RvaTable) {
     let Some(veh) = active_or_last_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     set_entity_velocity_native(base, rvas, veh, [0.0, 0.0, -0.3]);
 }
 
-/// Classic Menyoo Car Jump: press Spacebar / Xbox RB (`0x0800`) while driving to bunny-hop!
+/// Classic Menyoo Car Jump: press Spacebar / RB (`0x0800`) while driving to bunny-hop!
 fn step_veh_car_jump(base: u64, rvas: &RvaTable) {
     let pressed = input_car_jump_held(); // Space or RB (0x0800)
     if !pressed {
@@ -42110,6 +43037,9 @@ fn step_veh_car_jump(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     if let Some((_r, fwd, _u, _pos)) = trainer::read_entity_basis_and_pos(veh, rvas) {
         let len = fwd[0].hypot(fwd[1]).max(0.001);
         set_entity_velocity_native(
@@ -42121,7 +43051,7 @@ fn step_veh_car_jump(base: u64, rvas: &RvaTable) {
     }
 }
 
-/// Classic Menyoo Instant Super Brake: press `X` or Xbox `LT + A` while driving to freeze momentum instantly!
+/// Classic Menyoo Instant Super Brake: press `X` or `LT + A` while driving to freeze momentum instantly!
 fn step_veh_super_brake(base: u64, rvas: &RvaTable) {
     if !input_super_brake_held() {
         return;
@@ -42129,6 +43059,9 @@ fn step_veh_super_brake(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     set_entity_velocity_native(base, rvas, veh, [0.0, 0.0, -0.35]);
 }
 
@@ -42144,6 +43077,9 @@ fn step_veh_sticky_tires(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     let Some(cur_vel) = read_entity_velocity_direct(base, rvas, veh) else {
         return;
     };
@@ -43167,14 +44103,11 @@ pub(crate) fn autopilot_should_arrive(veh_xy: [f32; 2], dest_xy: [f32; 2]) -> bo
 fn apply_autopilot_stop(base: u64, rvas: &RvaTable, arrived: bool) {
     AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
     AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-    AUTOPILOT_STATUS.store(
-        if arrived {
-            AUTOPILOT_STATUS_ARRIVED
-        } else {
-            AUTOPILOT_STATUS_IDLE
-        },
-        Ordering::Relaxed,
-    );
+    set_autopilot_status(if arrived {
+        AUTOPILOT_STATUS_ARRIVED
+    } else {
+        AUTOPILOT_STATUS_IDLE
+    });
     apply_clear_player_tasks(base, rvas);
 }
 
@@ -43182,14 +44115,24 @@ fn step_autopilot_monitor(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_IDLE, Ordering::Relaxed);
+        if autopilot_is_active() {
+            set_autopilot_status(AUTOPILOT_STATUS_IDLE);
+        }
         return;
     };
     let tracked = AUTOPILOT_VEH_PTR.load(Ordering::Relaxed);
     if tracked != 0 && tracked != veh {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_IDLE, Ordering::Relaxed);
+        if autopilot_is_active() {
+            set_autopilot_status(AUTOPILOT_STATUS_IDLE);
+        }
+        return;
+    }
+    if !vehicle_is_road_autopilot_safe(veh, rvas) {
+        if autopilot_is_active() {
+            apply_autopilot_stop(base, rvas, false);
+        }
         return;
     }
     if AUTOPILOT_HAS_DEST.load(Ordering::Relaxed)
@@ -43207,15 +44150,25 @@ fn step_autopilot_monitor(base: u64, rvas: &RvaTable) {
 
 fn apply_autopilot_drive_to_waypoint(base: u64, rvas: &RvaTable) {
     let Some(ped) = read_local_ped(base, rvas) else {
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_NO_VEHICLE, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_NO_VEHICLE);
         return;
     };
     let Some(veh) = active_or_last_vehicle(base, rvas) else {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_NO_VEHICLE, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_NO_VEHICLE);
         return;
     };
+    if !vehicle_is_road_autopilot_safe(veh, rvas) {
+        let was_active = autopilot_is_active();
+        AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
+        AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
+        if was_active {
+            apply_clear_player_tasks(base, rvas);
+        }
+        set_autopilot_status(AUTOPILOT_STATUS_UNSUPPORTED_VEH);
+        return;
+    }
     // Prefer native `IS_WAYPOINT_ACTIVE` + `_GET_WAYPOINT_COORDS` (exact live map blip),
     // falling back to pausemap POI markers, and only to scalar slots when native APIs are absent.
     let has_native_wp_apis = rvas.fn_is_waypoint_active != 0 && rvas.fn_get_waypoint_coords != 0;
@@ -43232,7 +44185,7 @@ fn apply_autopilot_drive_to_waypoint(base: u64, rvas: &RvaTable) {
     let Some([x, y, raw_z]) = raw_wp else {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_NO_WAYPOINT, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_NO_WAYPOINT);
         return;
     };
     let z = if raw_z.abs() < 0.05 {
@@ -43252,21 +44205,31 @@ fn apply_autopilot_drive_to_waypoint(base: u64, rvas: &RvaTable) {
         AUTOPILOT_DEST_Y_BITS.store(y.to_bits(), Ordering::Relaxed);
         AUTOPILOT_HAS_DEST.store(true, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(veh, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_WAYPOINT, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_WAYPOINT);
     }
 }
 
 fn apply_autopilot_drive_wander(base: u64, rvas: &RvaTable) {
     let Some(ped) = read_local_ped(base, rvas) else {
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_NO_VEHICLE, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_NO_VEHICLE);
         return;
     };
     let Some(veh) = active_or_last_vehicle(base, rvas) else {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_NO_VEHICLE, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_NO_VEHICLE);
         return;
     };
+    if !vehicle_is_road_autopilot_safe(veh, rvas) {
+        let was_active = autopilot_is_active();
+        AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
+        AUTOPILOT_VEH_PTR.store(0, Ordering::Relaxed);
+        if was_active {
+            apply_clear_player_tasks(base, rvas);
+        }
+        set_autopilot_status(AUTOPILOT_STATUS_UNSUPPORTED_VEH);
+        return;
+    }
     if read_current_vehicle(base, rvas) != Some(veh) {
         let _ = warp_local_ped_into_vehicle(base, rvas, veh, 0);
     } else if autopilot_is_active() {
@@ -43277,7 +44240,7 @@ fn apply_autopilot_drive_wander(base: u64, rvas: &RvaTable) {
     if issue_task_vehicle_drive_wander(base, rvas, ped, veh, speed, style) {
         AUTOPILOT_HAS_DEST.store(false, Ordering::Relaxed);
         AUTOPILOT_VEH_PTR.store(veh, Ordering::Relaxed);
-        AUTOPILOT_STATUS.store(AUTOPILOT_STATUS_CRUISE, Ordering::Relaxed);
+        set_autopilot_status(AUTOPILOT_STATUS_CRUISE);
     }
 }
 
@@ -44561,6 +45524,9 @@ fn step_veh_drive_on_water(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if is_watercraft_vehicle(veh, rvas) {
+        return;
+    }
     let Some((_r, fwd, _u, mut pos)) = trainer::read_entity_basis_and_pos(veh, rvas) else {
         return;
     };
@@ -44595,6 +45561,9 @@ fn step_veh_super_downforce(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     let Some((_r, _f, up, _pos)) = trainer::read_entity_basis_and_pos(veh, rvas) else {
         return;
     };
@@ -44617,6 +45586,9 @@ fn step_veh_ramp_plow(base: u64, rvas: &RvaTable) {
     let Some(veh) = read_current_vehicle(base, rvas) else {
         return;
     };
+    if !vehicle_supports_tire_grip(veh, rvas) {
+        return;
+    }
     let Some((right, fwd, _u, vpos)) = trainer::read_entity_basis_and_pos(veh, rvas) else {
         return;
     };
@@ -50908,7 +51880,7 @@ fn apply_teleport_to_nearest_poi_blip(base: u64, rvas: &RvaTable) {
         return;
     };
     if let Some(target) = trainer::find_nearest_poi_blip(base, rvas, ppos) {
-        apply_teleport_safe(base, rvas, target);
+        apply_teleport_safe_ex(base, rvas, target, true, false);
     }
 }
 
@@ -51210,6 +52182,9 @@ fn apply_vehicle_gravity_float(base: u64, rvas: &RvaTable, g: f32) {
     let Some(veh) = active_or_last_vehicle(base, rvas) else {
         return;
     };
+    if is_watercraft_vehicle(veh, rvas) && (clamped - 9.8).abs() > 0.05 {
+        return;
+    }
     if rvas.fn_get_veh_engine_comp != 0
         && rvas.fn_veh_set_gravity_float != 0
         && let Some(ent_id) = trainer::safe_read::<u32>((veh + rvas.ped_entity_id) as usize)
@@ -52339,19 +53314,83 @@ pub(crate) fn compute_teleport_settle_action(
     TeleportSettleAction::None
 }
 
-/// Arms a collision & fall-damage shield (`DPF_NotDamagedByCollisions` = bit `2` AND
-/// `DPF_NotDamagedByAnything` = bit `4`) on the local player ped during cross-map teleport settle
-/// so players NEVER die from residual fall velocity or late-streaming terrain (`#66`, `#74`)!
-fn arm_teleport_fall_shield(base: u64, rvas: &RvaTable, ped: u64, ticks: u32) {
-    if ped <= 0x10000 || ticks == 0 {
+const TELEPORT_FALL_SHIELD_POST_SETTLE_US: u64 = 3_800_000;
+const TELEPORT_FALL_SHIELD_HARD_CAP_US_SPAN: u64 = 6_000_000;
+const TELEPORT_FALL_SHIELD_EXTEND_STEP_US: u64 = 350_000;
+
+/// Pure `v4.3.1` (`GH #159`) helper: computes which bits from `{bit 2, bit 4}` we are newly adding
+/// so expiry restores ONLY those bits without clobbering pre-existing mission/user invincibility!
+#[inline]
+pub(crate) fn compute_teleport_fall_shield_added_mask(existing_flags_mask: u32) -> u32 {
+    const SHIELD_BITS: u32 = (1u32 << 2) | (1u32 << 4);
+    SHIELD_BITS & !existing_flags_mask
+}
+
+/// Pure `v4.3.1` (`GH #159`) helper: determines which shield bits (`(clear_bit2, clear_bit4)`)
+/// should be cleared on shield expiry, strictly preserving user `LOOP_PLAYER_GOD`!
+#[inline]
+pub(crate) fn compute_teleport_fall_shield_restore_flags(
+    added_mask: u32,
+    player_god_on: bool,
+) -> (bool, bool) {
+    if player_god_on {
+        return (false, false);
+    }
+    ((added_mask & (1u32 << 2)) != 0, (added_mask & (1u32 << 4)) != 0)
+}
+
+/// Pure `v4.3.1` (`GH #159`) wall-clock fall-shield state machine:
+/// - While `settle_active == true`, pauses/refreshes the deadline so countdown NEVER drains while frozen!
+/// - After unfreeze, holds for `3.8 s`; if still falling (`vel_z < -1.5`) near expiry, extends in
+///   `0.35 s` steps up to the `6.0 s` hard cap until landed (`vel_z.abs() < 0.8`).
+/// Returns `(expired_now, next_until_us, next_hard_cap_us)`.
+#[inline]
+pub(crate) fn step_teleport_fall_shield_clock(
+    now_us: u64,
+    until_us: u64,
+    hard_cap_us: u64,
+    settle_active: bool,
+    vel_z: Option<f32>,
+) -> (bool, u64, u64) {
+    if until_us == 0 {
+        return (false, 0, 0);
+    }
+    if settle_active {
+        let refreshed_until = now_us.saturating_add(TELEPORT_FALL_SHIELD_POST_SETTLE_US);
+        let refreshed_cap = now_us.saturating_add(TELEPORT_FALL_SHIELD_HARD_CAP_US_SPAN);
+        return (false, refreshed_until, refreshed_cap);
+    }
+    if now_us < until_us {
+        return (false, until_us, hard_cap_us);
+    }
+    if vel_z.is_some_and(|vz| vz.is_finite() && vz < -1.5) && now_us < hard_cap_us {
+        let ext = now_us
+            .saturating_add(TELEPORT_FALL_SHIELD_EXTEND_STEP_US)
+            .min(hard_cap_us);
+        return (false, ext, hard_cap_us);
+    }
+    (true, 0, 0)
+}
+
+/// Arms a wall-clock collision & fall-damage shield (`DPF_NotDamagedByCollisions` = bit `2` AND
+/// `DPF_NotDamagedByAnything` = bit `4`) on the local player ped during and after teleports
+/// so players NEVER die from mid-air drops, residual fall velocity, or late-streaming terrain (`#66`, `#74`, `#159`)!
+fn arm_teleport_fall_shield_ms(base: u64, rvas: &RvaTable, ped: u64, duration_ms: u64) {
+    if ped <= 0x10000 || duration_ms == 0 {
         return;
     }
+    let already_shielding_this_ped = TELEPORT_FALL_SHIELD_UNTIL_US.load(Ordering::Acquire) != 0
+        && TELEPORT_FALL_SHIELD_PED.load(Ordering::Relaxed) == ped;
+    let mut existing_mask = 0u32;
     if rvas.fn_get_or_create_damage_proof_comp != 0 && rvas.fn_set_damage_proof_comp_flag != 0 {
         let get_or_create: extern "system" fn(u64) -> u64 = unsafe {
             std::mem::transmute((base + rvas.fn_get_or_create_damage_proof_comp) as usize)
         };
         let comp = get_or_create(ped);
         if comp > 0x10000 {
+            if !already_shielding_this_ped {
+                existing_mask = trainer::safe_read::<u32>((comp + 0x10) as usize).unwrap_or(0);
+            }
             let set_flag: extern "system" fn(u64, u32, u8) =
                 unsafe { std::mem::transmute((base + rvas.fn_set_damage_proof_comp_flag) as usize) };
             set_flag(comp, 2, 1); // DPF_NotDamagedByCollisions
@@ -52363,24 +53402,56 @@ fn arm_teleport_fall_shield(base: u64, rvas: &RvaTable, ped: u64, ticks: u32) {
         set_dp(ped, 2, 1);
         set_dp(ped, 4, 1);
     }
+    if !already_shielding_this_ped {
+        let added = compute_teleport_fall_shield_added_mask(existing_mask);
+        TELEPORT_FALL_SHIELD_ADDED_MASK.store(added, Ordering::Relaxed);
+    }
+    let now_us = hook_monotonic_us();
+    let dur_us = duration_ms.saturating_mul(1_000);
+    let until_us = now_us.saturating_add(dur_us);
+    let hard_cap_us = now_us.saturating_add(TELEPORT_FALL_SHIELD_HARD_CAP_US_SPAN.max(dur_us));
     TELEPORT_FALL_SHIELD_PED.store(ped, Ordering::Relaxed);
-    TELEPORT_FALL_SHIELD_TICKS.store(ticks, Ordering::Release);
+    TELEPORT_FALL_SHIELD_HARD_CAP_US.store(hard_cap_us, Ordering::Relaxed);
+    TELEPORT_FALL_SHIELD_UNTIL_US.store(until_us, Ordering::Release);
 }
 
 fn step_teleport_fall_shield(base: u64, rvas: &RvaTable) {
-    let rem = TELEPORT_FALL_SHIELD_TICKS.load(Ordering::Relaxed);
-    if rem == 0 {
+    let until_us = TELEPORT_FALL_SHIELD_UNTIL_US.load(Ordering::Acquire);
+    if until_us == 0 {
         return;
     }
-    if rem > 1 {
-        TELEPORT_FALL_SHIELD_TICKS.store(rem - 1, Ordering::Relaxed);
+    let now_us = hook_monotonic_us();
+    let settle_active = HAS_PENDING_WP_SETTLE.load(Ordering::Acquire);
+    let hard_cap_us = TELEPORT_FALL_SHIELD_HARD_CAP_US.load(Ordering::Relaxed);
+    let ped = TELEPORT_FALL_SHIELD_PED.load(Ordering::Relaxed);
+    let vel_z = if !settle_active && now_us >= until_us && ped > 0x10000 {
+        let active_ent = read_current_vehicle(base, rvas).unwrap_or(ped);
+        read_entity_velocity_direct(base, rvas, active_ent).map(|v| v[2])
+    } else {
+        None
+    };
+    let (expired, next_until, next_cap) =
+        step_teleport_fall_shield_clock(now_us, until_us, hard_cap_us, settle_active, vel_z);
+    if !expired {
+        if next_cap != hard_cap_us {
+            TELEPORT_FALL_SHIELD_HARD_CAP_US.store(next_cap, Ordering::Relaxed);
+        }
+        if next_until != until_us {
+            TELEPORT_FALL_SHIELD_UNTIL_US.store(next_until, Ordering::Release);
+        }
         return;
     }
-    TELEPORT_FALL_SHIELD_TICKS.store(0, Ordering::Release);
+    TELEPORT_FALL_SHIELD_UNTIL_US.store(0, Ordering::Release);
+    TELEPORT_FALL_SHIELD_HARD_CAP_US.store(0, Ordering::Relaxed);
     let ped = TELEPORT_FALL_SHIELD_PED.swap(0, Ordering::AcqRel);
-    // Only clear bits `2` & `4` if Player God Mode is NOT enabled!
-    if ped > 0x10000
-        && (LOOP_MASK.load(Ordering::Relaxed) & LOOP_PLAYER_GOD) == 0
+    let added_mask = TELEPORT_FALL_SHIELD_ADDED_MASK.swap(0, Ordering::AcqRel);
+    let player_god_on = (LOOP_MASK.load(Ordering::Relaxed) & LOOP_PLAYER_GOD) != 0;
+    let (clear_bit2, clear_bit4) =
+        compute_teleport_fall_shield_restore_flags(added_mask, player_god_on);
+    // Restore ONLY the bits we added (preserving pre-existing mission/user invincibility & God Mode!),
+    // clearing matching bits in `[comp + dp_comp_reset_flags_off]` (`+0x14`) as well!
+    if (clear_bit2 || clear_bit4)
+        && ped > 0x10000
         && trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ped)
     {
         if rvas.fn_get_damage_proof_comp != 0
@@ -52394,14 +53465,38 @@ fn step_teleport_fall_shield(base: u64, rvas: &RvaTable) {
                 let set_flag: extern "system" fn(u64, u32, u8) = unsafe {
                     std::mem::transmute((base + rvas.fn_set_damage_proof_comp_flag) as usize)
                 };
-                set_flag(comp, 2, 0);
-                set_flag(comp, 4, 0);
+                let mut clear_mask = 0u32;
+                if clear_bit2 {
+                    set_flag(comp, 2, 0);
+                    clear_mask |= 1u32 << 2;
+                }
+                if clear_bit4 {
+                    set_flag(comp, 4, 0);
+                    clear_mask |= 1u32 << 4;
+                }
+                let reset_off = if rvas.dp_comp_reset_flags_off != 0 {
+                    rvas.dp_comp_reset_flags_off
+                } else {
+                    0x14
+                };
+                if let Some(cur_r) = trainer::safe_read::<u32>((comp + reset_off) as usize)
+                    && (cur_r & clear_mask) != 0
+                {
+                    let _ = trainer::safe_write::<u32>(
+                        (comp + reset_off) as usize,
+                        cur_r & !clear_mask,
+                    );
+                }
             }
         } else if rvas.fn_set_entity_damage_proof != 0 {
             let set_dp: extern "system" fn(u64, u32, u8) =
                 unsafe { std::mem::transmute((base + rvas.fn_set_entity_damage_proof) as usize) };
-            set_dp(ped, 2, 0);
-            set_dp(ped, 4, 0);
+            if clear_bit2 {
+                set_dp(ped, 2, 0);
+            }
+            if clear_bit4 {
+                set_dp(ped, 4, 0);
+            }
         }
     }
 }
@@ -52779,6 +53874,7 @@ pub(crate) fn teleport_ground_clearance_m(is_vehicle: bool) -> f32 {
 /// Extended to `240` settle ticks (~4.0s) & `320` shield ticks (~5.3s) for far cross-map warps
 /// so distant on-foot streaming collision always finishes loading before releasing physics!
 #[inline]
+#[allow(dead_code)]
 pub(crate) fn compute_teleport_settle_budget(far_warp: bool) -> (u32, u32) {
     if far_warp { (240, 320) } else { (90, 180) }
 }
@@ -52813,6 +53909,69 @@ fn probe_explicit_3d_local_floor(
         [0.0, 0.0, -1.0],
         dist,
     ) && is_explicit_3d_probe_hit_valid(target_z, hit[2])
+    {
+        return Some(hit[2]);
+    }
+    None
+}
+
+/// Pure `v4.3.1` (`GH #159`) wall-clock settle deadline (`ms`): frame-rate-independent so
+/// 90–144+ FPS PCs never unfreeze before cross-map terrain collision finishes streaming!
+#[inline]
+pub(crate) fn compute_teleport_settle_deadline_ms(far_warp: bool) -> u64 {
+    if far_warp { 4_000 } else { 1_500 }
+}
+
+/// Pure `v4.3.1` (`GH #159`) explicit-3D widened fallback floor probe window (`[z + 1.5, z - 80.0]`)
+/// used ONLY AFTER the local `[z + 1.5, z - 4.0]` interior/penthouse floor probe misses on a
+/// non-skydive coordinate (`target_z < 350.0`) so elevated landmarks/Atlas/POIs/Free-Cam teleports
+/// snap cleanly onto solid ground instead of dropping in mid-air!
+#[inline]
+pub(crate) fn explicit_3d_fallback_probe_window(target_z: f32) -> (f32, f32) {
+    (target_z + 1.5, 81.5)
+}
+
+#[inline]
+pub(crate) fn is_explicit_3d_fallback_hit_valid(target_z: f32, hit_z: f32) -> bool {
+    hit_z.is_finite() && hit_z <= target_z + 1.5 && hit_z >= target_z - 80.0
+}
+
+#[inline]
+pub(crate) fn should_run_explicit_3d_fallback_probe(target_z: f32, elapsed_us: u64) -> bool {
+    target_z.is_finite() && target_z < 350.0 && elapsed_us >= 600_000
+}
+
+/// Pure `v4.3.1` (`GH #159`) settle entry gate: enters multi-frame streaming ground-Z settle for
+/// BOTH far warps AND short unprobed warps (`far_warp || !probe_hit`), while skipping settle on
+/// intentional high-altitude skydive presets (`target_z >= 350.0`).
+#[inline]
+pub(crate) fn should_enter_teleport_settle(far_warp: bool, probe_hit: bool, target_z: f32) -> bool {
+    if target_z.is_finite() && target_z >= 350.0 {
+        return false;
+    }
+    far_warp || !probe_hit
+}
+
+fn probe_explicit_3d_fallback_floor(
+    base: u64,
+    rvas: &RvaTable,
+    exclude_ent: u64,
+    x: f32,
+    y: f32,
+    target_z: f32,
+) -> Option<f32> {
+    if !target_z.is_finite() || target_z >= 350.0 {
+        return None;
+    }
+    let (start_z, dist) = explicit_3d_fallback_probe_window(target_z);
+    if let Some((hit, _)) = worldprobe_raycast_ground(
+        base,
+        rvas,
+        exclude_ent,
+        [x, y, start_z.clamp(-200.0, 2000.0)],
+        [0.0, 0.0, -1.0],
+        dist,
+    ) && is_explicit_3d_fallback_hit_valid(target_z, hit[2])
     {
         return Some(hit[2]);
     }
@@ -52882,6 +54041,18 @@ fn apply_teleport_safe_ex(
             {
                 safe_z = hit_z + clearance_m.min(0.95);
                 probe_hit = true;
+            } else if pos[2] < 350.0
+                && let Some(hit_z) = probe_explicit_3d_fallback_floor(
+                    base,
+                    rvas,
+                    probe_exclude,
+                    pos[0],
+                    pos[1],
+                    pos[2],
+                )
+            {
+                safe_z = hit_z + clearance_m.min(0.95);
+                probe_hit = true;
             }
         } else if pos[2].abs() <= 1.5
             && let Some(hit_z) =
@@ -52904,24 +54075,34 @@ fn apply_teleport_safe_ex(
         }
     }
     let target = [pos[0], pos[1], safe_z];
-    let need_settle = far_warp || (!is_explicit_3d && pos[2].abs() <= 1.5 && !probe_hit);
+    let need_settle = should_enter_teleport_settle(far_warp, probe_hit, safe_z);
     if let Some(ent) = active_ent {
+        if local_ped > 0x10000 {
+            arm_teleport_fall_shield_ms(
+                base,
+                rvas,
+                local_ped,
+                if need_settle { 4_000 } else { 3_800 },
+            );
+        }
         if need_settle {
-            let (settle_ticks, shield_ticks) = compute_teleport_settle_budget(far_warp);
-            if local_ped > 0x10000 {
-                arm_teleport_fall_shield(base, rvas, local_ped, shield_ticks);
-            }
+            let now_us = hook_monotonic_us();
+            let deadline_us =
+                now_us.saturating_add(compute_teleport_settle_deadline_ms(far_warp).saturating_mul(1_000));
             engage_wp_settle_freeze(base, rvas, ent, local_ped, is_veh);
             write_settle_entity_pos(base, rvas, ent, is_veh, target, true);
             if let Ok(mut g) = PENDING_WP_SETTLE.lock() {
-                *g = Some((
+                *g = Some(PendingWpSettle {
                     target,
-                    settle_ticks,
-                    false,
-                    prefer_open_street && !is_explicit_3d,
-                    active_veh,
+                    started_us: now_us,
+                    deadline_us,
+                    post_snap_ticks: 0,
+                    snapped: false,
+                    prefer_open_street: prefer_open_street && !is_explicit_3d,
+                    settle_veh: active_veh,
                     is_explicit_3d,
-                ));
+                    tick_count: 0,
+                });
                 HAS_PENDING_WP_SETTLE.store(true, Ordering::Release);
             }
         } else {
@@ -52938,6 +54119,9 @@ fn apply_teleport_safe_ex(
             }
         }
     } else {
+        if local_ped > 0x10000 {
+            arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+        }
         write_entity_pos(base, rvas, target, true);
     }
 }
@@ -52981,14 +54165,40 @@ fn apply_teleport_to_waypoint_safe(base: u64, rvas: &RvaTable) -> bool {
 /// probes downward with smart under-roof `WorldProbe`, and cleanly unfreezes & snaps directly onto
 /// solid street/ground the moment terrain loads!
 fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
+    let now_us = hook_monotonic_us();
     let cur = if let Ok(mut g) = PENDING_WP_SETTLE.lock() {
         match *g {
-            Some((pos, rem, snapped, prefer_open_street, settle_veh, is_explicit_3d)) if rem > 0 => {
-                *g = Some((pos, rem - 1, snapped, prefer_open_street, settle_veh, is_explicit_3d));
-                Some((pos, rem, snapped, prefer_open_street, settle_veh, is_explicit_3d))
+            Some(mut st) => {
+                if st.snapped {
+                    if st.post_snap_ticks == 0 {
+                        *g = None;
+                        HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+                        None
+                    } else {
+                        st.post_snap_ticks -= 1;
+                        st.tick_count = st.tick_count.saturating_add(1);
+                        let done_after = st.post_snap_ticks == 0;
+                        *g = if done_after {
+                            HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+                            None
+                        } else {
+                            Some(st)
+                        };
+                        Some((st, done_after))
+                    }
+                } else {
+                    st.tick_count = st.tick_count.saturating_add(1);
+                    let expired = now_us >= st.deadline_us;
+                    *g = if expired {
+                        HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
+                        None
+                    } else {
+                        Some(st)
+                    };
+                    Some((st, expired))
+                }
             }
-            _ => {
-                *g = None;
+            None => {
                 HAS_PENDING_WP_SETTLE.store(false, Ordering::Release);
                 None
             }
@@ -52996,10 +54206,16 @@ fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
     } else {
         None
     };
-    let Some((mut target, rem, snapped, prefer_open_street, settle_veh, is_explicit_3d)) = cur else {
+    let Some((st, final_tick)) = cur else {
         release_wp_settle_freeze(base, rvas);
         return;
     };
+    let mut target = st.target;
+    let snapped = st.snapped;
+    let prefer_open_street = st.prefer_open_street;
+    let settle_veh = st.settle_veh;
+    let is_explicit_3d = st.is_explicit_3d;
+    let elapsed_us = now_us.saturating_sub(st.started_us);
     let local_ped = read_local_ped(base, rvas).unwrap_or(0);
     let live_cur_veh = read_current_vehicle(base, rvas);
     let settle_veh_live = settle_veh.is_some_and(|v| {
@@ -53016,14 +54232,29 @@ fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
         return;
     };
 
-    // Probe downward for solid streamed collision every 3 ticks while not yet snapped!
+    // Probe downward for solid streamed collision on initial ticks, every 3 ticks, and on deadline tick!
     let mut probe_hit_z: Option<f32> = None;
     let probe_exclude = if is_veh { ent } else { local_ped };
-    if !snapped && (rem >= 236 || rem % 3 == 0 || rem <= 2) {
+    if !snapped && (st.tick_count <= 4 || st.tick_count % 3 == 0 || final_tick) {
         if is_explicit_3d {
+            // `P1-4` invariant: ALWAYS probe strict local `[z + 1.5, z - 4.0]` interior/penthouse floor FIRST!
             if let Some(hit_z) =
                 probe_explicit_3d_local_floor(base, rvas, probe_exclude, target[0], target[1], target[2])
             {
+                probe_hit_z = Some(hit_z);
+            } else if (should_run_explicit_3d_fallback_probe(target[2], elapsed_us)
+                || (final_tick && target[2] < 350.0))
+                && let Some(hit_z) = probe_explicit_3d_fallback_floor(
+                    base,
+                    rvas,
+                    probe_exclude,
+                    target[0],
+                    target[1],
+                    target[2],
+                )
+            {
+                // `GH #159`: Elevated non-skydive landmark/Atlas/POI/Free-Cam coord missed local 4m floor;
+                // snap cleanly onto streamed ground within `[z + 1.5, z - 80.0]` instead of dropping mid-air!
                 probe_hit_z = Some(hit_z);
             }
         } else if let Some(hit_z) =
@@ -53058,9 +54289,9 @@ fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
             {
                 target[2] = refined_z;
                 if let Ok(mut g) = PENDING_WP_SETTLE.lock()
-                    && let Some((ref mut p, _, _, _, _, _)) = *g
+                    && let Some(ref mut cur_st) = *g
                 {
-                    p[2] = refined_z;
+                    cur_st.target[2] = refined_z;
                 }
             }
         }
@@ -53085,47 +54316,62 @@ fn step_waypoint_settle(base: u64, rvas: &RvaTable) {
             if !is_veh || !set_entity_vel_and_ang_vel_native(base, rvas, ent, [0.0; 3], [0.0; 3]) {
                 set_entity_velocity_native(base, rvas, ent, [0.0, 0.0, 0.0]);
             }
+            // `GH #159`: Re-arm full 3.8 s post-teleport fall shield right on landing!
+            if local_ped > 0x10000 {
+                arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+            }
             if let Ok(mut g) = PENDING_WP_SETTLE.lock() {
-                *g = Some((
-                    land,
-                    6,
-                    true,
+                *g = Some(PendingWpSettle {
+                    target: land,
+                    started_us: st.started_us,
+                    deadline_us: st.deadline_us,
+                    post_snap_ticks: 6,
+                    snapped: true,
                     prefer_open_street,
-                    if is_veh { Some(ent) } else { None },
+                    settle_veh: if is_veh { Some(ent) } else { None },
                     is_explicit_3d,
-                ));
+                    tick_count: st.tick_count,
+                });
+                HAS_PENDING_WP_SETTLE.store(true, Ordering::Release);
             }
         }
         TeleportSettleAction::HoverHold(hold_z) => {
-            let keep_frozen = !snapped && rem > 1;
+            let keep_frozen = !snapped && !final_tick;
             if !keep_frozen && !snapped {
                 release_wp_settle_freeze(base, rvas);
+                if local_ped > 0x10000 {
+                    arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+                }
             } else if keep_frozen {
                 engage_wp_settle_freeze(base, rvas, ent, local_ped, is_veh);
             }
             let hold = [target[0], target[1], hold_z];
             write_settle_entity_pos(base, rvas, ent, is_veh, hold, keep_frozen);
-            if !snapped && rem <= 1 && !is_explicit_3d {
+            if !snapped && final_tick && !is_explicit_3d {
                 place_active_entity_on_ground_native(base, rvas, ent, is_veh);
             }
             set_entity_velocity_native(base, rvas, ent, [0.0, 0.0, 0.0]);
         }
         TeleportSettleAction::None => {
             if !snapped {
-                if rem <= 1 {
+                if final_tick {
                     release_wp_settle_freeze(base, rvas);
                     write_settle_entity_pos(base, rvas, ent, is_veh, target, false);
                     if !is_explicit_3d {
                         place_active_entity_on_ground_native(base, rvas, ent, is_veh);
                     }
                     set_entity_velocity_native(base, rvas, ent, [0.0, 0.0, 0.0]);
+                    // `GH #159`: Re-arm full 3.8 s post-teleport fall shield at unfreeze!
+                    if local_ped > 0x10000 {
+                        arm_teleport_fall_shield_ms(base, rvas, local_ped, 3_800);
+                    }
                 } else {
                     // Hold position & zero velocity on EVERY unsnapped tick while frozen so gravity
                     // cannot drop the car or trigger a fall animation before collision streams in!
                     engage_wp_settle_freeze(base, rvas, ent, local_ped, is_veh);
                     write_settle_entity_pos(base, rvas, ent, is_veh, target, true);
                 }
-            } else if rem <= 1 {
+            } else if final_tick {
                 release_wp_settle_freeze(base, rvas);
             }
         }
@@ -54771,13 +56017,7 @@ fn spooner_safe_delete_entity_ptr(base: u64, rvas: &RvaTable, ptr: u64) {
         s.entities.retain(|e| e.ptr != ptr);
         sync_spooner_hud_locked(&mut s, rvas.ped_pos_packed);
     }
-    if trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ptr) {
-        let _ = destroy_vehicle_safe(base, rvas, ptr);
-    } else if rvas.fn_destroy_entity != 0 {
-        let destroy: extern "system" fn(u64, u8) =
-            unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-        destroy(ptr, 0);
-    }
+    let _ = destroy_spooner_entity_by_kind_safe(base, rvas, ptr, 255);
 }
 
 fn spooner_delete_hovered_or_selected(base: u64, rvas: &RvaTable) {
@@ -55292,25 +56532,473 @@ fn spooner_target_veh_action(base: u64, rvas: &RvaTable, action: u8) {
     spooner_refresh_target_props_snapshot(base, rvas, ptr);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpoonerPedWeaponOp {
+    DisarmAll,
+    GiveAndEquip(u32),
+}
+
+#[inline]
+pub(crate) fn classify_spooner_ped_weapon_op(wep_hash: u32) -> SpoonerPedWeaponOp {
+    if wep_hash == 0 {
+        SpoonerPedWeaponOp::DisarmAll
+    } else {
+        SpoonerPedWeaponOp::GiveAndEquip(wep_hash)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpoonerPedRelationshipMode {
+    Neutral,
+    Friendly,
+    Hostile,
+    Bodyguard,
+}
+
+#[inline]
+pub(crate) fn classify_spooner_ped_relationship(mode: u8) -> SpoonerPedRelationshipMode {
+    match mode {
+        1 => SpoonerPedRelationshipMode::Friendly,
+        2 => SpoonerPedRelationshipMode::Hostile,
+        3 => SpoonerPedRelationshipMode::Bodyguard,
+        _ => SpoonerPedRelationshipMode::Neutral,
+    }
+}
+
+fn disarm_spooner_ped_now(base: u64, rvas: &RvaTable, ped: u64) {
+    if ped <= 0x10000 {
+        return;
+    }
+    let unarmed_h = if rvas.weapon_unarmed_human != 0 {
+        rvas.weapon_unarmed_human
+    } else {
+        0xA271_9263
+    };
+    unequip_ped_both_hands_to_unarmed(base, rvas, ped, unarmed_h);
+    let _ = remove_all_weapons_from_ped(base, rvas, ped);
+    unequip_ped_both_hands_to_unarmed(base, rvas, ped, unarmed_h);
+}
+
+fn schedule_spooner_ped_disarm_settle(ped: u64) {
+    if ped <= 0x10000 {
+        return;
+    }
+    let mut q = SPOONER_PED_DISARM_SETTLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = q.iter_mut().find(|(p, _)| *p == ped) {
+        entry.1 = 5;
+    } else {
+        if q.len() >= 32 {
+            q.remove(0);
+        }
+        q.push((ped, 5));
+    }
+    HAS_SPOONER_PED_DISARM_SETTLE.store(true, Ordering::Release);
+}
+
+fn cancel_spooner_ped_disarm_settle(ped: u64) {
+    if ped <= 0x10000 || !HAS_SPOONER_PED_DISARM_SETTLE.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut q = SPOONER_PED_DISARM_SETTLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    q.retain(|&(p, _)| p != ped);
+    if q.is_empty() {
+        HAS_SPOONER_PED_DISARM_SETTLE.store(false, Ordering::Release);
+    }
+}
+
+fn step_spooner_ped_disarm_settle(base: u64, rvas: &RvaTable) {
+    let entries: Vec<(u64, u8)> = {
+        let mut q = SPOONER_PED_DISARM_SETTLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            HAS_SPOONER_PED_DISARM_SETTLE.store(false, Ordering::Release);
+            return;
+        }
+        q.drain(..).collect()
+    };
+    let mut remaining = Vec::new();
+    for (ped, ticks_left) in entries {
+        if ped <= 0x10000 || !trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ped) {
+            continue;
+        }
+        if ticks_left == 3 || ticks_left == 1 {
+            disarm_spooner_ped_now(base, rvas, ped);
+        }
+        if ticks_left > 1 {
+            remaining.push((ped, ticks_left - 1));
+        }
+    }
+    if !remaining.is_empty() {
+        let mut q = SPOONER_PED_DISARM_SETTLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.extend(remaining);
+        HAS_SPOONER_PED_DISARM_SETTLE.store(true, Ordering::Release);
+    } else {
+        let q = SPOONER_PED_DISARM_SETTLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            HAS_SPOONER_PED_DISARM_SETTLE.store(false, Ordering::Release);
+        }
+    }
+}
+
+fn clear_ped_all_tasks_native(base: u64, rvas: &RvaTable, ped: u64) {
+    if ped <= 0x10000 {
+        return;
+    }
+    if rvas.fn_clear_ped_tasks_immediately != 0 {
+        let clr_imm: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks_immediately) as usize) };
+        clr_imm(ped);
+    }
+    if rvas.fn_clear_ped_tasks_both != 0 {
+        let clr_both: extern "system" fn(u64, u8, u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks_both) as usize) };
+        clr_both(ped, 1, 1);
+    }
+    if rvas.fn_clear_ped_tasks != 0 {
+        let clr: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks) as usize) };
+        clr(ped);
+    }
+}
+
+fn apply_spooner_ped_relationship_state(base: u64, rvas: &RvaTable, ped: u64, mode: u8) {
+    let Some(local_ped) = read_local_ped(base, rvas) else {
+        return;
+    };
+    if ped <= 0x10000 || ped == local_ped {
+        return;
+    }
+    let npc_h = get_entity_script_handle(base, rvas, ped);
+    match classify_spooner_ped_relationship(mode) {
+        SpoonerPedRelationshipMode::Neutral => {
+            if let Ok(mut bgs) = BODYGUARDS.lock() {
+                bgs.retain(|&p| p != ped);
+            }
+            if let Ok(mut atks) = ATTACKERS.lock() {
+                atks.retain(|&p| p != ped);
+            }
+            for &(flag, val) in &[
+                (19, true),   // PCF_KeepWeaponHolsteredUnlessFired
+                (33, false),  // PCF_CanAttackFriendly
+                (77, false),  // PCF_CanAttackNonWantedPlayerAsLaw
+                (96, true),   // PCF_DontBehaveLikeLaw
+                (122, false), // PCF_CowerInsteadOfFlee
+                (128, false), // PCF_AlwaysFlee
+                (150, true),  // PCF_DisableShootingAt
+                (165, true),  // PCF_DisableCounterAttacks
+                (183, false), // PCF_PedIsEnemyToPlayer
+                (193, true),  // PCF_DontAttackPlayerWithoutWantedLevel
+                (227, true),  // PCF_BlockEventMotivationImpacts
+                (232, false), // PCF_TreatDislikeAsHateWhenInCombat
+                (233, false), // PCF_TreatNonFriendlyAsHateWhenInCombat
+                (280, false), // PCF_IsSanctionedShooter
+            ] {
+                set_ped_config_flag(base, rvas, ped, flag, val);
+            }
+            if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+                let set_blk: extern "system" fn(u64, u8) = unsafe {
+                    std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+                };
+                set_blk(ped, 1);
+            }
+            let rel_grp = if rvas.rel_group_companion != 0 {
+                rvas.rel_group_companion
+            } else {
+                rvas.rel_group_player
+            };
+            if let Some(h) = npc_h
+                && rel_grp != 0
+            {
+                if rvas.fn_set_ped_rel_group_hash != 0 {
+                    let set_rel: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_hash) as usize)
+                    };
+                    set_rel(&h, rel_grp);
+                }
+                if rvas.fn_set_ped_rel_group_default != 0 {
+                    let set_def: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_default) as usize)
+                    };
+                    set_def(&h, rel_grp);
+                }
+            }
+            clear_ped_all_tasks_native(base, rvas, ped);
+        }
+        SpoonerPedRelationshipMode::Friendly => {
+            if let Ok(mut atks) = ATTACKERS.lock() {
+                atks.retain(|&p| p != ped);
+            }
+            for &(flag, val) in &[
+                (31, true),   // PCF_KeepRelationshipGroupAfterCleanUp
+                (33, false),  // PCF_CanAttackFriendly
+                (77, false),  // PCF_CanAttackNonWantedPlayerAsLaw
+                (96, true),   // PCF_DontBehaveLikeLaw
+                (122, false), // PCF_CowerInsteadOfFlee
+                (128, false), // PCF_AlwaysFlee
+                (150, false), // PCF_DisableShootingAt
+                (165, false), // PCF_DisableCounterAttacks
+                (183, false), // PCF_PedIsEnemyToPlayer
+                (193, true),  // PCF_DontAttackPlayerWithoutWantedLevel
+                (227, false), // PCF_BlockEventMotivationImpacts
+                (232, false), // PCF_TreatDislikeAsHateWhenInCombat
+                (233, false), // PCF_TreatNonFriendlyAsHateWhenInCombat
+                (464, false), // PCF_CanBeAttackedByFriendlyPed
+            ] {
+                set_ped_config_flag(base, rvas, ped, flag, val);
+            }
+            if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+                let set_blk: extern "system" fn(u64, u8) = unsafe {
+                    std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+                };
+                set_blk(ped, 0);
+            }
+            let rel_grp = select_bodyguard_rel_group(rvas.rel_group_player, rvas.rel_group_companion);
+            if let Some(h) = npc_h
+                && rel_grp != 0
+            {
+                if rvas.fn_set_ped_rel_group_hash != 0 {
+                    let set_rel: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_hash) as usize)
+                    };
+                    set_rel(&h, rel_grp);
+                }
+                if rvas.fn_set_ped_rel_group_default != 0 {
+                    let set_def: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_default) as usize)
+                    };
+                    set_def(&h, rel_grp);
+                }
+            }
+            clear_ped_all_tasks_native(base, rvas, ped);
+        }
+        SpoonerPedRelationshipMode::Hostile => {
+            if let Ok(mut bgs) = BODYGUARDS.lock() {
+                bgs.retain(|&p| p != ped);
+            }
+            if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+                let set_blk: extern "system" fn(u64, u8) = unsafe {
+                    std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+                };
+                set_blk(ped, 0);
+            }
+            for &(flag, val) in &[
+                (19, false),  // PCF_KeepWeaponHolsteredUnlessFired
+                (33, true),   // PCF_CanAttackFriendly
+                (77, true),   // PCF_CanAttackNonWantedPlayerAsLaw
+                (122, false), // PCF_CowerInsteadOfFlee
+                (128, false), // PCF_AlwaysFlee
+                (150, false), // PCF_DisableShootingAt
+                (165, false), // PCF_DisableCounterAttacks
+                (183, true),  // PCF_PedIsEnemyToPlayer
+                (193, false), // PCF_DontAttackPlayerWithoutWantedLevel
+                (227, false), // PCF_BlockEventMotivationImpacts
+                (232, true),  // PCF_TreatDislikeAsHateWhenInCombat
+                (233, true),  // PCF_TreatNonFriendlyAsHateWhenInCombat
+                (280, true),  // PCF_IsSanctionedShooter
+                (347, true),  // PCF_AllowDoorBargingUnderCombat
+                (464, true),  // PCF_CanBeAttackedByFriendlyPed
+            ] {
+                set_ped_config_flag(base, rvas, ped, flag, val);
+            }
+            if let Some(h) = npc_h
+                && rvas.rel_group_hates_player != 0
+            {
+                if rvas.fn_set_ped_rel_group_hash != 0 {
+                    let set_rel: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_hash) as usize)
+                    };
+                    set_rel(&h, rvas.rel_group_hates_player);
+                }
+                if rvas.fn_set_ped_rel_group_default != 0 {
+                    let set_def: extern "system" fn(*const trainer::ScriptHandle, u32) = unsafe {
+                        std::mem::transmute((base + rvas.fn_set_ped_rel_group_default) as usize)
+                    };
+                    set_def(&h, rvas.rel_group_hates_player);
+                }
+            }
+            if let Ok(mut atks) = ATTACKERS.lock()
+                && !atks.contains(&ped)
+            {
+                if atks.len() >= 16 {
+                    atks.remove(0);
+                }
+                atks.push(ped);
+            }
+            let _ = issue_task_combat_ped(base, rvas, ped, local_ped);
+            let defenders: Vec<u64> = BODYGUARDS
+                .lock()
+                .map(|mut v| {
+                    v.retain(|&p| trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, p));
+                    v.clone()
+                })
+                .unwrap_or_default();
+            for bg in defenders {
+                let _ = issue_task_combat_ped(base, rvas, bg, ped);
+            }
+            let cur = LOOP_MASK.load(Ordering::Relaxed);
+            if (cur & LOOP_PED_SQUAD_AI) == 0 {
+                LOOP_MASK.store(cur | LOOP_PED_SQUAD_AI, Ordering::Release);
+            }
+        }
+        SpoonerPedRelationshipMode::Bodyguard => {
+            if let Ok(mut atks) = ATTACKERS.lock() {
+                atks.retain(|&p| p != ped);
+            }
+            if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+                let set_blk: extern "system" fn(u64, u8) = unsafe {
+                    std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+                };
+                set_blk(ped, 0);
+            }
+            apply_bodyguard_loyalty_state(base, rvas, local_ped, ped);
+            let bg_idx = if let Ok(mut bgs) = BODYGUARDS.lock() {
+                if !bgs.contains(&ped) {
+                    if bgs.len() >= 16 {
+                        bgs.remove(0);
+                    }
+                    bgs.push(ped);
+                }
+                bgs.len().saturating_sub(1)
+            } else {
+                0
+            };
+            let first_atk = ATTACKERS
+                .lock()
+                .ok()
+                .and_then(|mut v| {
+                    v.retain(|&p| trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, p));
+                    v.first().copied()
+                });
+            if let Some(atk) = first_atk {
+                let _ = issue_task_combat_ped(base, rvas, ped, atk);
+            } else if rvas.fn_task_guard_pos != 0
+                && let Some(h) = npc_h
+            {
+                let guard: extern "system" fn(*const trainer::ScriptHandle, f32, f32, u8) =
+                    unsafe { std::mem::transmute((base + rvas.fn_task_guard_pos) as usize) };
+                guard(&h, 15.0, 20.0, 1);
+            } else {
+                let side = if bg_idx % 2 == 0 { 1.6 } else { -1.6 }
+                    * (1.0 + (bg_idx / 2) as f32 * 0.5);
+                let _ = issue_task_follow_offset(base, rvas, ped, local_ped, [side, 1.8, 0.0]);
+            }
+            let cur = LOOP_MASK.load(Ordering::Relaxed);
+            if (cur & LOOP_PED_SQUAD_AI) == 0 {
+                LOOP_MASK.store(cur | LOOP_PED_SQUAD_AI, Ordering::Release);
+            }
+        }
+    }
+}
+
+fn pacify_and_disarm_spooner_ped(base: u64, rvas: &RvaTable, ped: u64, _is_preview: bool) {
+    if ped <= 0x10000 {
+        return;
+    }
+    disarm_spooner_ped_now(base, rvas, ped);
+    apply_spooner_ped_relationship_state(base, rvas, ped, 0);
+}
+
 fn spooner_target_ped_give_weapon(base: u64, rvas: &RvaTable, wep_hash: u32) {
     let Some((ptr, kind)) = spooner_live_target_ptr(base, rvas) else {
         return;
     };
-    if kind != 2 || wep_hash == 0 {
+    if kind != 2 {
         return;
     }
-    if let Some(eid) = trainer::safe_read::<u32>((ptr + rvas.ped_entity_id) as usize)
-        && eid != 0
-        && rvas.fn_get_ped_inventory != 0
-    {
-        let get_inv: extern "system" fn(u32) -> u64 =
-            unsafe { std::mem::transmute((base + rvas.fn_get_ped_inventory) as usize) };
-        let inv = get_inv(eid);
-        if inv > 0x10000 {
-            let _ = give_weapons_batch_for_ped(base, rvas, ptr, inv, &[wep_hash], false);
-            let _ = force_equip_weapon_in_hand(base, rvas, ptr, wep_hash);
+    cancel_spooner_ped_disarm_settle(ptr);
+    match classify_spooner_ped_weapon_op(wep_hash) {
+        SpoonerPedWeaponOp::DisarmAll => {
+            disarm_spooner_ped_now(base, rvas, ptr);
+            spooner_refresh_target_props_snapshot(base, rvas, ptr);
+        }
+        SpoonerPedWeaponOp::GiveAndEquip(h) => {
+            set_ped_config_flag(base, rvas, ptr, 150, false);
+            set_ped_config_flag(base, rvas, ptr, 19, false);
+            if let Some(eid) = trainer::safe_read::<u32>((ptr + rvas.ped_entity_id) as usize)
+                && eid != 0
+                && rvas.fn_get_ped_inventory != 0
+            {
+                let get_inv: extern "system" fn(u32) -> u64 =
+                    unsafe { std::mem::transmute((base + rvas.fn_get_ped_inventory) as usize) };
+                let inv = get_inv(eid);
+                if inv > 0x10000 {
+                    let _ = give_weapons_batch_for_ped(base, rvas, ptr, inv, &[h], false);
+                    let _ = force_equip_weapon_in_hand(base, rvas, ptr, h);
+                }
+            }
+            spooner_refresh_target_props_snapshot(base, rvas, ptr);
         }
     }
+}
+
+fn spooner_target_ped_set_relationship(base: u64, rvas: &RvaTable, mode: u8) {
+    let Some((ptr, kind)) = spooner_live_target_ptr(base, rvas) else {
+        return;
+    };
+    if kind != 2 {
+        return;
+    }
+    apply_spooner_ped_relationship_state(base, rvas, ptr, mode);
+    spooner_refresh_target_props_snapshot(base, rvas, ptr);
+}
+
+fn spooner_target_ped_clear_tasks(base: u64, rvas: &RvaTable) {
+    let Some((ptr, kind)) = spooner_live_target_ptr(base, rvas) else {
+        return;
+    };
+    if kind != 2 {
+        return;
+    }
+    if let Ok(mut slot) = PENDING_ANIM.lock()
+        && slot.as_ref().is_some_and(|j| j.ped == ptr)
+    {
+        *slot = None;
+        HAS_PENDING_ANIM.store(false, Ordering::Release);
+    }
+    let was_standing_still = SPOONER_STATE
+        .lock()
+        .ok()
+        .and_then(|s| s.entities.iter().find(|e| e.ptr == ptr).map(|e| e.stand_still))
+        .unwrap_or(false);
+    spooner_update_db_field(ptr, |e| e.stand_still = false);
+    if was_standing_still {
+        if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+            let set_blk: extern "system" fn(u64, u8) = unsafe {
+                std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+            };
+            set_blk(ptr, 0);
+        }
+        if rvas.fn_phys_unfreeze != 0 {
+            let unfreeze: extern "system" fn(u64) =
+                unsafe { std::mem::transmute((base + rvas.fn_phys_unfreeze) as usize) };
+            unfreeze(ptr);
+        }
+    }
+    clear_ped_all_tasks_native(base, rvas, ptr);
+    spooner_refresh_target_props_snapshot(base, rvas, ptr);
+}
+
+fn spooner_target_veh_set_paint(base: u64, rvas: &RvaTable, primary: u8, secondary: u8) {
+    let Some((ptr, kind)) = spooner_live_target_ptr(base, rvas) else {
+        return;
+    };
+    if kind != 1 {
+        return;
+    }
+    let p_id = primary.min(159);
+    let s_id = secondary.min(159);
+    apply_vehicle_body_paint_rgb(base, rvas, ptr, 0, paint_preset_id_to_rgb(p_id), p_id, true);
+    apply_vehicle_body_paint_rgb(base, rvas, ptr, 1, paint_preset_id_to_rgb(s_id), s_id, true);
+    spooner_refresh_target_props_snapshot(base, rvas, ptr);
 }
 
 fn spooner_target_ped_scenario(base: u64, rvas: &RvaTable) {
@@ -55318,6 +57006,12 @@ fn spooner_target_ped_scenario(base: u64, rvas: &RvaTable) {
         return;
     };
     if kind == 2 {
+        if rvas.fn_ped_set_blocking_non_temp_full != 0 {
+            let set_blk: extern "system" fn(u64, u8) = unsafe {
+                std::mem::transmute((base + rvas.fn_ped_set_blocking_non_temp_full) as usize)
+            };
+            set_blk(ptr, 0);
+        }
         let _ = issue_task_use_nearest_scenario(base, rvas, ptr, 25.0);
     }
 }
@@ -55401,44 +57095,372 @@ pub(crate) fn compute_spooner_preview_ground_z(hit_z: f32, bbox_min_z: f32) -> f
     hit_z + lift + 0.02
 }
 
+/// Pure helper (`v4.3.1` Scorty #3): accepts an async-completed Spooner ghost preview entity
+/// ONLY when Spooner cam is still active, a matching model/kind is still wanted, and its monotonic
+/// preview generation matches the live generation (rejecting every stale late-arriving ghost!).
+#[inline]
+pub(crate) fn should_accept_spooner_preview_entity(
+    spooner_cam_active: bool,
+    wanted_kind: u8,
+    wanted_hash64: u64,
+    current_gen: u64,
+    ready_kind: u8,
+    ready_hash64: u64,
+    ready_gen: u64,
+) -> bool {
+    spooner_cam_active
+        && wanted_hash64 != 0
+        && ready_hash64 != 0
+        && ready_gen != 0
+        && ready_gen == current_gen
+        && wanted_kind == ready_kind
+        && wanted_hash64 == ready_hash64
+}
+
+/// Pure helper (`v4.3.1` Scorty #3): drains one pass of an orphan ghost preview deletion queue
+/// using caller-provided `try_delete(ptr, kind) -> bool` (retrying still-live entities up to their
+/// retry budget so zero transparent ghosts ever linger in the world).
+pub(crate) fn drain_orphan_preview_queue_with<F>(
+    queue: &mut Vec<(u64, u8, u8)>,
+    mut try_delete: F,
+) -> usize
+where
+    F: FnMut(u64, u8) -> bool,
+{
+    let mut deleted = 0usize;
+    let mut remaining = Vec::new();
+    for (ptr, kind, retries) in queue.drain(..) {
+        if ptr <= 0x10000 {
+            continue;
+        }
+        if try_delete(ptr, kind) {
+            deleted += 1;
+        } else if retries > 1 {
+            remaining.push((ptr, kind, retries - 1));
+        }
+    }
+    *queue = remaining;
+    deleted
+}
+
+fn is_spooner_preview_request_still_wanted(kind: u8, hash64: u64, req_gen: u64) -> bool {
+    let cam_active = SPOONER_CAM_ACTIVE.load(Ordering::Acquire);
+    let cur_gen = SPOONER_PREVIEW_GEN.load(Ordering::Acquire);
+    let g = SPOONER_PREVIEW_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    should_accept_spooner_preview_entity(
+        cam_active,
+        g.wanted_kind,
+        g.wanted_hash64,
+        cur_gen,
+        kind,
+        hash64,
+        req_gen,
+    )
+}
+
+fn enqueue_spooner_orphan_preview_delete(ptr: u64, kind: u8) {
+    if ptr <= 0x10000 {
+        return;
+    }
+    let mut q = SPOONER_ORPHAN_PREVIEW_DELETE_QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !q.iter().any(|&(p, _, _)| p == ptr) {
+        if q.len() >= 64 {
+            q.remove(0);
+        }
+        q.push((ptr, kind, 20));
+    }
+    HAS_SPOONER_ORPHAN_PREVIEW.store(true, Ordering::Release);
+}
+
+/// Pure `v4.3.1` (`#1907` / `#1908` Blocker #1) entity destructor router:
+/// - Vehicles (`kind == 1` or live in `vehicle_pool`) -> `VehicleSafe` (`destroy_vehicle_safe`)
+/// - Peds (`kind == 2` or live in `ped_pool`) -> `PedDeferred` (`fn_destroy_ped_deferred` — NEVER `fn_destroy_entity`!)
+/// - Objects (live in `object_pool` and not vehicle/ped) -> `ObjectDestroyEntity` (`fn_destroy_entity`)
+/// - Dead/unknown -> `Skip`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpoonerEntityDestroyRoute {
+    VehicleSafe,
+    PedDeferred,
+    ObjectDestroyEntity,
+    Skip,
+}
+
+#[inline]
+pub(crate) fn select_spooner_entity_destroy_route(
+    kind_hint: u8,
+    in_veh_pool: bool,
+    in_ped_pool: bool,
+    in_obj_pool: bool,
+) -> SpoonerEntityDestroyRoute {
+    if in_veh_pool || (kind_hint == 1 && !in_ped_pool && !in_obj_pool) {
+        SpoonerEntityDestroyRoute::VehicleSafe
+    } else if in_ped_pool || (kind_hint == 2 && !in_obj_pool) {
+        SpoonerEntityDestroyRoute::PedDeferred
+    } else if in_obj_pool && kind_hint != 1 && kind_hint != 2 {
+        SpoonerEntityDestroyRoute::ObjectDestroyEntity
+    } else {
+        SpoonerEntityDestroyRoute::Skip
+    }
+}
+
+/// Returns `true` when `ped` is already queued for engine deferred destruction (`[comp + 0x14] & 3 != 0`)
+/// or its ECS ped component (`fn_get_ped_player_comp`) is missing/torn down (so calling `fn_destroy_ped_deferred`
+/// would dereference NULL+0x14!).
+fn is_ped_destroying_or_missing_ecs_comp(base: u64, rvas: &RvaTable, ped: u64) -> bool {
+    let Some(ent_id) = trainer::safe_read::<u32>((ped + rvas.ped_entity_id) as usize) else {
+        return true;
+    };
+    if ent_id == 0 {
+        return true;
+    }
+    if rvas.fn_get_ped_player_comp != 0 {
+        let get_comp: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_ped_player_comp) as usize) };
+        let comp = get_comp(ent_id);
+        if comp <= 0x10000 {
+            return true;
+        }
+        let flags_14 = trainer::safe_read::<u32>((comp + 0x14) as usize).unwrap_or(0);
+        if (flags_14 & 3) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Destroys a non-player `CPed*` strictly via `rvas.fn_destroy_ped_deferred(ped)` (NEVER `fn_destroy_entity`!),
+/// clearing active tasks and detaching from any vehicle first, and guarding against missing/already-destroying
+/// ECS ped components (`0xC0000005` write `0x14` crash guard!). Returns `true` once gone or safely queued.
+fn destroy_ped_deferred_safe(base: u64, rvas: &RvaTable, ped: u64) -> bool {
+    let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+    let stashed = STASHED_ORIG_PROTAG_PED.load(Ordering::Acquire);
+    if ped <= 0x10000 || ped == local_ped || ped == stashed {
+        return true;
+    }
+    if !trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ped) {
+        return true;
+    }
+    if is_ped_destroying_or_missing_ecs_comp(base, rvas, ped) {
+        return true;
+    }
+    if rvas.fn_clear_ped_tasks_immediately != 0 {
+        let clr_imm: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_clear_ped_tasks_immediately) as usize) };
+        clr_imm(ped);
+    }
+    if read_ped_vehicle_ptr(base, rvas, ped).is_some() {
+        detach_ped_from_vehicle(base, rvas, ped);
+    }
+    if rvas.fn_destroy_ped_deferred != 0 {
+        let destroy_ped: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_destroy_ped_deferred) as usize) };
+        destroy_ped(ped);
+        return true;
+    }
+    false
+}
+
+/// Pool-safe entity destructor shared by all Spooner deletion and ghost-preview cleanup paths:
+/// - Vehicles -> `destroy_vehicle_safe`
+/// - Peds -> `destroy_ped_deferred_safe` (NEVER `fn_destroy_entity`!)
+/// - Objects -> `fn_destroy_entity(ptr, 0)` ONLY when confirmed live in `object_pool`.
+fn destroy_spooner_entity_by_kind_safe(
+    base: u64,
+    rvas: &RvaTable,
+    ptr: u64,
+    kind_hint: u8,
+) -> bool {
+    let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+    let cur_veh = read_current_vehicle(base, rvas).unwrap_or(0);
+    let stashed = STASHED_ORIG_PROTAG_PED.load(Ordering::Acquire);
+    if ptr <= 0x10000 || ptr == local_ped || ptr == cur_veh || ptr == stashed {
+        return true;
+    }
+    let in_veh = trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ptr);
+    let in_ped = trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ptr);
+    let in_obj = trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, ptr);
+    match select_spooner_entity_destroy_route(kind_hint, in_veh, in_ped, in_obj) {
+        SpoonerEntityDestroyRoute::VehicleSafe => {
+            if !in_veh {
+                return true;
+            }
+            let _ = destroy_vehicle_safe(base, rvas, ptr);
+            !trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ptr)
+        }
+        SpoonerEntityDestroyRoute::PedDeferred => destroy_ped_deferred_safe(base, rvas, ptr),
+        SpoonerEntityDestroyRoute::ObjectDestroyEntity => {
+            if !in_obj {
+                return true;
+            }
+            if rvas.fn_destroy_entity != 0 {
+                let destroy: extern "system" fn(u64, u8) =
+                    unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
+                destroy(ptr, 0);
+            }
+            !trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, ptr)
+        }
+        SpoonerEntityDestroyRoute::Skip => true,
+    }
+}
+
+/// Deterministically neutralizes a Spooner preview ghost (invisible + zero alpha + zero collision +
+/// frozen + warped underground `z = -500.0`) and deletes it via the pool-safe destructor
+/// (`Vehicle -> destroy_vehicle_safe`, `Ped -> destroy_ped_deferred_safe`, `Object -> fn_destroy_entity`).
+/// Returns `true` once the entity is gone or safely queued for deferred destruction.
+fn hide_and_delete_spooner_preview_entity(
+    base: u64,
+    rvas: &RvaTable,
+    ptr: u64,
+    kind: u8,
+) -> bool {
+    if ptr <= 0x10000 {
+        return true;
+    }
+    let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+    let cur_veh = read_current_vehicle(base, rvas).unwrap_or(0);
+    if ptr == local_ped || ptr == cur_veh {
+        return true;
+    }
+    let in_veh = trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ptr);
+    let in_ped = trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ptr);
+    let in_obj = trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, ptr);
+    if !in_veh && !in_ped && !in_obj {
+        return true;
+    }
+    if in_ped && is_ped_destroying_or_missing_ecs_comp(base, rvas, ptr) {
+        return true;
+    }
+    apply_entity_visible_native(base, rvas, ptr, false);
+    apply_entity_alpha_value(base, rvas, ptr, 0);
+    apply_entity_collision_native(base, rvas, ptr, false);
+    if rvas.fn_phys_freeze != 0 {
+        let freeze: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_phys_freeze) as usize) };
+        freeze(ptr);
+    }
+    let _ = write_entity_matrix_3d_safe(
+        base,
+        rvas,
+        ptr,
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -500.0],
+    );
+    destroy_spooner_entity_by_kind_safe(base, rvas, ptr, kind)
+}
+
+fn drain_spooner_orphan_preview_queue(base: u64, rvas: &RvaTable) {
+    let mut entries = {
+        let mut q = SPOONER_ORPHAN_PREVIEW_DELETE_QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() {
+            HAS_SPOONER_ORPHAN_PREVIEW.store(false, Ordering::Release);
+            return;
+        }
+        std::mem::take(&mut *q)
+    };
+    let _ = drain_orphan_preview_queue_with(&mut entries, |ptr, kind| {
+        hide_and_delete_spooner_preview_entity(base, rvas, ptr, kind)
+    });
+    let mut q = SPOONER_ORPHAN_PREVIEW_DELETE_QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for item in entries {
+        if !q.iter().any(|&(p, _, _)| p == item.0) {
+            q.push(item);
+        }
+    }
+    HAS_SPOONER_ORPHAN_PREVIEW.store(!q.is_empty(), Ordering::Release);
+}
+
 fn destroy_spooner_preview_now(base: u64, rvas: &RvaTable) {
-    let (ptr, kind) = if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
+    let (ptr, kind) = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let p = g.active_ptr;
         let k = g.active_kind;
         g.active_ptr = 0;
+        g.active_kind = 0;
         g.active_hash64 = 0;
+        g.in_flight_kind = 0;
         g.in_flight_hash64 = 0;
+        g.in_flight_gen = 0;
         (p, k)
-    } else {
-        (0, 0)
     };
     SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
-    if ptr > 0x10000 {
-        if kind == 1 || trainer::is_entity_live_in_pool(base, rvas, rvas.vehicle_pool, ptr) {
-            let _ = destroy_vehicle_safe(base, rvas, ptr);
-        } else if rvas.fn_destroy_entity != 0 && classify_live_entity_kind(base, rvas, ptr).is_some() {
-            let destroy: extern "system" fn(u64, u8) =
-                unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-            destroy(ptr, 0);
-        }
+    SPOONER_PREVIEW_PROP_PENDING_GEN.store(0, Ordering::Release);
+    SPOONER_PREVIEW_PED_PENDING_GEN.store(0, Ordering::Release);
+    if ptr > 0x10000 && !hide_and_delete_spooner_preview_entity(base, rvas, ptr, kind) {
+        enqueue_spooner_orphan_preview_delete(ptr, kind);
+    }
+}
+
+fn clear_and_destroy_spooner_preview(base: u64, rvas: &RvaTable) {
+    SPOONER_PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
+    let (ptr, kind) = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let p = g.active_ptr;
+        let k = g.active_kind;
+        g.wanted_kind = 0;
+        g.wanted_hash64 = 0;
+        g.in_flight_kind = 0;
+        g.in_flight_hash64 = 0;
+        g.in_flight_gen = 0;
+        g.active_ptr = 0;
+        g.active_kind = 0;
+        g.active_hash64 = 0;
+        (p, k)
+    };
+    SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
+    SPOONER_PREVIEW_PROP_PENDING_GEN.store(0, Ordering::Release);
+    SPOONER_PREVIEW_PED_PENDING_GEN.store(0, Ordering::Release);
+    HAS_SPOONER_PREVIEW_WORK.store(false, Ordering::Release);
+    if ptr > 0x10000 && !hide_and_delete_spooner_preview_entity(base, rvas, ptr, kind) {
+        enqueue_spooner_orphan_preview_delete(ptr, kind);
     }
 }
 
 fn spooner_set_spawn_preview(base: u64, rvas: &RvaTable, kind: u8, hash64: u64) {
-    if hash64 == 0 {
-        if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
-            g.wanted_hash64 = 0;
-            g.wanted_kind = 0;
-        }
-        destroy_spooner_preview_now(base, rvas);
-        HAS_SPOONER_PREVIEW_WORK.store(false, Ordering::Release);
+    if hash64 == 0 || !SPOONER_CAM_ACTIVE.load(Ordering::Acquire) {
+        clear_and_destroy_spooner_preview(base, rvas);
         return;
     }
-    if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
+    let old_preview = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if g.wanted_kind != kind || g.wanted_hash64 != hash64 {
+            SPOONER_PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
             g.wanted_kind = kind;
             g.wanted_hash64 = hash64;
+            g.in_flight_kind = 0;
+            g.in_flight_hash64 = 0;
+            g.in_flight_gen = 0;
             g.last_req_ms = mono_now_ms();
+            let old = (g.active_ptr, g.active_kind);
+            g.active_ptr = 0;
+            g.active_kind = 0;
+            g.active_hash64 = 0;
+            Some(old)
+        } else {
+            None
+        }
+    };
+    if let Some((old_ptr, old_kind)) = old_preview {
+        SPOONER_PREVIEW_PROP_PENDING.store(0, Ordering::Release);
+        SPOONER_PREVIEW_PROP_PENDING_GEN.store(0, Ordering::Release);
+        SPOONER_PREVIEW_PED_PENDING_GEN.store(0, Ordering::Release);
+        if old_ptr > 0x10000 && !hide_and_delete_spooner_preview_entity(base, rvas, old_ptr, old_kind) {
+            enqueue_spooner_orphan_preview_delete(old_ptr, old_kind);
         }
     }
     HAS_SPOONER_PREVIEW_WORK.store(true, Ordering::Release);
@@ -55448,9 +57470,10 @@ fn spooner_rotate_spawn_preview(dyaw_deg: f32) {
     if !dyaw_deg.is_finite() {
         return;
     }
-    if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
-        g.yaw_deg = (g.yaw_deg + dyaw_deg).rem_euclid(360.0);
-    }
+    let mut g = SPOONER_PREVIEW_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    g.yaw_deg = (g.yaw_deg + dyaw_deg).rem_euclid(360.0);
 }
 
 fn compute_spooner_preview_target_pos(base: u64, rvas: &RvaTable, bbox_min_z: f32) -> [f32; 3] {
@@ -55476,25 +57499,51 @@ fn apply_spooner_preview_entity_ready(
     kind: u8,
     hash64: u64,
     ptr: u64,
+    ready_gen: u64,
 ) {
-    let still_wanted = SPOONER_PREVIEW_STATE
-        .try_lock()
-        .is_ok_and(|g| g.wanted_kind == kind && g.wanted_hash64 == hash64);
+    let cam_active = SPOONER_CAM_ACTIVE.load(Ordering::Acquire);
+    let cur_gen = SPOONER_PREVIEW_GEN.load(Ordering::Acquire);
+    let (still_wanted, yaw, old_preview) = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ok = should_accept_spooner_preview_entity(
+            cam_active,
+            g.wanted_kind,
+            g.wanted_hash64,
+            cur_gen,
+            kind,
+            hash64,
+            ready_gen,
+        );
+        if ok {
+            let old = if g.active_ptr > 0x10000 && g.active_ptr != ptr {
+                Some((g.active_ptr, g.active_kind))
+            } else {
+                None
+            };
+            g.active_ptr = 0;
+            g.active_kind = 0;
+            g.active_hash64 = 0;
+            (true, g.yaw_deg, old)
+        } else {
+            (false, 0.0, None)
+        }
+    };
     if !still_wanted {
-        if kind == 1 {
-            let _ = destroy_vehicle_safe(base, rvas, ptr);
-        } else if rvas.fn_destroy_entity != 0 {
-            let destroy: extern "system" fn(u64, u8) =
-                unsafe { std::mem::transmute((base + rvas.fn_destroy_entity) as usize) };
-            destroy(ptr, 0);
+        if !hide_and_delete_spooner_preview_entity(base, rvas, ptr, kind) {
+            enqueue_spooner_orphan_preview_delete(ptr, kind);
         }
         return;
     }
-    destroy_spooner_preview_now(base, rvas);
-    let yaw = SPOONER_PREVIEW_STATE
-        .try_lock()
-        .map(|g| g.yaw_deg)
-        .unwrap_or(0.0);
+    if let Some((old_ptr, old_kind)) = old_preview
+        && !hide_and_delete_spooner_preview_entity(base, rvas, old_ptr, old_kind)
+    {
+        enqueue_spooner_orphan_preview_delete(old_ptr, old_kind);
+    }
+    if kind == 2 {
+        pacify_and_disarm_spooner_ped(base, rvas, ptr, true);
+    }
     let (bmin, _) = read_entity_model_bounds(ptr);
     let pos = compute_spooner_preview_target_pos(base, rvas, bmin[2]);
     let (r, f, u) = spooner_basis_from_ypr(yaw, 0.0, 0.0);
@@ -55502,32 +57551,57 @@ fn apply_spooner_preview_entity_ready(
     let _ = apply_spooner_entity_props_direct(
         base, rvas, ptr, kind, false, true, true, true, true, false, false, 175,
     );
-    if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
-        g.active_kind = kind;
-        g.active_hash64 = hash64;
-        g.active_ptr = ptr;
-        g.in_flight_hash64 = 0;
+    let accepted_final = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ok = should_accept_spooner_preview_entity(
+            SPOONER_CAM_ACTIVE.load(Ordering::Acquire),
+            g.wanted_kind,
+            g.wanted_hash64,
+            SPOONER_PREVIEW_GEN.load(Ordering::Acquire),
+            kind,
+            hash64,
+            ready_gen,
+        );
+        if ok {
+            g.active_kind = kind;
+            g.active_hash64 = hash64;
+            g.active_ptr = ptr;
+            g.in_flight_kind = 0;
+            g.in_flight_hash64 = 0;
+            g.in_flight_gen = 0;
+        }
+        ok
+    };
+    if !accepted_final && !hide_and_delete_spooner_preview_entity(base, rvas, ptr, kind) {
+        enqueue_spooner_orphan_preview_delete(ptr, kind);
     }
 }
 
 fn spooner_commit_spawn_preview(base: u64, rvas: &RvaTable) {
-    let active = if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
+    let active = {
+        let mut g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let p = g.active_ptr;
         let k = g.active_kind;
         let h = g.active_hash64;
         let yaw = g.yaw_deg;
         if p > 0x10000 {
+            SPOONER_PREVIEW_GEN.fetch_add(1, Ordering::AcqRel);
             g.active_ptr = 0;
+            g.active_kind = 0;
             g.active_hash64 = 0;
+            g.in_flight_kind = 0;
             g.in_flight_hash64 = 0;
+            g.in_flight_gen = 0;
             // Keep `wanted_hash64` so user can stamp multiple copies or close menu to stop!
             g.last_req_ms = mono_now_ms();
             Some((p, k, h, yaw))
         } else {
             None
         }
-    } else {
-        None
     };
     let Some((ptr, kind, hash64, yaw)) = active else {
         return;
@@ -55545,6 +57619,9 @@ fn spooner_commit_spawn_preview(base: u64, rvas: &RvaTable) {
     );
     if kind == 1 {
         promote_and_track_spawned_vehicle(base, rvas, ptr);
+    } else if kind == 2 {
+        pacify_and_disarm_spooner_ped(base, rvas, ptr, false);
+        schedule_spooner_ped_disarm_settle(ptr);
     }
     spooner_register_entity_full(
         ptr,
@@ -55568,15 +57645,14 @@ fn spooner_commit_spawn_preview(base: u64, rvas: &RvaTable) {
 }
 
 fn step_spooner_spawn_preview(base: u64, rvas: &RvaTable) {
-    let snap = match SPOONER_PREVIEW_STATE.try_lock() {
-        Ok(g) => *g,
-        Err(_) => return,
+    let snap = {
+        let g = SPOONER_PREVIEW_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *g
     };
-    if snap.wanted_hash64 == 0 {
-        if snap.active_ptr != 0 {
-            destroy_spooner_preview_now(base, rvas);
-        }
-        HAS_SPOONER_PREVIEW_WORK.store(false, Ordering::Release);
+    if !SPOONER_CAM_ACTIVE.load(Ordering::Acquire) || snap.wanted_hash64 == 0 {
+        clear_and_destroy_spooner_preview(base, rvas);
         return;
     }
     let active_live = snap.active_ptr > 0x10000
@@ -55588,43 +57664,73 @@ fn step_spooner_spawn_preview(base: u64, rvas: &RvaTable) {
         let _ = write_entity_matrix_3d_safe(base, rvas, snap.active_ptr, r, f, u, pos);
         return;
     }
-    if active_live {
+    if active_live || snap.active_ptr > 0x10000 {
         destroy_spooner_preview_now(base, rvas);
     }
     let now_ms = mono_now_ms();
     if now_ms.saturating_sub(snap.last_req_ms) < 220 {
         return;
     }
-    if snap.in_flight_hash64 == snap.wanted_hash64 && snap.in_flight_kind == snap.wanted_kind {
+    let cur_gen = SPOONER_PREVIEW_GEN.load(Ordering::Acquire);
+    if snap.in_flight_hash64 == snap.wanted_hash64
+        && snap.in_flight_kind == snap.wanted_kind
+        && snap.in_flight_gen == cur_gen
+    {
         return;
-    }
-    if let Ok(mut g) = SPOONER_PREVIEW_STATE.try_lock() {
-        g.in_flight_kind = snap.wanted_kind;
-        g.in_flight_hash64 = snap.wanted_hash64;
-        g.last_req_ms = now_ms;
     }
     match snap.wanted_kind {
         1 => {
-            if !HAS_PENDING_SPAWN.load(Ordering::Relaxed) && !HAS_PENDING_VEH_DROP.load(Ordering::Relaxed) {
+            if !HAS_PENDING_SPAWN.load(Ordering::Relaxed)
+                && !HAS_PENDING_VEH_DROP.load(Ordering::Relaxed)
+            {
+                {
+                    let mut g = SPOONER_PREVIEW_STATE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    g.in_flight_kind = snap.wanted_kind;
+                    g.in_flight_hash64 = snap.wanted_hash64;
+                    g.in_flight_gen = cur_gen;
+                    g.last_req_ms = now_ms;
+                }
                 start_vehicle_spawn_ex(
                     base,
                     rvas,
                     snap.wanted_hash64,
                     true,
                     false,
-                    Some(VehPostSpawn::SpoonerPreview(snap.wanted_hash64)),
+                    Some(VehPostSpawn::SpoonerPreview(snap.wanted_hash64, cur_gen)),
                 );
             }
         }
         2 => {
             if !HAS_PENDING_PED.load(Ordering::Relaxed) {
+                {
+                    let mut g = SPOONER_PREVIEW_STATE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    g.in_flight_kind = snap.wanted_kind;
+                    g.in_flight_hash64 = snap.wanted_hash64;
+                    g.in_flight_gen = cur_gen;
+                    g.last_req_ms = now_ms;
+                }
+                SPOONER_PREVIEW_PED_PENDING_GEN.store(cur_gen, Ordering::Release);
                 start_ped_spawn_full(base, rvas, snap.wanted_hash64, 10, 0, true, false, None, None);
             }
         }
         _ => {
             let mid = resolve_model_id_any(base, rvas, snap.wanted_hash64);
             if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                {
+                    let mut g = SPOONER_PREVIEW_STATE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    g.in_flight_kind = snap.wanted_kind;
+                    g.in_flight_hash64 = snap.wanted_hash64;
+                    g.in_flight_gen = cur_gen;
+                    g.last_req_ms = now_ms;
+                }
                 SPOONER_PREVIEW_PROP_PENDING.store(snap.wanted_hash64, Ordering::Release);
+                SPOONER_PREVIEW_PROP_PENDING_GEN.store(cur_gen, Ordering::Release);
                 let pos = compute_spooner_preview_target_pos(base, rvas, 0.0);
                 finish_prop_spawn_at_ex(
                     base,
@@ -55661,6 +57767,7 @@ fn spooner_spawn_vehicle_placed(
     gravity: bool,
     alpha: u8,
 ) {
+    clear_and_destroy_spooner_preview(base, rvas);
     let ypr = spooner_ypr_from_basis(right, forward, up);
     start_vehicle_spawn_ex(
         base,
@@ -55702,6 +57809,7 @@ fn spooner_spawn_ped_placed(
     collision: bool,
     alpha: u8,
 ) {
+    clear_and_destroy_spooner_preview(base, rvas);
     if let Ok(mut slot) = SPOONER_PENDING_PED_PLACEMENT.lock() {
         *slot = Some(SpoonerPedPlacement {
             pos,
@@ -56180,6 +58288,7 @@ fn step_extended_loops_v11(base: u64, rvas: &RvaTable, ex: u64, tick: u64, menu_
     // 12. Vehicle Slipstream Draft Boost (surges forward when drafting closely behind traffic!)
     if (ex & LOOP_EX_VEH_SLIPSTREAM) != 0 && !menu_open && input_accel_held() && tick % 3 == 0
         && let Some(veh) = read_current_vehicle(base, rvas)
+        && vehicle_supports_tire_grip(veh, rvas)
         && let Some((_, fwd, _, vpos)) = trainer::read_entity_basis_and_pos(veh, rvas)
     {
         let len = fwd[0].hypot(fwd[1]).max(0.001);
@@ -64923,7 +67032,8 @@ fn is_real_active_mission_running(base: u64, rvas: &RvaTable) -> bool {
     let captured = BASELINE_MISSION_CAPTURED.load(Ordering::Relaxed);
     let baseline = BASELINE_SAVED_MISSION_STAT_HASH.load(Ordering::Relaxed);
     let has_thread = DIAG_W5_LAST_THREAD_ID.load(Ordering::Relaxed) != 0;
-    let replay_on = (DIAG_W5_REPLAY_FLAGS.load(Ordering::Relaxed) & 1) != 0;
+    let replay_on = (DIAG_W5_REPLAY_FLAGS.load(Ordering::Relaxed) & 1) != 0
+        || is_in_mission_replay_sandbox(base, rvas);
     evaluate_real_active_mission(
         native_mission_flag,
         replay_on,
@@ -65676,6 +67786,8 @@ fn enqueue_mission_ui_replay(
         let stage = MissionUiReplayStage::PreClean {
             ticks: 0,
             quit_sent: false,
+            exiting_replay: false,
+            post_exit_settle: 0,
         };
         DIAG_W5_REPLAY_STAGE.store(stage.code(), Ordering::Relaxed);
         *g = Some(PendingMissionUiReplay {
@@ -65955,16 +68067,19 @@ impl Drop for VmThreadScopeGuard {
     }
 }
 
-/// Scans `g_scr_threads` for the active main story script thread (`script_hash == script_hash_main`,
-/// `state` not in `4..=7`).
-fn find_main_story_script_thread(
+/// Collects ALL active main story script threads (`script_hash == script_hash_main`, `state` not
+/// in `4..=7`) from `g_scr_threads` (during Replay transitions more than one may coexist!).
+fn collect_main_story_script_threads(
     base: u64,
     rvas: &RvaTable,
     reader: &mut trainer::FastSafeReader,
-) -> Option<u64> {
-    let arr_ptr = reader.read::<u64>((base + rvas.g_scr_threads) as usize)?;
+) -> Vec<u64> {
+    let mut out = Vec::with_capacity(2);
+    let Some(arr_ptr) = reader.read::<u64>((base + rvas.g_scr_threads) as usize) else {
+        return out;
+    };
     if arr_ptr <= 0x10000 {
-        return None;
+        return out;
     }
     let arr_cnt = reader
         .read::<u16>((base + rvas.g_scr_threads + 8) as usize)
@@ -65985,11 +68100,23 @@ fn find_main_story_script_thread(
         let state = reader
             .read::<u8>((tptr + rvas.scr_thread_state) as usize)
             .unwrap_or(0xFF);
-        if !(4..=7).contains(&state) {
-            return Some(tptr);
+        if !(4..=7).contains(&state) && !out.contains(&tptr) {
+            out.push(tptr);
         }
     }
-    None
+    out
+}
+
+/// Scans `g_scr_threads` for the active main story script thread (`script_hash == script_hash_main`,
+/// `state` not in `4..=7`).
+fn find_main_story_script_thread(
+    base: u64,
+    rvas: &RvaTable,
+    reader: &mut trainer::FastSafeReader,
+) -> Option<u64> {
+    collect_main_story_script_threads(base, rvas, reader)
+        .into_iter()
+        .next()
 }
 
 /// Resolves `(imp01_prog, imp03_prog)` from the main story program's 24-byte import table.
@@ -66083,15 +68210,108 @@ fn resolve_canonical_scr_type(
     Some(raw_type)
 }
 
+/// Engine-native GameMode key for Free Roam (`Story000` with `is_newgame = 0`, NEVER `"&NEWGAME"`!).
+const GAME_MODE_KEY_STORY000: u32 = 0x1de0_5eb0;
+const PRECLEAN_FREE_ROAM_QUIT_MAX_TICKS: u32 = 45;
+const PRECLEAN_REPLAY_EXIT_MAX_TICKS: u32 = 900;
+const PRECLEAN_REPLAY_POST_EXIT_SETTLE_TICKS: u16 = 30;
+
+/// Pure `v4.3.1` (`#1882` / `#1883`) guard: `CGameModeMgr::m_returnUrl` MUST start with `"amer"`
+/// (`"americas://Story000/..."`) before calling `MarkGameModeForExit`, otherwise an empty return URL
+/// drops the session to the Landing Page instead of returning to Free Roam!
+#[inline]
+pub(crate) fn is_valid_game_mode_return_url_prefix(prefix_le: u32) -> bool {
+    prefix_le == u32::from_le_bytes(*b"amer")
+}
+
+/// Pure `v4.3.1` (`#1882` / `#1883`) Replay Sandbox exit strategy selector:
+/// returns `1` (`MarkGameModeForExit`) ONLY when `m_returnUrl` is valid (`"amer..."`),
+/// `2` (`LaunchGameMode(0x1de05eb0)`) fallback otherwise, or `0` if neither RVA is loaded.
+#[inline]
+pub(crate) fn select_replay_sandbox_exit_method(
+    ret_url_ptr: u64,
+    ret_url_prefix_le: u32,
+    has_mark_exit_fn: bool,
+    has_launch_mode_fn: bool,
+) -> u8 {
+    if has_mark_exit_fn
+        && ret_url_ptr > 0x10000
+        && is_valid_game_mode_return_url_prefix(ret_url_prefix_le)
+    {
+        1
+    } else if has_launch_mode_fn {
+        2
+    } else {
+        0
+    }
+}
+
+/// Pure `v4.3.1` (`#1882` / `#1883`) `PreClean` wait budget: `900` pause-safe ticks (~15 s) when
+/// exiting a Replay Sandbox session so the fresh Free Roam session boots (`[mrs+0x08] == 0`), vs
+/// `45` ticks for standard Free Roam pause-quit.
+#[inline]
+pub(crate) fn preclean_wait_budget_ticks(exiting_replay: bool) -> u32 {
+    if exiting_replay {
+        PRECLEAN_REPLAY_EXIT_MAX_TICKS
+    } else {
+        PRECLEAN_FREE_ROAM_QUIT_MAX_TICKS
+    }
+}
+
+/// Pure `v4.3.1` (`#1882` / `#1883`) `g_mission_replay_mgr` pointer dereference helper:
+/// `g_mission_replay_mgr` (`0x09e24d98`) holds a `CMissionReplayMgr*` pointer (NOT an inline struct!).
+#[inline]
+pub(crate) fn resolve_mission_replay_mgr_ptr(
+    base: u64,
+    g_mission_replay_mgr_rva: u64,
+    read_u64: impl FnOnce(u64) -> Option<u64>,
+) -> Option<u64> {
+    if base <= 0x10000 || g_mission_replay_mgr_rva == 0 {
+        return None;
+    }
+    read_u64(base.wrapping_add(g_mission_replay_mgr_rva)).filter(|&p| p > 0x10000)
+}
+
+/// Pure `v4.3.1` (`#1908` Blocker #2): confirms Replay Sandbox entry inside `VerifyAndCleanup`
+/// when ANY of replay flags bit 0, matched active mission hash, OR live VM-switched
+/// `MissionReplayService::m_isInReplay != 0` (`is_in_replay_sandbox`) is true!
+#[inline]
+pub(crate) fn is_mission_replay_entry_confirmed(
+    replay_flags: u32,
+    active_matched: bool,
+    is_in_replay_sandbox: bool,
+) -> bool {
+    (replay_flags & 1) != 0 || active_matched || is_in_replay_sandbox
+}
+
+/// Appends one `[MENYOO-MISSION]` diagnostic line directly to `menyooStuff/menyoo_proxy.log` under
+/// `#[cfg(feature = "live-verify")]` so live 4K verification runs capture replay probe/exit receipts.
+#[cfg(feature = "live-verify")]
+fn log_mission_live_verify_line(line: &str) {
+    let stuff = crate::config::resolve_stuff_dir();
+    let _ = std::fs::create_dir_all(&stuff);
+    let path = stuff.join("menyoo_proxy.log");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
 /// Walks the main story thread's live steady-state tick delegate -> frozen `ServiceContainer` array
-/// to locate the permanent live `MissionReplayService*` matching `expected_mrs_type`.
-fn walk_live_mission_replay_service(
+/// to locate the permanent live `MissionReplayService*` matching `expected_mrs_type`, returning
+/// `Ok((mrs_ptr, is_in_replay))` where `is_in_replay = *(u8*)(mrs_ptr + 0x08)`.
+fn probe_live_mission_replay_service(
     base: u64,
     rvas: &RvaTable,
     story_thread: u64,
     expected_mrs_type: u64,
     reader: &mut trainer::FastSafeReader,
-) -> Result<u64, u32> {
+) -> Result<(u64, u8), u32> {
     let Some(tick_handle) = reader.read::<u32>((story_thread + rvas.scr_thread_tick_cb_handle) as usize) else {
         return Err(6);
     };
@@ -66147,13 +68367,227 @@ fn walk_live_mission_replay_service(
         }
         if reader.read::<u64>(svc as usize) == Some(expected_mrs_type) {
             DIAG_W5_MRS_FOUND.store(true, Ordering::Relaxed);
-            if reader.read::<u8>((svc + 0x08) as usize) != Some(0) {
-                return Err(8);
-            }
-            return Ok(svc);
+            let is_in_replay = reader.read::<u8>((svc + 0x08) as usize).unwrap_or(0);
+            return Ok((svc, is_in_replay));
         }
     }
     Err(7)
+}
+
+/// Standalone VM-switched, GC-scoped read-only probe returning `Ok((mrs_ptr, is_in_replay))` across
+/// ALL active `script_hash_main` threads (`v4.3.1` `#1908` Blocker #2: `fn_scr_gc_handle_resolve`
+/// checks the active TLS VM thread flag set by `switch_vm`, so `VmThreadScopeGuard` is mandatory!).
+/// Prefers any thread reporting `is_in_replay != 0` when multiple threads coexist during transitions.
+fn probe_live_mission_replay_service_standalone(
+    base: u64,
+    rvas: &RvaTable,
+) -> Result<(u64, u8), u32> {
+    if base <= 0x10000 || !has_schema_v30_direct_replay(rvas) {
+        return Err(1);
+    }
+    let mut reader = trainer::FastSafeReader::new();
+    let threads = collect_main_story_script_threads(base, rvas, &mut reader);
+    if threads.is_empty() {
+        return Err(2);
+    }
+    let enter_gc: extern "system" fn(*mut [u32; 2], u32) =
+        unsafe { std::mem::transmute((base + rvas.fn_scr_gc_scope_enter) as usize) };
+    let exit_gc: extern "system" fn(*mut [u32; 2]) =
+        unsafe { std::mem::transmute((base + rvas.fn_scr_gc_scope_exit) as usize) };
+    let switch_vm: extern "system" fn(u64, *mut std::ffi::c_void, *mut u8, u8, u8) =
+        unsafe { std::mem::transmute((base + rvas.fn_scr_vm_switch_thread) as usize) };
+    let restore_vm: extern "system" fn(*mut u8) =
+        unsafe { std::mem::transmute((base + rvas.fn_scr_vm_restore_thread) as usize) };
+
+    let mut first_ok: Option<(u64, u8)> = None;
+    let mut last_err: u32 = 3;
+    for tptr in threads {
+        let Some((imp01_prog, _)) = resolve_story_import_progs(rvas, tptr, &mut reader) else {
+            last_err = 3;
+            continue;
+        };
+        let Some(expected_mrs_type) = resolve_canonical_scr_type(base, rvas, imp01_prog, &mut reader) else {
+            last_err = 4;
+            continue;
+        };
+        let mut scope = VmThreadScopeGuard {
+            gc_guard: Box::new([0u32; 2]),
+            vm_ctx: Box::new(VmCtxBuf([0u8; 0x68])),
+            switched: false,
+            restore_fn: restore_vm,
+            gc_exit_fn: exit_gc,
+        };
+        enter_gc(std::ptr::from_mut(scope.gc_guard.as_mut()), 2);
+        scope.vm_ctx.0[0x60] = 1;
+        switch_vm(tptr, std::ptr::null_mut(), scope.vm_ctx.0.as_mut_ptr(), 1, 0);
+        scope.switched = true;
+        let res = probe_live_mission_replay_service(base, rvas, tptr, expected_mrs_type, &mut reader);
+        drop(scope);
+        match res {
+            Ok((svc, is_in_replay)) => {
+                if is_in_replay != 0 {
+                    return Ok((svc, is_in_replay));
+                }
+                if first_ok.is_none() {
+                    first_ok = Some((svc, is_in_replay));
+                }
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+    }
+    first_ok.ok_or(last_err)
+}
+
+/// Returns `true` strictly when the live `MissionReplayService*` has `m_isInReplay` (`[mrs+0x08]`)
+/// non-zero (Schema v30 Direct-VM Replay Sandbox active!).
+fn is_in_mission_replay_sandbox(base: u64, rvas: &RvaTable) -> bool {
+    let res = probe_live_mission_replay_service_standalone(base, rvas);
+    #[cfg(feature = "live-verify")]
+    {
+        static LAST_PROBE_SIG: AtomicU64 = AtomicU64::new(u64::MAX);
+        let sig = match res {
+            Ok((_, r)) => 0x100u64 | u64::from(r),
+            Err(e) => u64::from(e),
+        };
+        if LAST_PROBE_SIG.swap(sig, Ordering::Relaxed) != sig {
+            log_mission_live_verify_line(&format!(
+                "[MENYOO-MISSION] PROBE_REPLAY_SANDBOX res={res:?}"
+            ));
+        }
+    }
+    res.is_ok_and(|(_, is_in_replay)| is_in_replay != 0)
+}
+
+/// Engine-native Replay Sandbox exit (`v4.3.1` `#1882` / `#1883` / `#1908`): releases Co-Op streaming
+/// pins & partner control so `CStreaming` drains cleanly, then transitions the Replay `story000`
+/// session cleanly back to Free Roam via `CGameModeMgr::MarkGameModeForExit` (strictly guarded on
+/// valid `"amer"` `m_returnUrl`) or `CGameModeMgr::LaunchGameMode(0x1de05eb0)` (`Story000`, `is_newgame=0`)!
+fn trigger_exit_replay_sandbox(base: u64, rvas: &RvaTable) -> bool {
+    if base <= 0x10000 {
+        return false;
+    }
+    COOP_TRANSITION_SETTLE_TICKS.store(45, Ordering::Relaxed);
+    COOP_TRANSITION_PINS_RELEASED.store(true, Ordering::Release);
+    release_coop_streaming_pins_for_transition(base, rvas);
+    release_story_partner_ped_control(base, rvas);
+
+    // Safely detect pointer vs inline `g_game_mode_mgr` (`0x0aae3b70` holds `CGameModeMgr*`).
+    let gm = if rvas.g_game_mode_mgr != 0 {
+        let slot_addr = base + rvas.g_game_mode_mgr;
+        trainer::safe_read::<u64>(slot_addr as usize)
+            .filter(|&p| p > 0x10000 && p < 0x0000_7FFF_FFFF_0000)
+            .unwrap_or(slot_addr)
+    } else {
+        0
+    };
+    let ret_url_ptr = if gm > 0x10000 {
+        trainer::safe_read::<u64>((gm + 0x50) as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let ret_url_prefix = if ret_url_ptr > 0x10000 {
+        trainer::safe_read::<u32>(ret_url_ptr as usize).unwrap_or(0)
+    } else {
+        0
+    };
+    let method = select_replay_sandbox_exit_method(
+        ret_url_ptr,
+        ret_url_prefix,
+        rvas.fn_mark_game_mode_for_exit != 0,
+        rvas.fn_launch_game_mode != 0,
+    );
+    if method == 1 {
+        let mark_exit: extern "system" fn() =
+            unsafe { std::mem::transmute((base + rvas.fn_mark_game_mode_for_exit) as usize) };
+        mark_exit();
+        let m_state = if gm > 0x10000 {
+            trainer::safe_read::<u32>((gm + 0x74) as usize).unwrap_or(0)
+        } else {
+            0
+        };
+        let fail_1b2 = if gm > 0x10000 {
+            trainer::safe_read::<u8>((gm + 0x1b2) as usize).unwrap_or(0)
+        } else {
+            0
+        };
+        if m_state == 3 && fail_1b2 == 0 {
+            tracing::info!(
+                method = "mark_game_mode_for_exit",
+                gm = format_args!("{gm:#x}"),
+                m_state,
+                fail_1b2,
+                "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX"
+            );
+            #[cfg(feature = "live-verify")]
+            log_mission_live_verify_line(&format!(
+                "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX method=mark_game_mode_for_exit gm=0x{gm:x} m_state={m_state} fail_1b2={fail_1b2}"
+            ));
+            return true;
+        }
+        tracing::info!(
+            method = "mark_game_mode_for_exit_fallback",
+            gm = format_args!("{gm:#x}"),
+            m_state,
+            fail_1b2,
+            "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX falling back to LaunchGameMode(Story000)"
+        );
+        #[cfg(feature = "live-verify")]
+        log_mission_live_verify_line(&format!(
+            "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX method=mark_game_mode_for_exit_fallback gm=0x{gm:x} m_state={m_state} fail_1b2={fail_1b2}"
+        ));
+    }
+    if rvas.fn_launch_game_mode != 0 {
+        let launch_mode: extern "system" fn(u32) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_launch_game_mode) as usize) };
+        let ret = launch_mode(GAME_MODE_KEY_STORY000);
+        let m_state = if gm > 0x10000 {
+            trainer::safe_read::<u32>((gm + 0x74) as usize).unwrap_or(0)
+        } else {
+            0
+        };
+        tracing::info!(
+            method = "launch_game_mode_story000",
+            gm = format_args!("{gm:#x}"),
+            ret,
+            m_state,
+            "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX"
+        );
+        #[cfg(feature = "live-verify")]
+        log_mission_live_verify_line(&format!(
+            "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX method=launch_game_mode_story000 gm=0x{gm:x} ret={ret} m_state={m_state}"
+        ));
+        return ret != 0 || m_state == 3;
+    }
+    tracing::warn!(
+        method = "none",
+        m_state = 0u32,
+        "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX unavailable (missing GameMode RVAs)"
+    );
+    #[cfg(feature = "live-verify")]
+    log_mission_live_verify_line(
+        "[MENYOO-MISSION] EXIT_REPLAY_SANDBOX method=none unavailable (missing GameMode RVAs)",
+    );
+    false
+}
+
+/// Walks the main story thread's live steady-state tick delegate -> frozen `ServiceContainer` array
+/// to locate the permanent live `MissionReplayService*` matching `expected_mrs_type` (rejecting
+/// `is_in_replay != 0` with `Err(8)` for direct launch!).
+fn walk_live_mission_replay_service(
+    base: u64,
+    rvas: &RvaTable,
+    story_thread: u64,
+    expected_mrs_type: u64,
+    reader: &mut trainer::FastSafeReader,
+) -> Result<u64, u32> {
+    let (svc, is_in_replay) =
+        probe_live_mission_replay_service(base, rvas, story_thread, expected_mrs_type, reader)?;
+    if is_in_replay != 0 {
+        return Err(8);
+    }
+    Ok(svc)
 }
 
 /// Schema v30 Direct In-VM Replay Sandbox Launcher (runs safely on `pause_safe_tick_callsite` —
@@ -66443,7 +68877,12 @@ fn step_pending_mission_ui_replay(base: u64, rvas: &RvaTable) {
     let mut keep_running = true;
 
     match job.stage {
-        MissionUiReplayStage::PreClean { ticks, quit_sent } => {
+        MissionUiReplayStage::PreClean {
+            ticks,
+            quit_sent,
+            exiting_replay,
+            post_exit_settle,
+        } => {
             let next_after_clean = if use_direct_v30 {
                 MissionUiReplayStage::InvokeDirectReplay {
                     retries: 0,
@@ -66455,21 +68894,66 @@ fn step_pending_mission_ui_replay(base: u64, rvas: &RvaTable) {
                     retry_stage: 0,
                 }
             };
-            if !is_real_active_mission_running(base, rvas) {
-                job.stage = next_after_clean;
+            if exiting_replay {
+                // `v4.3.1` (`#1882` / `#1883`): Wait up to `900` pause-safe ticks (~15 s) for the
+                // Replay Sandbox session to exit and boot a fresh Free Roam `story000` (`[mrs+0x08] == 0`)
+                // + 30 settle ticks before invoking the next Replay (zero `Err(8)`!).
+                let fresh_freeroam_ready = !is_engine_world_transition_or_loading_live(base, rvas)
+                    && probe_live_mission_replay_service_standalone(base, rvas)
+                        .is_ok_and(|(_, is_in_replay)| is_in_replay == 0);
+                if fresh_freeroam_ready {
+                    let next_settle = post_exit_settle.saturating_add(1);
+                    if next_settle >= PRECLEAN_REPLAY_POST_EXIT_SETTLE_TICKS {
+                        job.stage = next_after_clean;
+                    } else {
+                        job.stage = MissionUiReplayStage::PreClean {
+                            ticks: ticks + 1,
+                            quit_sent: true,
+                            exiting_replay: true,
+                            post_exit_settle: next_settle,
+                        };
+                    }
+                } else if ticks >= preclean_wait_budget_ticks(true) {
+                    job.stage = next_after_clean;
+                } else {
+                    job.stage = MissionUiReplayStage::PreClean {
+                        ticks: ticks + 1,
+                        quit_sent: true,
+                        exiting_replay: true,
+                        post_exit_settle: 0,
+                    };
+                }
             } else if !quit_sent {
-                let _ = apply_dispatch_pause_menu_mission_action(base, rvas, 3);
-                job.stage = MissionUiReplayStage::PreClean {
-                    ticks: ticks + 1,
-                    quit_sent: true,
-                };
-            } else if ticks >= 45 {
+                if is_in_mission_replay_sandbox(base, rvas) {
+                    let _ = trigger_exit_replay_sandbox(base, rvas);
+                    job.stage = MissionUiReplayStage::PreClean {
+                        ticks: ticks + 1,
+                        quit_sent: true,
+                        exiting_replay: true,
+                        post_exit_settle: 0,
+                    };
+                } else if !is_real_active_mission_running(base, rvas) {
+                    job.stage = next_after_clean;
+                } else {
+                    let _ = apply_dispatch_pause_menu_mission_action(base, rvas, 3);
+                    job.stage = MissionUiReplayStage::PreClean {
+                        ticks: ticks + 1,
+                        quit_sent: true,
+                        exiting_replay: false,
+                        post_exit_settle: 0,
+                    };
+                }
+            } else if !is_real_active_mission_running(base, rvas)
+                || ticks >= preclean_wait_budget_ticks(false)
+            {
                 // Never call `mission_mgr_clear` on Free Roam baseline; proceed cleanly after quit settle.
                 job.stage = next_after_clean;
             } else {
                 job.stage = MissionUiReplayStage::PreClean {
                     ticks: ticks + 1,
                     quit_sent: true,
+                    exiting_replay: false,
+                    post_exit_settle: 0,
                 };
             }
         }
@@ -66696,8 +69180,10 @@ fn step_pending_mission_ui_replay(base: u64, rvas: &RvaTable) {
             let active_matched = active_h != 0
                 && active_h == job.mission_id_hash32
                 && (baseline == 0 || active_h != baseline);
-            if (replay_flags & 1) != 0 || active_matched {
-                // Real Replay Sandbox entry confirmed!
+            let in_replay_sandbox = ((replay_flags & 1) == 0 && !active_matched)
+                && is_in_mission_replay_sandbox(base, rvas);
+            if is_mission_replay_entry_confirmed(replay_flags, active_matched, in_replay_sandbox) {
+                // Real Replay Sandbox entry confirmed (`Ok=1`, zero `Err(12)` fallback)!
                 DIAG_W5_LAST_LAUNCHED_MISSION_ID
                     .store(job.mission_id_hash32, Ordering::Relaxed);
                 DIAG_W5_MISSIONS_LAUNCHED_OK.fetch_add(1, Ordering::Relaxed);
@@ -66816,8 +69302,24 @@ fn apply_abort_launched_mission(base: u64, rvas: &RvaTable) {
             close_pause_menu_clean(base, rvas, prog_app, rvas.ui_event_channel_pause);
         }
     }
+    // 0. `v4.3.1` (`#1882` / `#1883` Bug #2): When running inside a Schema v30 Direct-VM Replay
+    //    Sandbox (`[mrs + 0x08] != 0`), trigger engine-native `CGameModeMgr` session transition
+    //    back to Free Roam (`MarkGameModeForExit` / `LaunchGameMode(Story000)`) and return cleanly
+    //    so the Replay `story000` thread does NOT stay alive fighting letterbox/camera cleanup!
+    if is_in_mission_replay_sandbox(base, rvas) {
+        if trigger_exit_replay_sandbox(base, rvas) {
+            DIAG_W5_MISSIONS_ABORTED.fetch_add(1, Ordering::Relaxed);
+        }
+        let _ = DIAG_W5_LAST_THREAD_ID.swap(0, Ordering::AcqRel);
+        if crate::coop::is_active() && crate::coop::is_world_sync_authority() {
+            crate::coop::send_mission_retry_sync(0, 2);
+        }
+        let _ = DIAG_W5_LAST_LAUNCHED_MISSION_ID.swap(0, Ordering::Relaxed);
+        let _ = poll_mission_active_status(base, rvas);
+        return;
+    }
     let mut aborted = false;
-    // 1. If a real active mission or Replay Sandbox is running, dispatch the official Pause-Menu Quit
+    // 1. If a real active mission in Free Roam is running, dispatch the official Pause-Menu Quit
     //    action so the story controller exits cleanly and restores Free Roam!
     if is_real_active_mission_running(base, rvas)
         && apply_dispatch_pause_menu_mission_action(base, rvas, 3) != 0
@@ -66885,6 +69387,74 @@ fn apply_abort_launched_mission(base: u64, rvas: &RvaTable) {
             DIAG_W5_MISSIONS_ABORTED.fetch_add(1, Ordering::Relaxed);
         }
     }
+    // 3. `v4.3.1` (`#1862` / `#1863` Bug #2): Force-release stuck cutscene AnimScenes,
+    //    `camScriptDirector`, `camLetterbox`, local waiting ped tasks, and black fades so
+    //    letterboxed waiting scenes (e.g. bank-entrance cutscenes) NEVER trap Free Roam or
+    //    block subsequent Mission Replay launches!
+    let lb_before = if rvas.g_cam_letterbox_blend != 0 {
+        trainer::safe_read::<f32>((base + rvas.g_cam_letterbox_blend) as usize).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    stop_active_local_cutscene_anim_scenes(base, rvas);
+    let mut script_dir_released = false;
+    if rvas.g_cam_script_director != 0
+        && let Some(dir) = trainer::safe_read::<u64>((base + rvas.g_cam_script_director) as usize)
+        && dir > 0x10000
+    {
+        let _ = trainer::safe_write::<u16>((dir + 0x2a0) as usize, 0);
+        let _ = trainer::safe_write::<u8>((dir + 0x2c8) as usize, 0);
+        if rvas.fn_cam_script_dir_stop_now != 0 {
+            let stop_now: extern "system" fn(u64, u32, u32) = unsafe {
+                std::mem::transmute((base + rvas.fn_cam_script_dir_stop_now) as usize)
+            };
+            stop_now(dir, 0, 0);
+        }
+        if rvas.fn_cam_script_dir_destroy_all != 0 {
+            let destroy_all: extern "system" fn(u64, u8) = unsafe {
+                std::mem::transmute((base + rvas.fn_cam_script_dir_destroy_all) as usize)
+            };
+            destroy_all(dir, 0);
+        }
+        script_dir_released = true;
+    }
+    if rvas.g_cam_letterbox_req_count != 0 {
+        let _ = trainer::safe_write::<u16>((base + rvas.g_cam_letterbox_req_count) as usize, 0);
+    }
+    if rvas.g_cam_letterbox_blend != 0 {
+        let _ = trainer::safe_write::<f32>((base + rvas.g_cam_letterbox_blend) as usize, 0.0);
+    }
+    if rvas.g_cam_letterbox_hud_blend != 0 {
+        let _ = trainer::safe_write::<f32>((base + rvas.g_cam_letterbox_hud_blend) as usize, 0.0);
+    }
+    let mut tasks_cleared = false;
+    if rvas.fn_clear_ped_tasks_immediately != 0
+        && let Some(local_ped) = read_local_ped(base, rvas)
+        && local_ped > 0x10000
+    {
+        let clr_imm: extern "system" fn(u64) = unsafe {
+            std::mem::transmute((base + rvas.fn_clear_ped_tasks_immediately) as usize)
+        };
+        clr_imm(local_ped);
+        tasks_cleared = true;
+    }
+    if is_screen_faded_out_live(base, rvas) {
+        request_cam_fade_safe(base, rvas, 300, true, false);
+    }
+    let lb_after = if rvas.g_cam_letterbox_blend != 0 {
+        trainer::safe_read::<f32>((base + rvas.g_cam_letterbox_blend) as usize).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    tracing::info!(
+        lb_before,
+        lb_after,
+        script_dir_released,
+        tasks_cleared,
+        aborted,
+        tid,
+        "[MENYOO-MISSION] ABORT_CLEANUP"
+    );
     if crate::coop::is_active() && crate::coop::is_world_sync_authority() {
         crate::coop::send_mission_retry_sync(0, 2);
     }
@@ -67734,6 +70304,15 @@ fn apply_remove_tattoo_zone(base: u64, rvas: &RvaTable, zone_idx: u16, nearest_n
 /// W6C: Dispatches one of the 4 official Pause-Menu active mission actions (`0=SkipStage`,
 /// `1=RestartStage`, `2=RestartMission`, `3=QuitMission`) on the live-subscribed Pause channel.
 fn apply_dispatch_pause_menu_mission_action(base: u64, rvas: &RvaTable, action: u8) -> u8 {
+    if should_defer_pause_mission_action(action, is_world_transition_or_loading_live(base, rvas)) {
+        DIAG_W6_LAST_PAUSE_ACTION.store(u32::from(action), Ordering::Relaxed);
+        DIAG_W6_LAST_PAUSE_RET.store(0, Ordering::Relaxed);
+        tracing::info!(
+            action,
+            "[MENYOO-MISSION] Deferred pause-menu mission action while world transition / loading is active"
+        );
+        return 0;
+    }
     let hash_param = match action {
         0 => rvas.ui_event_skip_stage,
         1 => rvas.ui_event_restart_stage,
@@ -69344,6 +71923,12 @@ fn step_native_first_person(base: u64, rvas: &RvaTable, active: bool, tick: u64)
         if NATIVE_FP_WAS_ACTIVE.load(Ordering::Acquire) {
             apply_native_first_person(base, rvas, false);
         }
+        return;
+    }
+    // `GH #158`: Never fight ATM, cutscene, phone, or scripted interaction cameras by re-forcing `set_vm(2)`!
+    if CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire)
+        || TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Acquire)
+    {
         return;
     }
     let entered = !NATIVE_FP_WAS_ACTIVE.load(Ordering::Acquire);
@@ -75929,6 +78514,9 @@ fn remove_guest_coop_objective_blip(base: u64, rvas: &RvaTable) {
 
 /// Clears all Co-Op edge-change caches cleanly on leave OR `RoomNotFound` auto-disconnect.
 fn clear_all_coop_runtime_caches(base: u64, rvas: &RvaTable, local_ped: u64) {
+    COOP_TRANSITION_SETTLE_TICKS.store(0, Ordering::Relaxed);
+    COOP_TRANSITION_PINS_RELEASED.store(false, Ordering::Release);
+    COOP_HOST_DOOR_LAST_PEER_COUNT.store(0, Ordering::Relaxed);
     remove_guest_coop_objective_blip(base, rvas);
     if let Ok(mut et) = COOP_PEER_VEH_EXT_TIRES.lock() {
         et.clear();
@@ -87115,6 +89703,24 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
 
     let mut actions = crate::coop::tick_network_and_peers(&local_frame);
     let tick_dt_s = clamp_coop_tick_dt_s(actions.tick_dt_s);
+    // `v4.3.1` (`#1862` / `#1863` Bug #1): Suspend Co-Op entity/vehicle spawning, model streaming
+    // pins, hot-upgrades, world-sync spawns, and `StoryPartnerBridge` writes during cross-chapter
+    // loads, 2D loading screens, protagonist swaps, black fades, and pending Replay transitions
+    // (+ 45-tick post-load settle cooldown) while keeping network heartbeats & state ticking!
+    let world_transition_now = is_world_transition_or_loading_live(base, rvas);
+    let (coop_world_suspended, next_settle) = step_coop_transition_settle_counter(
+        world_transition_now,
+        COOP_TRANSITION_SETTLE_TICKS.load(Ordering::Relaxed),
+    );
+    COOP_TRANSITION_SETTLE_TICKS.store(next_settle, Ordering::Relaxed);
+    if world_transition_now {
+        if !COOP_TRANSITION_PINS_RELEASED.swap(true, Ordering::AcqRel) || tick % 30 == 0 {
+            release_coop_streaming_pins_for_transition(base, rvas);
+            release_story_partner_ped_control(base, rvas);
+        }
+    } else if !coop_world_suspended {
+        COOP_TRANSITION_PINS_RELEASED.store(false, Ordering::Release);
+    }
     // Stage 2 (`v4.0.0` `#1294` §3): Report live Host `fwAnimScene` cutscene state every tick and
     // drive lockstep Guest `fwAnimScene` replay (`Start` / `SyncTime` via `SetAnimSceneRate` / `Stop`)!
     if crate::coop::is_active() {
@@ -87136,14 +89742,16 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             }
         }
         step_guest_coop_cutscene_cmd(base, rvas, actions.cutscene_cmd.take());
-        step_story_coop_auto_match_partner(
-            base,
-            rvas,
-            tick,
-            protag_slot,
-            cutscene_active,
-            cur_veh.is_some(),
-        );
+        if !coop_world_suspended {
+            step_story_coop_auto_match_partner(
+                base,
+                rvas,
+                tick,
+                protag_slot,
+                cutscene_active,
+                cur_veh.is_some(),
+            );
+        }
         // `v4.3.0` True 1:1 Story Mode Co-Op emitters & consumers:
         if crate::coop::is_world_sync_authority() {
             let host_hp_now = read_ped_health(base, rvas, ped).map(|(h, _)| h).unwrap_or(200.0);
@@ -87206,7 +89814,9 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 let pins = std::mem::take(&mut actions.interior_pins);
                 apply_guest_interior_pins(base, rvas, &pins);
             }
-            if let Some(mobjs) = actions.mission_objects.take() {
+            if !coop_world_suspended
+                && let Some(mobjs) = actions.mission_objects.take()
+            {
                 apply_guest_mission_objects(base, rvas, &mobjs, tick);
             }
             let fades = std::mem::take(&mut actions.screen_fades);
@@ -87218,15 +89828,17 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 actions.cutscene_paused,
             );
             let occs_opt = actions.seated_mission_occupants.take();
-            apply_guest_seated_mission_occupants(
-                base,
-                rvas,
-                occs_opt.as_deref(),
-                ped,
-                cur_veh.unwrap_or(0),
-                weapon_hash,
-                tick,
-            );
+            if !coop_world_suspended {
+                apply_guest_seated_mission_occupants(
+                    base,
+                    rvas,
+                    occs_opt.as_deref(),
+                    ped,
+                    cur_veh.unwrap_or(0),
+                    weapon_hash,
+                    tick,
+                );
+            }
             // Complete pending post-retry / post-warp vehicle seating once Host's mission car streams in.
             if let Ok(mut prs) = COOP_GUEST_POST_RETRY_SEAT.try_lock()
                 && let Some((vnid, seat, expire_tick)) = *prs
@@ -87818,8 +90430,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         && hpos[2].is_finite()
         && hpos[0].hypot(hpos[1]) > 10.0
     {
-        let anchor = if local_veh > 0x10000 { local_veh } else { ped };
-        let _ = teleport_entity_native(base, rvas, anchor, hpos, None, false);
+        apply_teleport_safe_ex(base, rvas, hpos, false, true);
         push_coop_toast(
             "Online Co-Op".to_owned(),
             format!("Auto-teleported to {host_name}!"),
@@ -88445,7 +91056,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     let cutscene_paused = actions.cutscene_paused;
-    if cutscene_paused {
+    let spawn_and_bridge_suspended = cutscene_paused || coop_world_suspended;
+    if spawn_and_bridge_suspended {
         release_story_partner_ped_control(base, rvas);
     }
     // Allow local player to aim/lock-on/melee/shoot friendly proxy peds when Friendly Fire is ON!
@@ -88703,7 +91315,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         }
     }
     let mut shared_passenger_seat: i32 = 1;
-    let mut live_anchors: Vec<(u32, [f32; 3])> = Vec::with_capacity(actions.peers.len());
+    let connected_peer_count = actions.peers.len();
+    let mut live_anchors: Vec<(u32, [f32; 3])> = Vec::with_capacity(connected_peer_count);
     let mut peer_veh_targets: Vec<(u32, u64)> = Vec::with_capacity(actions.peers.len());
     let mut pvp_proxy_peds: Vec<u64> = Vec::with_capacity(actions.peers.len().min(64));
     let mut peer_live_info: Vec<(u32, u64, u64, u64, u32, bool)> =
@@ -88719,17 +91332,21 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         let mut applied_wep = peer.applied_weapon_hash;
         let mut state_dirty = false;
 
-        let (bridge_p_ptr, bridge_skip_pose) = step_host_story_partner_bridge_for_peer(
-            base,
-            rvas,
-            ped,
-            pos,
-            local_veh,
-            &peer,
-            p_ptr,
-            cutscene_active,
-            tick,
-        );
+        let (bridge_p_ptr, bridge_skip_pose) = if coop_world_suspended {
+            (p_ptr, true)
+        } else {
+            step_host_story_partner_bridge_for_peer(
+                base,
+                rvas,
+                ped,
+                pos,
+                local_veh,
+                &peer,
+                p_ptr,
+                cutscene_active,
+                tick,
+            )
+        };
         p_ptr = bridge_p_ptr;
         let is_bound_story_partner =
             p_ptr > 0x10000 && p_ptr == COOP_STORY_PARTNER_BOUND_PED.load(Ordering::Acquire);
@@ -88862,7 +91479,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 state_dirty = true;
             }
             if tick % 10 == 0
-                && !cutscene_paused
+                && !spawn_and_bridge_suspended
                 && crate::coop::should_spawn_peer_in_bubble(peer_dist, false)
             {
                 let spawn_hdg = if peer.in_vehicle {
@@ -88902,7 +91519,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         // Seamless background ped model upgrade once the friend's real ped model finishes streaming!
         // Hard Non-Despawn Shield: NEVER hot-swap or delete a directly bound Story `partner_ped`!
         let cur_ped_model = read_entity_model_hash64(p_ptr);
-        if !cutscene_paused
+        if !spawn_and_bridge_suspended
             && !is_bound_story_partner
             && !peer.is_dead
             && tick % 15 == 0
@@ -89330,7 +91947,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     || read_ped_health_inner(base, rvas, p_ptr, 0).map_or(false, |(hp, _)| hp <= 1.0);
                 if proxy_dead
                     && !is_bound_story_partner
-                    && !cutscene_paused
+                    && !spawn_and_bridge_suspended
                     && peer_dist <= crate::coop::PEER_DESPAWN_BUBBLE_RADIUS_M
                 {
                     let spawn_hdg = if peer.in_vehicle {
@@ -89405,7 +92022,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             }
         } else if !peer.is_dead
             && !is_bound_story_partner
-            && !cutscene_paused
+            && !spawn_and_bridge_suspended
             && tick % 60 == 0
             && peer_dist <= crate::coop::PEER_DESPAWN_BUBBLE_RADIUS_M
             && (is_ped_dead_safe(base, rvas, p_ptr)
@@ -90007,6 +92624,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             // (`coop.rs` automatically re-adopts `parked_veh_ptr -> spawned_veh_ptr` within 18 m!)
             let is_passenger_peer = peer.seat_idx > 0 || peer.ride_host_peer_id != 0;
             if !v_live
+                && !spawn_and_bridge_suspended
                 && !is_passenger_peer
                 && crate::coop::should_spawn_peer_in_bubble(peer_dist, false)
             {
@@ -90318,6 +92936,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 // peer's true vehicle model streams, keep pinning `peer.veh_model` & swap in place
                 // the instant `should_hot_upgrade_proxy_model` triggers!
                 if !is_passenger_peer
+                    && !spawn_and_bridge_suspended
                     && peer.veh_model != 0
                     && v_model != peer.veh_model
                     && peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
@@ -91559,7 +94178,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         for &(_, ap) in &live_anchors {
             all_anchors.push(ap);
         }
-        step_host_door_sync(base, rvas, &all_anchors, tick);
+        step_host_door_sync(base, rvas, &all_anchors, connected_peer_count, tick);
         step_host_mission_objects_sync(base, rvas, &all_anchors, tick);
     }
     if crate::coop::is_world_sync_authority()
@@ -92503,7 +95122,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
     // Continuous Priority-0 spawn retry pass for unspawned (`ent_ptr == 0`) world-sync slots:
     // Named Story companions & mission actors spawn FIRST, retrying every 6 ticks while models stream!
-    if COOP_DIAG_WORLD_SYNC_ENTS.load(Ordering::Relaxed) > 0 && !cutscene_paused {
+    if COOP_DIAG_WORLD_SYNC_ENTS.load(Ordering::Relaxed) > 0 && !spawn_and_bridge_suspended {
         let claimed_guest_veh_ids: Vec<u32> = COOP_GUEST_CLAIMED_WS_VEHS
             .try_lock()
             .map(|mut gc| {
@@ -92657,9 +95276,9 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             }
         }
     }
-    if COOP_DIAG_WORLD_SYNC_ENTS.load(Ordering::Relaxed) > 0 && cutscene_paused {
-        // Extend world-sync slot TTLs cleanly during cutscenes so mission & ambient proxies do NOT
-        // expire or get pose-warped while a Story Cutscene is playing!
+    if COOP_DIAG_WORLD_SYNC_ENTS.load(Ordering::Relaxed) > 0 && spawn_and_bridge_suspended {
+        // Extend world-sync slot TTLs cleanly during cutscenes & world transitions so mission &
+        // ambient proxies do NOT expire or get pose-warped while a Story Cutscene/Load is active!
         if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
             for s in ws.iter_mut() {
                 s.last_rx_instant = now_ws;
@@ -94521,6 +97140,31 @@ pub(crate) fn map_gym_level_to_attr_rank(lvl: i32, max_rank: i32) -> i32 {
     ((l - 1) * mr + 2) / 4
 }
 
+/// Pure `GH #136` helper: maps Gym Fitness level (`1..=5`) onto the exact vanilla engine threshold
+/// scale for `attr_id`:
+/// - `attr_id == 29` (Muscle, `max_rank >= 100`): `[20, 40, 60, 80, 100]` (matching engine
+///   thresholds `40/60/80/90/100` instead of clobbering `Lv. 1 -> 0`!).
+/// - All other attributes: delegates cleanly to `map_gym_level_to_attr_rank(lvl, max_rank)`.
+#[inline]
+pub(crate) fn map_gym_level_to_attr_rank_for_id(attr_id: i32, lvl: i32, max_rank: i32) -> i32 {
+    let l = lvl.clamp(1, 5);
+    let mr = max_rank.max(1);
+    if attr_id == 29 && mr >= 100 {
+        const MUSCLE_A29_THRESHOLDS: [i32; 5] = [20, 40, 60, 80, 100];
+        MUSCLE_A29_THRESHOLDS[(l - 1) as usize].min(mr)
+    } else {
+        map_gym_level_to_attr_rank(l, mr)
+    }
+}
+
+/// Pure `GH #136` helper: returns `true` when `perm` is safe for Event `0x94` / `CurrentLevel`
+/// (`0x29BF0DEE`) `0..=3` sync — strictly excluding `stat_perm_body_weight` (whose vanilla default
+/// is `30`, NEVER `0..=3`!).
+#[inline]
+pub(crate) fn should_sync_fitness_event94_perm(perm: u32, stat_perm_body_weight: u32) -> bool {
+    perm != 0 && (stat_perm_body_weight == 0 || perm != stat_perm_body_weight)
+}
+
 /// Reads live `(cur_rank, max_rank, cur_points)` from `ped_get_attr_obj(ped, attr_id)`
 /// (`[+0x18]`, `[+0x28]`, `[+0x2c]`).
 fn read_ped_attr_rank_max_points(
@@ -94620,15 +97264,16 @@ fn ensure_ped_attr_max_rank_uncapped(
             max_r = exp_max;
         }
     }
-    let min_r = trainer::safe_read::<i32>((obj + 0x24) as usize)
+    let min_r = trainer::safe_read::<i32>((obj + 0x20) as usize)
         .unwrap_or(0)
         .clamp(0, max_r);
     Some((min_r, max_r))
 }
 
-/// Stage 2 (`GH #83`, `#1310` §2): Fires native CStatsMgr Event `0x94` (`fn_stats_fire_fitness_event94`) + synchronous
-/// `CStatsMgr_drain` (`fn_stats_mgr_drain`) inside `with_stat_write_guards_lifted` so `StatFitnessLevelTracker`
-/// updates its cached `[tracker + 0x40]`, emits UI Event `0x11e`, and syncs the Phone Gym/Workout App!
+/// Stage 2 (`GH #83` + `GH #136`): Fires native CStatsMgr Event `0x94` (`fn_stats_fire_fitness_event94`)
+/// + synchronous `CStatsMgr_drain` inside `with_stat_write_guards_lifted` for the active protagonist
+/// prefix ONLY, strictly excluding `stat_perm_body_weight` (`0x29BF0DEE` vanilla default `30`, NEVER
+/// `0..=3`) and NEVER overwriting lifetime `stat_base_level_ups` (`0x6A2101EE`)!
 fn fire_fitness_event94_and_sync_stats(
     base: u64,
     rvas: &RvaTable,
@@ -94653,7 +97298,7 @@ fn fire_fitness_event94_and_sync_stats(
                     continue;
                 }
                 for &(perm, lvl) in entries {
-                    if perm != 0 {
+                    if should_sync_fitness_event94_perm(perm, rvas.stat_perm_body_weight) {
                         fire94(
                             pfx,
                             perm,
@@ -94664,13 +97309,14 @@ fn fire_fitness_event94_and_sync_stats(
             }
             drain_stats_mgr_sync(base, rvas);
         }
-        // Supplement with direct synchronous `0x05d51940` writes on `CurrentLevel`, `WorkoutLvl`, `LevelUps`!
+        // Supplement with direct synchronous writes on `CurrentLevel` & `WorkoutLvl` ONLY
+        // (NEVER clobber `stat_perm_body_weight` or lifetime `stat_base_level_ups`!).
         for &pfx in prefixes {
             if pfx == 0 {
                 continue;
             }
             for &(perm, lvl) in entries {
-                if perm == 0 {
+                if !should_sync_fitness_event94_perm(perm, rvas.stat_perm_body_weight) {
                     continue;
                 }
                 if rvas.stat_base_current_level != 0 {
@@ -94683,24 +97329,11 @@ fn fire_fitness_event94_and_sync_stats(
                     };
                     let _ = apply_stat_set_int(base, rvas, id, cur_val);
                 }
-                if rvas.stat_base_level_ups != 0 {
-                    let id = trainer::CStatId {
-                        base_hash: rvas.stat_base_level_ups,
-                        perm_hash: perm,
-                        prefix_hash: pfx,
-                    };
-                    let _ = apply_stat_set_int(
-                        base,
-                        rvas,
-                        id,
-                        workout_level_ui_value_for_stat(perm, rvas.stat_perm_muscle, lvl),
-                    );
-                }
             }
         }
         if rvas.stat_base_workout_lvl != 0 && workout_pfx != 0 {
             for &(perm, lvl) in entries {
-                if perm != 0 && perm != rvas.stat_perm_body_weight {
+                if should_sync_fitness_event94_perm(perm, rvas.stat_perm_body_weight) {
                     let id = trainer::CStatId {
                         base_hash: rvas.stat_base_workout_lvl,
                         perm_hash: perm,
@@ -94718,7 +97351,8 @@ fn fire_fitness_event94_and_sync_stats(
     });
 }
 
-/// Reads live `(min_rank, max_rank)` from `ped_get_attr_obj(ped, attr_id)` (`[+0x24]`, `[+0x28]`).
+/// Reads live `(min_rank, max_rank)` from `ped_get_attr_obj(ped, attr_id)` (`[+0x20]` `m_MinRank`,
+/// `[+0x28]` `m_MaxRank` — distinct from `[+0x24]` `m_BaseRank`!).
 fn read_ped_attr_min_max(base: u64, rvas: &RvaTable, ped: u64, attr_id: i32) -> Option<(i32, i32)> {
     if ped <= 0x10000 || rvas.fn_ped_get_attr_obj == 0 {
         return None;
@@ -94733,10 +97367,54 @@ fn read_ped_attr_min_max(base: u64, rvas: &RvaTable, ped: u64, attr_id: i32) -> 
     if !(1..=100).contains(&max_r) {
         return None;
     }
-    let min_r = trainer::safe_read::<i32>((obj + 0x24) as usize)
+    let min_r = trainer::safe_read::<i32>((obj + 0x20) as usize)
         .unwrap_or(0)
         .clamp(0, max_r);
     Some((min_r, max_r))
+}
+
+/// Reads live `(base_rank, max_rank)` from `ped_get_attr_obj(ped, attr_id)` (`[+0x24]` `m_BaseRank`,
+/// `[+0x28]` `m_MaxRank`) for baseline-relative needs like `SA_Hunger`/`SA_Overfed`.
+fn read_ped_attr_base_max(base: u64, rvas: &RvaTable, ped: u64, attr_id: i32) -> Option<(i32, i32)> {
+    if ped <= 0x10000 || rvas.fn_ped_get_attr_obj == 0 {
+        return None;
+    }
+    let get_attr: extern "system" fn(u64, i32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_ped_get_attr_obj) as usize) };
+    let obj = get_attr(ped, attr_id);
+    if obj <= 0x10000 {
+        return None;
+    }
+    let max_r = trainer::safe_read::<i32>((obj + 0x28) as usize)?;
+    if !(1..=100).contains(&max_r) {
+        return None;
+    }
+    let base_r = trainer::safe_read::<i32>((obj + 0x24) as usize)
+        .unwrap_or(0)
+        .clamp(0, max_r);
+    Some((base_r, max_r))
+}
+
+fn resolve_active_protag_stat_prefix_and_key(base: u64, rvas: &RvaTable, ped: u64) -> (u32, u32) {
+    if rvas.fn_is_ped_protag_male != 0 && {
+        let is_a: extern "system" fn(u64) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_male) as usize) };
+        is_a(ped) != 0
+    } {
+        (rvas.stat_prefix_protag_a, rvas.rel_temp_char_key_p0)
+    } else if rvas.fn_is_ped_protag_female != 0 && {
+        let is_b: extern "system" fn(u64) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_female) as usize) };
+        is_b(ped) != 0
+    } {
+        (rvas.stat_prefix_protag_b, rvas.rel_temp_char_key_p1)
+    } else {
+        match read_ped_metaped_type(base, rvas, ped) {
+            0 => (rvas.stat_prefix_protag_a, rvas.rel_temp_char_key_p0),
+            1 => (rvas.stat_prefix_protag_b, rvas.rel_temp_char_key_p1),
+            _ => (0, 0),
+        }
+    }
 }
 
 /// Directly writes a native rank (already in `[0..=max_r]`) to a ped/protagonist attribute.
@@ -94822,28 +97500,31 @@ fn apply_player_attribute_rank(base: u64, rvas: &RvaTable, attr_id: i32, rank: i
             write_ped_attr_rank_native(base, rvas, ped, char_key, cid, cmr);
         }
     }
-    // Stage 2 (`GH #83`, `#1310` §2): When adjusting Strength/Grit/Instinct/Health/Stamina/Focus/Weight
-    // (including `Action::MaxAllRpgAttributes`), also fire Event `0x94` + sync Phone Gym App stats!
+    // Stage 2 (`GH #83` + `GH #136`): When adjusting Strength/Grit/Instinct/Health/Stamina/Focus
+    // (including `Action::MaxAllRpgAttributes`), fire Event `0x94` for active protagonist ONLY
+    // (never touching the other protagonist, non-gym `a34`, or `stat_perm_body_weight`!).
     let fitness_perm = match attr_id {
-        0 | 19 | 29 | 30 | 34 => rvas.stat_perm_muscle,
+        0 | 19 | 29 | 30 => rvas.stat_perm_muscle,
         1 | 20 | 31 | 35 => rvas.stat_perm_cardio,
         3 | 21 | 32 | 33 | 36 => rvas.stat_perm_focus,
-        14 => rvas.stat_perm_body_weight,
         _ => 0,
     };
     if fitness_perm != 0 {
-        let norm_lvl = if max_r > min_r {
-            1 + ((clamped_rank - min_r) * 4 + (max_r - min_r) / 2) / (max_r - min_r)
-        } else {
-            5
+        let (active_prefix, _) = resolve_active_protag_stat_prefix_and_key(base, rvas, ped);
+        if active_prefix != 0 {
+            let norm_lvl = if max_r > min_r {
+                1 + ((clamped_rank - min_r) * 4 + (max_r - min_r) / 2) / (max_r - min_r)
+            } else {
+                5
+            }
+            .clamp(1, 5);
+            fire_fitness_event94_and_sync_stats(
+                base,
+                rvas,
+                &[active_prefix],
+                &[(fitness_perm, norm_lvl)],
+            );
         }
-        .clamp(1, 5);
-        fire_fitness_event94_and_sync_stats(
-            base,
-            rvas,
-            &[rvas.stat_prefix_protag_a, rvas.stat_prefix_protag_b],
-            &[(fitness_perm, norm_lvl)],
-        );
     }
     // Always replenish live special ability bar after changing `PA_SpecialAbility (3)` so Combat Focus
     // is immediately activatable (`c38 >= minActivate`) without waiting for passive regen!
@@ -94904,9 +97585,9 @@ pub(crate) fn fitness_current_level_ui_value(lvl: i32) -> i32 {
 }
 
 /// Pure `GH #83` mapper from Body Sculpt sliders (`fat: -1.0..=1.0`, `muscle: -0.5..=1.0`) to
-/// Gym Fitness levels `(fat_lvl: 1..=5, muscle_lvl: 1..=5)` so dragging `Body Muscle (Lean..Jacked)`
-/// or picking `Shredded`/`Bodybuilder` presets also updates protagonist Muscle/Weight RPG attributes
-/// and Phone Fitness App stats (`CurrentLevel`, `WorkoutLvl`)!
+/// Gym Fitness levels `(fat_lvl: 1..=5, muscle_lvl: 1..=5)` (retained for unit tests; visual
+/// `ApplyBodyFatMuscle` sliders no longer overwrite RPG attributes per `GH #136`).
+#[cfg(test)]
 pub(crate) fn map_body_morph_to_gym_levels(fat: f32, muscle: f32) -> (i32, i32) {
     let f = if fat.is_finite() { fat.clamp(-1.0, 1.0) } else { 0.0 };
     let m = if muscle.is_finite() { muscle.clamp(-0.5, 1.0) } else { 0.0 };
@@ -94933,66 +97614,6 @@ pub(crate) fn map_body_morph_to_gym_levels(fat: f32, muscle: f32) -> (i32, i32) 
         5
     };
     (fat_lvl, mus_lvl)
-}
-
-/// Syncs Body Sculpt Fat/Muscle changes onto active protagonist RPG Weight/Muscle attributes and
-/// Phone Fitness App `CurrentLevel`/`WorkoutLvl` stats without recursing into `apply_body_fat_muscle`.
-fn sync_body_morph_to_fitness_stats(base: u64, rvas: &RvaTable, fat: f32, muscle: f32) {
-    if IS_ANIMAL_PLAYER.load(Ordering::Relaxed) {
-        return;
-    }
-    let Some(ped) = read_local_ped(base, rvas) else {
-        return;
-    };
-    if !is_ped_native_protag(base, rvas, ped) {
-        return;
-    }
-    let (f_lvl, m_lvl) = map_body_morph_to_gym_levels(fat, muscle);
-    let (prefix, char_key) = if rvas.fn_is_ped_protag_male != 0 && {
-        let is_a: extern "system" fn(u64) -> u8 =
-            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_male) as usize) };
-        is_a(ped) != 0
-    } {
-        (rvas.stat_prefix_protag_a, rvas.rel_temp_char_key_p0)
-    } else if rvas.fn_is_ped_protag_female != 0 && {
-        let is_b: extern "system" fn(u64) -> u8 =
-            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_female) as usize) };
-        is_b(ped) != 0
-    } {
-        (rvas.stat_prefix_protag_b, rvas.rel_temp_char_key_p1)
-    } else {
-        return;
-    };
-    let set_one = |attr_id: i32, lvl: i32| {
-        let max_r = read_ped_attr_rank_and_max(base, rvas, ped, attr_id)
-            .map(|(_, mr)| mr)
-            .unwrap_or(100);
-        let rank = map_gym_level_to_attr_rank(lvl, max_r);
-        if rvas.fn_ped_set_attr_rank != 0 {
-            let set_ped: extern "system" fn(u64, i32, i32) -> u8 =
-                unsafe { std::mem::transmute((base + rvas.fn_ped_set_attr_rank) as usize) };
-            let _ = set_ped(ped, attr_id, rank);
-        }
-        if char_key != 0 && rvas.fn_protag_set_attr_rank != 0 {
-            let set_p: extern "system" fn(u32, i32, i32) =
-                unsafe { std::mem::transmute((base + rvas.fn_protag_set_attr_rank) as usize) };
-            set_p(char_key, attr_id, rank);
-        }
-    };
-    set_one(14, f_lvl);
-    set_one(29, m_lvl);
-    set_one(19, m_lvl);
-    if prefix != 0 {
-        fire_fitness_event94_and_sync_stats(
-            base,
-            rvas,
-            &[prefix],
-            &[
-                (rvas.stat_perm_body_weight, f_lvl),
-                (rvas.stat_perm_muscle, m_lvl),
-            ],
-        );
-    }
 }
 
 /// Dual-syncs true Gym Fat/Muscle/Cardio/Focus Levels (`1..=5`) across BOTH the persistent native
@@ -95030,25 +97651,7 @@ fn apply_gym_fitness_levels(
         sync_protag_record_ped_handle(base, rvas, ped, ck);
         ensure_protag_player_comp_bound(base, rvas, ped, slot, ck);
     }
-    let (prefix, char_key) = if rvas.fn_is_ped_protag_male != 0 && {
-        let is_a: extern "system" fn(u64) -> u8 =
-            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_male) as usize) };
-        is_a(ped) != 0
-    } {
-        (rvas.stat_prefix_protag_a, rvas.rel_temp_char_key_p0)
-    } else if rvas.fn_is_ped_protag_female != 0 && {
-        let is_b: extern "system" fn(u64) -> u8 =
-            unsafe { std::mem::transmute((base + rvas.fn_is_ped_protag_female) as usize) };
-        is_b(ped) != 0
-    } {
-        (rvas.stat_prefix_protag_b, rvas.rel_temp_char_key_p1)
-    } else {
-        match read_ped_metaped_type(base, rvas, ped) {
-            0 => (rvas.stat_prefix_protag_a, rvas.rel_temp_char_key_p0),
-            1 => (rvas.stat_prefix_protag_b, rvas.rel_temp_char_key_p1),
-            _ => (0, 0),
-        }
-    };
+    let (prefix, char_key) = resolve_active_protag_stat_prefix_and_key(base, rvas, ped);
 
     // Ensure `g_rel_temp_mgr[char_key]` (`+0x13c` & `-0x10`) points to `ped`'s live `g_PedPool` handle so
     // `protag_set_attr_rank` resolves the live protagonist & fires UI event `0x233`!
@@ -95061,13 +97664,13 @@ fn apply_gym_fitness_levels(
     //    `points_table[rank]`, and fires UI/save observers), ALWAYS verifying and falling back
     //    directly to `ped_set_attr_rank` if the live ped rank did not update!
     //    IDs: 14 = SA_BodyWeight, 19/29/30/0 = Muscle/Strength/Health, 20/31/1 = Cardio/Stamina,
-    //    21/32/33/3 = Focus/Special!
+    //    21/32/33/3 = Focus/Special! (Never write/uncap non-gym `a34` per `GH #136`!)
     let apply_attr = |attr_id: i32, lvl: i32| -> Option<(i32, i32)> {
         let max_r = ensure_ped_attr_max_rank_uncapped(base, rvas, ped, attr_id)
             .map(|(_, mr)| mr)
             .or_else(|| read_ped_attr_rank_and_max(base, rvas, ped, attr_id).map(|(_, mr)| mr))
             .unwrap_or(8);
-        let rank = map_gym_level_to_attr_rank(lvl, max_r);
+        let rank = map_gym_level_to_attr_rank_for_id(attr_id, lvl, max_r);
         // Wave 9 (`GH #83`): call `ped_set_attr_rank` BEFORE `protag_set_attr_rank` so live delta
         // observers (specifically `attr 29` Muscle -> `0x018af62d -> 0x057d4230 -> 0x8dd3e0`) fire!
         if rvas.fn_ped_set_attr_rank != 0 {
@@ -95094,7 +97697,6 @@ fn apply_gym_fitness_levels(
     // `0=PA_Health`, `20=MTR_Grit`, `1=PA_Stamina`, `21=MTR_Instinct`, `3=PA_SpecialAbility`)!
     let _ = apply_attr(19, m_lvl);
     let _ = apply_attr(0, m_lvl);
-    let _ = apply_attr(34, m_lvl); // Wave 4 (`.xen00n`): Workout Strength tier attribute (`0x710E6045`)
     let c_rank_opt = apply_attr(31, c_lvl);
     if let Some((cur, mr)) = c_rank_opt {
         DIAG_ATTR_CARDIO_RANK.store(cur, Ordering::Relaxed);
@@ -95113,29 +97715,21 @@ fn apply_gym_fitness_levels(
     let _ = apply_attr(3, fo_lvl);
     let _ = apply_attr(36, fo_lvl); // Wave 4 (`.xen00n`): Workout Focus tier attribute (`0x4DD1ED4E`)
 
-    // 2. Stage 2 (`GH #83`, `#1310` §2): Fire native CStatsMgr Event `0x94` (`fn_stats_fire_fitness_event94`) +
-    //    synchronous `CStatsMgr_drain` (`fn_stats_mgr_drain`) + synchronous `0x05d51940` stat writes for BOTH
-    //    protagonists (so `StatFitnessLevelTracker[+0x40]` updates, UI Event `0x11e` fires, and
-    //    `WorkoutStreak` `0x53ccc733` never resets to `0` on day rollover!).
-    let both_prefixes = [
-        if prefix != 0 { prefix } else { rvas.stat_prefix_protag_a },
-        if prefix == rvas.stat_prefix_protag_a {
-            rvas.stat_prefix_protag_b
-        } else {
-            rvas.stat_prefix_protag_a
-        },
-    ];
-    fire_fitness_event94_and_sync_stats(
-        base,
-        rvas,
-        &both_prefixes,
-        &[
-            (rvas.stat_perm_body_weight, f_lvl),
-            (rvas.stat_perm_muscle, m_lvl),
-            (rvas.stat_perm_cardio, c_lvl),
-            (rvas.stat_perm_focus, fo_lvl),
-        ],
-    );
+    // 2. Stage 2 (`GH #83` + `GH #136`): Fire native CStatsMgr Event `0x94` for the ACTIVE
+    //    protagonist prefix ONLY (never touch the other protagonist, `stat_perm_body_weight`, or
+    //    lifetime `stat_base_level_ups`!).
+    if prefix != 0 {
+        fire_fitness_event94_and_sync_stats(
+            base,
+            rvas,
+            &[prefix],
+            &[
+                (rvas.stat_perm_muscle, m_lvl),
+                (rvas.stat_perm_cardio, c_lvl),
+                (rvas.stat_perm_focus, fo_lvl),
+            ],
+        );
+    }
     if prefix != 0 {
         with_stat_write_guards_lifted(base, rvas, || {
             let write_attr_int_stat = |base_hash: u32, perm: u32, val: i32| {
@@ -95243,6 +97837,8 @@ fn apply_gym_fitness_levels(
     // Wave 4 (`.xen00n`): immediately rebuild live `CPedFitnessComp + 0x5710` so Smartphone Fitness
     // reflects updated attributes & body metrics right away without waiting for an interior reload!
     refresh_ped_fitness_comp_data(base, rvas, ped);
+    #[cfg(feature = "live-verify")]
+    dump_script_char_physique_live(base, rvas, "after_apply_gym_fitness");
 }
 
 /// Pure `GH #127` (`@LeeRox24`) sunburn/sweat/shader-param corruption detector on `CPedMetabolismComp`:
@@ -95424,7 +98020,10 @@ fn apply_restore_vanilla_body_from_stats(base: u64, rvas: &RvaTable) {
         }
     }
     apply_ped_metabolism_muscle_and_weight(base, rvas, ped, metab_norm, eff_mus, fat_w);
+    let _ = repair_script_char_physique_f32_denormals(base, rvas, 0);
     refresh_ped_fitness_comp_data(base, rvas, ped);
+    #[cfg(feature = "live-verify")]
+    dump_script_char_physique_live(base, rvas, "after_restore_vanilla");
 }
 
 /// Pure helper mapping `(bag_idx, is_female_protag)` to the verified gender-matched 3D MetaPed
@@ -99961,7 +102560,8 @@ fn apply_vehicle_mass_mult_to_veh(base: u64, rvas: &RvaTable, cur_veh: u64, mult
     if need_restore_prev {
         restore_vehicle_mass_snapshot_if_any(base, rvas);
     }
-    if cur_veh <= 0x10000 {
+    if cur_veh <= 0x10000 || !vehicle_supports_tire_grip(cur_veh, rvas) {
+        restore_vehicle_mass_snapshot_if_any(base, rvas);
         return false;
     }
     let arch_opt = resolve_verified_vehicle_inline_arch(rvas, cur_veh);
@@ -100581,12 +103181,37 @@ fn is_ped_using_phone_live(base: u64, rvas: &RvaTable) -> bool {
     false
 }
 
-/// Wave 7 (`#73`) + Stage 2 (`GH #86`): Updates `CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE`,
-/// `TP_CAM_AUTO_PAUSED_AIM_SCOPE`, and `CAM_IS_NATIVE_FP_ACTIVE` on the main simulation thread so
-/// Custom 3rd-Person Camera XYZ Offset AND Dedicated 3rd-Person FOV cleanly yield during Cutscenes,
-/// Smartphone / Phone Camera use, Aiming / Scopes, and native 1st-Person view!
-fn update_cam_cutscene_phone_suspend(base: u64, rvas: &RvaTable) {
-    let cutscene_or_phone = is_any_cutscene_active_live(base, rvas) || is_ped_using_phone_live(base, rvas);
+/// `v4.3.1` (`GH #158`): Interaction UIApp hashes (`atm`, `bank`, `wardrobe`) that temporarily
+/// own the camera and require Custom 1P / 3P camera overrides to yield cleanly.
+const UIAPP_HASH_ATM: u32 = 0x81b0_0dfb;
+const UIAPP_HASH_BANK: u32 = 0x3a15_db98;
+const UIAPP_HASH_WARDROBE: u32 = 0x350b_cc77;
+
+fn is_ped_using_interaction_uiapp_live(base: u64, rvas: &RvaTable) -> bool {
+    base > 0x10000
+        && rvas.fn_is_uiapp_running_by_hash != 0
+        && (uiapp_is_running(base, rvas, UIAPP_HASH_ATM)
+            || uiapp_is_running(base, rvas, UIAPP_HASH_BANK)
+            || uiapp_is_running(base, rvas, UIAPP_HASH_WARDROBE))
+}
+
+/// Wave 7 (`#73`) + Stage 2 (`GH #86`) + `v4.3.1` (`GH #158`): Updates `CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE`,
+/// `CAM_IN_INTERIOR_LIVE`, `TP_CAM_AUTO_PAUSED_AIM_SCOPE`, and `CAM_IS_NATIVE_FP_ACTIVE` on the main
+/// simulation thread every tick so Custom/Native 1P AND Custom 3P XYZ/FOV cleanly yield during
+/// Cutscenes, Smartphone, ATMs, Wardrobes, Letterbox, Safehouse Interiors, Aiming, and Scopes!
+fn update_cam_cutscene_phone_suspend(base: u64, rvas: &RvaTable, tick: u64) {
+    let letterbox_active = rvas.g_cam_letterbox_blend != 0
+        && trainer::safe_read::<f32>((base + rvas.g_cam_letterbox_blend) as usize)
+            .is_some_and(|v| v.is_finite() && v > 0.01);
+    let cutscene_or_phone = is_any_cutscene_active_live(base, rvas)
+        || is_ped_using_phone_live(base, rvas)
+        || is_ped_using_interaction_uiapp_live(base, rvas)
+        || letterbox_active;
+    if tick % 4 == 0 {
+        let in_interior = read_local_ped(base, rvas)
+            .is_some_and(|ped| query_entity_interior_id(base, rvas, ped) != 0);
+        CAM_IN_INTERIOR_LIVE.store(in_interior, Ordering::Relaxed);
+    }
     let gp_dir = if rvas.cam_director_ptr != 0 {
         trainer::safe_read::<u64>((base + rvas.cam_director_ptr) as usize).unwrap_or(0)
     } else {
@@ -102528,9 +105153,37 @@ fn step_host_screen_fade_and_script_cam(
         } else {
             0
         };
+        let script_dir_flag = if rvas.cam_flag_script_dir_rendering != 0 {
+            trainer::safe_read::<u8>((base + rvas.cam_flag_script_dir_rendering) as usize)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let letterbox_blend = if rvas.g_cam_letterbox_blend != 0 {
+            trainer::safe_read::<f32>((base + rvas.g_cam_letterbox_blend) as usize).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let dom_dir = if rvas.cam_dominant_director_ptr != 0 {
+            trainer::safe_read::<u64>((base + rvas.cam_dominant_director_ptr) as usize).unwrap_or(0)
+        } else {
+            0
+        };
+        let anim_scene_dir = if rvas.cam_anim_scene_dir != 0 {
+            trainer::safe_read::<u64>((base + rvas.cam_anim_scene_dir) as usize).unwrap_or(0)
+        } else {
+            0
+        };
+        let script_or_letterbox_cam = is_script_or_letterbox_cam_active(
+            cin_flag,
+            script_dir_flag,
+            letterbox_blend,
+            dom_dir,
+            anim_scene_dir,
+        );
         let want_fallback_cam = should_emit_story_script_cam_fallback(
             cutscene_active,
-            cin_flag,
+            script_or_letterbox_cam,
             anim_scene_active,
             crate::coop::is_story_mission_active(),
         );
@@ -102737,15 +105390,23 @@ fn detect_active_story_mission_info(base: u64, rvas: &RvaTable) -> ActiveStoryMi
         }
     }
     let mflag = read_live_mission_flag(base, rvas);
-    let replay_flags = if rvas.fn_get_mission_replay_flags != 0 {
+    // `v4.3.1` (`#1882` / `#1883`): `g_mission_replay_mgr` (`0x09e24d98`) is a `u64` pointer
+    // (`CMissionReplayMgr*`), NOT an inline struct — dereference before reading `+0x1c0`/`+0x1ac`!
+    let replay_mgr_ptr = resolve_mission_replay_mgr_ptr(base, rvas.g_mission_replay_mgr, |a| {
+        trainer::safe_read::<u64>(a as usize)
+    });
+    let mut replay_flags = if rvas.fn_get_mission_replay_flags != 0 {
         read_mission_replay_flags(base, rvas)
-    } else if rvas.g_mission_replay_mgr != 0 {
-        trainer::safe_read::<u32>((base + rvas.g_mission_replay_mgr + 0x1c0) as usize).unwrap_or(0)
+    } else if let Some(mgr) = replay_mgr_ptr {
+        trainer::safe_read::<u32>((mgr + 0x1c0) as usize).unwrap_or(0)
     } else {
         0
     };
-    let replay_stage = if rvas.g_mission_replay_mgr != 0 {
-        trainer::safe_read::<u32>((base + rvas.g_mission_replay_mgr + 0x1ac) as usize).unwrap_or(0)
+    if !info.active && !mflag && (replay_flags & 1) == 0 && is_in_mission_replay_sandbox(base, rvas) {
+        replay_flags |= 1;
+    }
+    let replay_stage = if let Some(mgr) = replay_mgr_ptr {
+        trainer::safe_read::<u32>((mgr + 0x1ac) as usize).unwrap_or(0)
     } else {
         0
     };
@@ -104429,18 +107090,34 @@ fn apply_guest_mission_feeds(
     }
 }
 
-/// Pure Host Story script-camera fallback predicate (`#1809`):
-/// strictly requires a real active cutscene or scripted cinematic camera flag (`cin_flag != 0`)
-/// during an active Story Mission without an active `AnimScene` (NEVER fires on the permanent
-/// `g_camAnimSceneDirector` singleton pointer in Free Roam!).
+/// Pure scripted / letterboxed / AnimScene-director camera detector (`v4.3.1` `#1862` / `#1863`):
+/// catches non-Mocap letterboxed mission cameras (`camScriptDirector`, `g_cam_letterbox_blend`,
+/// and `dom_dir == camAnimSceneDirector`) in addition to `cam_flag_cutscene_or_cin`.
+#[inline]
+pub(crate) fn is_script_or_letterbox_cam_active(
+    cin_flag: u8,
+    script_dir_flag: u8,
+    letterbox_blend: f32,
+    dom_dir: u64,
+    anim_scene_dir: u64,
+) -> bool {
+    (cin_flag != 0)
+        || (script_dir_flag != 0)
+        || (letterbox_blend.is_finite() && letterbox_blend > 0.01)
+        || (dom_dir > 0x10000 && anim_scene_dir > 0x10000 && dom_dir == anim_scene_dir)
+}
+
+/// Pure Host Story script-camera fallback predicate (`#1809` / `v4.3.1` `#1863`):
+/// strictly requires a real active cutscene or scripted/letterboxed camera during an active Story
+/// Mission without an active `AnimScene` (NEVER fires in Free Roam!).
 #[inline]
 pub(crate) fn should_emit_story_script_cam_fallback(
     cutscene_active: bool,
-    cin_flag: u8,
+    script_or_letterbox_cam: bool,
     anim_scene_active: bool,
     story_mission_active: bool,
 ) -> bool {
-    (cutscene_active || cin_flag != 0) && !anim_scene_active && story_mission_active
+    (cutscene_active || script_or_letterbox_cam) && !anim_scene_active && story_mission_active
 }
 
 /// Clears Guest native bottom-center Objective (`fn_objective_clear`) & Spoken Subtitle
@@ -105143,24 +107820,44 @@ pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
     f32::from_bits(out_bits)
 }
 
+/// Deterministic fallback door key when `[CDoorSystemData + 0x10]` is `0` (`v4.3.1` `#1861` / `#1863`):
+/// combines `(u64::from(model_hash) << 32) | quantized_xyz_fnv1a` (0.5 m grid, guaranteed non-zero).
+#[inline]
+pub(crate) fn compute_fallback_door_key(model_hash: u32, pos: [f32; 3]) -> u64 {
+    let qx = (pos[0] * 2.0).round() as i32 as u32;
+    let qy = (pos[1] * 2.0).round() as i32 as u32;
+    let qz = (pos[2] * 2.0).round() as i32 as u32;
+    let mut h = 0x811c_9dc5u32;
+    for b in qx
+        .to_le_bytes()
+        .into_iter()
+        .chain(qy.to_le_bytes())
+        .chain(qz.to_le_bytes())
+    {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (u64::from(model_hash) << 32) | u64::from(h.max(1))
+}
+
 /// Host 1:1 `CDoorSystem` delta-streamer (60 m around Host & every peer anchor).
-fn step_host_door_sync(base: u64, rvas: &RvaTable, anchors: &[[f32; 3]], tick: u64) {
+/// Primary pass walks `rvas.object_pool` directly via `FastSafeReader` + `is_fw_pool_slot_active`
+/// + `fn_get_door_comp` (`[dc + 0x40] == CDoorSystemData*`) so ALL physical world/interior/bank
+/// doors sync immediately even when `CScriptDoorRegistry` (`g_door_reg_ptr`) is empty or has NULL
+/// double-door pointers; secondary pass merges deduplicated `g_door_reg_ptr` script overrides (`#1861`).
+fn step_host_door_sync(
+    base: u64,
+    rvas: &RvaTable,
+    anchors: &[[f32; 3]],
+    peer_count: usize,
+    tick: u64,
+) {
     if !crate::coop::is_world_sync_authority()
         || (!crate::coop::is_story_coop_mode() && !crate::coop::story_sync_enabled())
         || tick % 12 != 0
-        || rvas.g_door_reg_ptr == 0
-        || rvas.g_door_reg_count == 0
         || anchors.is_empty()
+        || (rvas.object_pool == 0 && (rvas.g_door_reg_ptr == 0 || rvas.g_door_reg_count == 0))
     {
-        return;
-    }
-    let Some(reg_ptr) = trainer::safe_read::<u64>((base + rvas.g_door_reg_ptr) as usize) else {
-        return;
-    };
-    let Some(reg_cnt) = trainer::safe_read::<u32>((base + rvas.g_door_reg_count) as usize) else {
-        return;
-    };
-    if reg_ptr <= 0x10000 || reg_cnt == 0 {
         return;
     }
     let resolve_obj: Option<extern "system" fn(u32) -> u64> = (rvas.fn_resolve_object_handle != 0)
@@ -105173,58 +107870,35 @@ fn step_host_door_sync(base: u64, rvas: &RvaTable, anchors: &[[f32; 3]], tick: u
         .then(|| unsafe {
             std::mem::transmute((base + rvas.fn_door_comp_get_open_ratio) as usize)
         });
-    let mut dirty: Vec<crate::coop::SyncedDoorEntry> = Vec::new();
     let Ok(mut prev_map) = COOP_HOST_LAST_DOOR_STATES.try_lock() else {
         return;
     };
-    for i in 0..reg_cnt.min(4096) {
-        if dirty.len() >= crate::coop::STORY_MISSION_MAX_DOORS {
-            break;
-        }
-        let entry = reg_ptr.wrapping_add(u64::from(i) * 0x30);
-        let Some(door_key) = trainer::safe_read::<u64>(entry as usize) else {
-            break;
-        };
-        if door_key == 0 {
-            continue;
-        }
-        let sys = trainer::safe_read::<u64>((entry + 0x08) as usize).unwrap_or(0);
-        if sys <= 0x10000 {
-            continue;
-        }
-        let obj_h = trainer::safe_read::<u32>((sys + 0x2c) as usize).unwrap_or(0);
-        let obj_ptr = if obj_h != 0 {
-            resolve_obj.map_or(0, |f| f(obj_h))
-        } else {
-            0
-        };
-        if obj_ptr <= 0x10000 || !trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, obj_ptr)
+    let prev_peers = COOP_HOST_DOOR_LAST_PEER_COUNT.swap(peer_count, Ordering::Relaxed);
+    if peer_count > prev_peers {
+        prev_map.clear();
+    }
+    let mut dirty: Vec<crate::coop::SyncedDoorEntry> = Vec::new();
+    let mut seen_keys: Vec<u64> = Vec::with_capacity(64);
+    let max_d2 = 60.0f32 * 60.0f32;
+    #[allow(clippy::too_many_arguments)]
+    fn record_host_door(
+        prev_map: &mut Vec<(u64, bool, u8)>,
+        seen_keys: &mut Vec<u64>,
+        dirty: &mut Vec<crate::coop::SyncedDoorEntry>,
+        tick: u64,
+        door_key: u64,
+        dpos: [f32; 3],
+        model_hash: u32,
+        is_locked: bool,
+        ratio_f: f32,
+    ) {
+        if door_key == 0
+            || dirty.len() >= crate::coop::STORY_MISSION_MAX_DOORS
+            || seen_keys.contains(&door_key)
         {
-            continue;
+            return;
         }
-        let Some((_, _, _, dpos)) = trainer::read_entity_basis_and_pos(obj_ptr, rvas) else {
-            continue;
-        };
-        let near_any = anchors.iter().any(|a| {
-            (dpos[0] - a[0]).powi(2) + (dpos[1] - a[1]).powi(2) + (dpos[2] - a[2]).powi(2)
-                <= 60.0 * 60.0
-        });
-        if !near_any {
-            continue;
-        }
-        let flags = trainer::safe_read::<u32>((sys + 0x34) as usize).unwrap_or(0);
-        let is_locked = is_door_system_flags_locked(flags);
-        let ratio_f = if let (Some(gdc), Some(gr)) = (get_door_comp, get_ratio)
-            && let Some(eid) = trainer::safe_read::<u32>((obj_ptr + rvas.ped_entity_id) as usize)
-            && eid != 0
-            && let dc = gdc(eid)
-            && dc > 0x10000
-        {
-            gr(dc)
-        } else {
-            let f16_raw = trainer::safe_read::<u16>((sys + 0xea) as usize).unwrap_or(0);
-            f16_bits_to_f32(f16_raw)
-        };
+        seen_keys.push(door_key);
         let norm = if ratio_f.is_finite() {
             ((ratio_f.clamp(-1.0, 1.0) + 1.0) * 127.5).round().clamp(0.0, 255.0) as u8
         } else {
@@ -105248,7 +107922,6 @@ fn step_host_door_sync(base: u64, rvas: &RvaTable, anchors: &[[f32; 3]], tick: u
             true
         };
         if changed {
-            let model_hash = (read_entity_model_hash64(obj_ptr) & 0xFFFF_FFFF) as u32;
             dirty.push(crate::coop::SyncedDoorEntry {
                 door_key,
                 pos: dpos,
@@ -105256,6 +107929,173 @@ fn step_host_door_sync(base: u64, rvas: &RvaTable, anchors: &[[f32; 3]], tick: u
                 is_locked,
                 open_ratio_q8: norm,
             });
+        }
+    }
+
+    // Pass 1 (Primary): Direct `object_pool` scan via `FastSafeReader` + `is_fw_pool_slot_active`
+    // (NO `find_nearby_entities_in_pool(..., 32)` prop cap so office furniture never hides doors!).
+    if rvas.object_pool != 0
+        && let Some(gdc) = get_door_comp
+    {
+        let mut reader = trainer::FastSafeReader::new();
+        if let Some(pool) = reader.read::<u64>((base + rvas.object_pool) as usize)
+            && pool > 0x10000
+            && let (Some(storage), Some(elem_size), Some(max_count), Some(flags_ptr)) = (
+                reader.read::<u64>((pool + rvas.pool_storage) as usize),
+                reader.read::<u32>((pool + rvas.pool_elem_size) as usize),
+                reader.read::<u32>((pool + rvas.pool_max_count) as usize),
+                reader.read::<u64>((pool + rvas.pool_flags) as usize),
+            )
+            && storage > 0x10000
+            && flags_ptr > 0x10000
+            && (64..=32_768).contains(&elem_size)
+            && max_count > 0
+            && max_count <= 32_768
+        {
+            let valid_mask = reader.read::<u32>((pool + 0x30) as usize).unwrap_or(0);
+            for i in 0..u64::from(max_count) {
+                if dirty.len() >= crate::coop::STORY_MISSION_MAX_DOORS {
+                    break;
+                }
+                let Some(fl) = reader.read::<u32>((flags_ptr + i * 4) as usize) else {
+                    break;
+                };
+                if !is_fw_pool_slot_active(fl, valid_mask) {
+                    continue;
+                }
+                let obj_ptr = storage + i * u64::from(elem_size);
+                if reader.read::<u64>(obj_ptr as usize).unwrap_or(0) <= 0x10000 {
+                    continue;
+                }
+                let Some(raw_pos) = reader.read::<[u32; 4]>((obj_ptr + rvas.ped_pos_packed) as usize)
+                else {
+                    continue;
+                };
+                let dpos = trainer::unpack_sector_pos(raw_pos);
+                if !dpos.iter().all(|v| v.is_finite() && v.abs() < 80_000.0) {
+                    continue;
+                }
+                let near_any = anchors.iter().any(|a| {
+                    (dpos[0] - a[0]).powi(2) + (dpos[1] - a[1]).powi(2) + (dpos[2] - a[2]).powi(2)
+                        <= max_d2
+                });
+                if !near_any {
+                    continue;
+                }
+                let eid = reader
+                    .read::<u32>((obj_ptr + rvas.ped_entity_id) as usize)
+                    .unwrap_or(0);
+                if eid == 0 {
+                    continue;
+                }
+                let dc = gdc(eid);
+                if dc <= 0x10000 {
+                    continue;
+                }
+                let sys = reader.read::<u64>((dc + 0x40) as usize).unwrap_or(0);
+                if sys <= 0x10000 {
+                    continue;
+                }
+                let raw_key = reader.read::<u64>((sys + 0x10) as usize).unwrap_or(0);
+                let model_hash = (read_entity_model_hash64(obj_ptr) & 0xFFFF_FFFF) as u32;
+                let door_key = if raw_key != 0 {
+                    raw_key
+                } else {
+                    compute_fallback_door_key(model_hash, dpos)
+                };
+                let flags = reader.read::<u32>((sys + 0x34) as usize).unwrap_or(0);
+                let is_locked = is_door_system_flags_locked(flags);
+                let ratio_f = if let Some(gr) = get_ratio {
+                    gr(dc)
+                } else {
+                    let f16_raw = reader.read::<u16>((sys + 0xea) as usize).unwrap_or(0);
+                    f16_bits_to_f32(f16_raw)
+                };
+                record_host_door(
+                    &mut prev_map,
+                    &mut seen_keys,
+                    &mut dirty,
+                    tick,
+                    door_key,
+                    dpos,
+                    model_hash,
+                    is_locked,
+                    ratio_f,
+                );
+            }
+        }
+    }
+
+    // Pass 2 (Secondary deduplicated merge): `CScriptDoorRegistry` (`g_door_reg_ptr`) overrides.
+    if dirty.len() < crate::coop::STORY_MISSION_MAX_DOORS
+        && rvas.g_door_reg_ptr != 0
+        && rvas.g_door_reg_count != 0
+        && let Some(reg_ptr) = trainer::safe_read::<u64>((base + rvas.g_door_reg_ptr) as usize)
+        && let Some(reg_cnt) = trainer::safe_read::<u32>((base + rvas.g_door_reg_count) as usize)
+        && reg_ptr > 0x10000
+        && reg_cnt > 0
+    {
+        for i in 0..reg_cnt.min(4096) {
+            if dirty.len() >= crate::coop::STORY_MISSION_MAX_DOORS {
+                break;
+            }
+            let entry = reg_ptr.wrapping_add(u64::from(i) * 0x30);
+            let Some(door_key) = trainer::safe_read::<u64>(entry as usize) else {
+                break;
+            };
+            if door_key == 0 || seen_keys.contains(&door_key) {
+                continue;
+            }
+            let sys = trainer::safe_read::<u64>((entry + 0x08) as usize).unwrap_or(0);
+            if sys <= 0x10000 {
+                continue;
+            }
+            let obj_h = trainer::safe_read::<u32>((sys + 0x2c) as usize).unwrap_or(0);
+            let obj_ptr = if obj_h != 0 {
+                resolve_obj.map_or(0, |f| f(obj_h))
+            } else {
+                0
+            };
+            if obj_ptr <= 0x10000
+                || !trainer::is_entity_live_in_pool(base, rvas, rvas.object_pool, obj_ptr)
+            {
+                continue;
+            }
+            let Some((_, _, _, dpos)) = trainer::read_entity_basis_and_pos(obj_ptr, rvas) else {
+                continue;
+            };
+            let near_any = anchors.iter().any(|a| {
+                (dpos[0] - a[0]).powi(2) + (dpos[1] - a[1]).powi(2) + (dpos[2] - a[2]).powi(2)
+                    <= max_d2
+            });
+            if !near_any {
+                continue;
+            }
+            let flags = trainer::safe_read::<u32>((sys + 0x34) as usize).unwrap_or(0);
+            let is_locked = is_door_system_flags_locked(flags);
+            let ratio_f = if let (Some(gdc), Some(gr)) = (get_door_comp, get_ratio)
+                && let Some(eid) = trainer::safe_read::<u32>((obj_ptr + rvas.ped_entity_id) as usize)
+                && eid != 0
+                && let dc = gdc(eid)
+                && dc > 0x10000
+            {
+                gr(dc)
+            } else {
+                let f16_raw = trainer::safe_read::<u16>((sys + 0xea) as usize).unwrap_or(0);
+                f16_bits_to_f32(f16_raw)
+            };
+            let model_hash = (read_entity_model_hash64(obj_ptr) & 0xFFFF_FFFF) as u32;
+            record_host_door(
+                &mut prev_map,
+                &mut seen_keys,
+                &mut dirty,
+                tick,
+                door_key,
+                dpos,
+                model_hash,
+                is_locked,
+                ratio_f,
+            );
         }
     }
     drop(prev_map);
@@ -105323,7 +108163,7 @@ fn apply_guest_door_sync(
                 d.pos,
                 1.5,
                 &[],
-                8,
+                32,
             ) {
                 if d.model_hash != 0
                     && ((read_entity_model_hash64(obj) & 0xFFFF_FFFF) as u32) != d.model_hash
@@ -105982,11 +108822,24 @@ pub(crate) fn compute_attributed_damage_fallback(
     }
 }
 
+/// Pure fatal-vs-partial damage classifier (`v4.3.1` `#1861` / `#1863` Bug #6):
+/// `fn_entity_apply_damage` (`0x02b831e0`) is `CEntity::Kill` / `FLT_MAX` (unconditionally lethal!),
+/// so it MUST ONLY run on the killing blow (`lethal || pre_hp - damage <= 0.5`), while partial
+/// non-lethal hits use `apply_network_damage_to_ped` (`health_comp_set_health`) for exact HP loss!
+#[inline]
+pub(crate) fn should_use_fatal_attributed_damage(
+    pre_hp: Option<f32>,
+    damage: f32,
+    lethal: bool,
+) -> bool {
+    lethal || pre_hp.is_some_and(|hp| damage.is_finite() && hp.is_finite() && hp - damage <= 0.5)
+}
+
 /// Applies real native attributed damage (`CEntityDamageInfo::Init` -> `CEntity::ApplyDamage` -> `dtor`)
-/// so `[ped_dmg_comp + 0x520]` (`last_attacker_handle`), cause-of-death weapon, and `CEventDamage`
-/// fire natively on Host for P2 (`partner_ped`) and P3/P4 Crew Squad (`local_ped`), keeping
-/// `apply_network_damage_to_ped` as exact HP / lethal fallback (using `ensure_read_ped_health` so
-/// fresh undamaged NPCs without a lazily-allocated `CHealthComponent` NEVER drop `0.0` HP!).
+/// on killing blows (`should_use_fatal_attributed_damage == true`) so `[ped_dmg_comp + 0x520]`
+/// (`last_attacker_handle`), cause-of-death weapon, and `CEventDamage` fire natively on Host for
+/// P2 (`partner_ped`) and P3/P4 Crew Squad (`local_ped`), while partial non-lethal hits skip
+/// fatal `fn_entity_apply_damage` and subtract exact HP cleanly via `apply_network_damage_to_ped`!
 fn apply_attributed_network_damage_to_ped(
     base: u64,
     rvas: &RvaTable,
@@ -106002,6 +108855,10 @@ fn apply_attributed_network_damage_to_ped(
         return false;
     }
     let pre_hp = ensure_read_ped_health(base, rvas, target_ped).map(|(h, _)| h);
+    let is_kill = should_use_fatal_attributed_damage(pre_hp, damage, lethal);
+    if !is_kill {
+        return apply_network_damage_to_ped(base, rvas, target_ped, damage, false);
+    }
     let mut ran_native = false;
     if attacker_ped > 0x10000
         && rvas.fn_entity_dmg_info_init != 0
@@ -106047,11 +108904,11 @@ fn apply_attributed_network_damage_to_ped(
     }
     let post_hp = ensure_read_ped_health(base, rvas, target_ped).map(|(h, _)| h);
     let dead_now = is_ped_dead_safe(base, rvas, target_ped);
-    if lethal && !dead_now {
+    if !dead_now {
         return apply_network_damage_to_ped(base, rvas, target_ped, damage.max(1000.0), true);
     }
     if let Some(rem) = compute_attributed_damage_fallback(ran_native, pre_hp, post_hp, damage) {
-        return apply_network_damage_to_ped(base, rvas, target_ped, rem, lethal);
+        return apply_network_damage_to_ped(base, rvas, target_ped, rem, true);
     }
     ran_native
 }
@@ -107244,7 +110101,7 @@ fn step_disable_hunger_tiredness(base: u64, rvas: &RvaTable) {
         let target = if attr_id == 10 {
             0
         } else {
-            let (base_r, max_r) = read_ped_attr_min_max(base, rvas, ped, attr_id).unwrap_or((50, 100));
+            let (base_r, max_r) = read_ped_attr_base_max(base, rvas, ped, attr_id).unwrap_or((50, 100));
             resolve_hunger_fatigue_baseline_rank(base_r, max_r)
         };
         let cur_rank = read_ped_attr_rank_and_max(base, rvas, ped, attr_id)
@@ -110798,6 +113655,7 @@ mod tests {
                     scale: 1.5,
                     collision: true,
                 }),
+                preview_gen: 0,
                 retries_left: 40,
             });
         }
@@ -120767,13 +123625,14 @@ mod tests {
         ]);
         assert_eq!(ordered, vec!["child_scope", "child_mag", "parent_rifle"]);
 
-        // 3: Focus (`ty == 2`) workout window compaction + steroid `5/5` (`tier >= 4`) preservation.
+        // 3: Focus (`ty == 2`) workout window compaction + steroid `5/5` (`tier >= 4`) preservation
+        //    strictly on `INT [obj + 0x1c]` (`FLOAT [obj + 0x18]` is never written as an i32!).
         let wins = [(100u32, 0u32), (101, 1), (102, 2), (103, 8), (104, 9)];
         assert_eq!(compact_physique_workout_window_entries(&wins), vec![(103, 8), (104, 9)]);
-        assert_eq!(compute_physique_strength_tiers_preserving_steroids(4, 4, 5), (4, 4));
-        assert_eq!(compute_physique_strength_tiers_preserving_steroids(4, 4, 4), (4, 4));
-        assert_eq!(compute_physique_strength_tiers_preserving_steroids(4, 4, 2), (1, 1));
-        assert_eq!(compute_physique_strength_tiers_preserving_steroids(2, 2, 5), (3, 3));
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(4, 5), 4);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(4, 4), 4);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(4, 2), 1);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(2, 5), 3);
 
         // 4: GH #137 async 3-stage BuckMe bootstrapper transitions.
         assert_eq!(
@@ -121024,7 +123883,7 @@ mod tests {
         assert!((compute_spooner_preview_ground_z(10.0, -0.85) - 10.87).abs() < 1e-3);
         assert!((compute_spooner_preview_ground_z(10.0, 0.25) - 10.02).abs() < 1e-3);
         assert!((compute_spooner_preview_ground_z(10.0, -50.0) - 14.02).abs() < 1e-3);
-        assert!(!is_manual_veh_spawn(Some(VehPostSpawn::SpoonerPreview(0x1234))));
+        assert!(!is_manual_veh_spawn(Some(VehPostSpawn::SpoonerPreview(0x1234, 1))));
 
         // 9. GH #127 (@LeeRox24): Sunburn/sweat/shader-param poisoning detector for auto-heal
         assert!(!is_ped_metabolism_sunburn_poisoned(-1.0, 0.0, 0.0, 0.0, 0.0, 0));
@@ -121164,13 +124023,13 @@ mod tests {
         assert_eq!(compute_stat_step_int(2, -5, 7), 0);
         assert!((compute_stat_step_float(40.0, -2.5) - 37.5).abs() < 1e-4);
 
-        // 9. #1809: Script camera fallback NEVER fires in Free Roam or while an AnimScene is running:
-        assert!(!should_emit_story_script_cam_fallback(false, 0, false, false));
-        assert!(!should_emit_story_script_cam_fallback(true, 1, false, false));
-        assert!(!should_emit_story_script_cam_fallback(false, 0, false, true));
-        assert!(!should_emit_story_script_cam_fallback(true, 1, true, true));
-        assert!(should_emit_story_script_cam_fallback(true, 0, false, true));
-        assert!(should_emit_story_script_cam_fallback(false, 1, false, true));
+        // 9. #1809 / #1863: Script camera fallback NEVER fires in Free Roam or while an AnimScene is running:
+        assert!(!should_emit_story_script_cam_fallback(false, false, false, false));
+        assert!(!should_emit_story_script_cam_fallback(true, true, false, false));
+        assert!(!should_emit_story_script_cam_fallback(false, false, false, true));
+        assert!(!should_emit_story_script_cam_fallback(true, true, true, true));
+        assert!(should_emit_story_script_cam_fallback(true, false, false, true));
+        assert!(should_emit_story_script_cam_fallback(false, true, false, true));
 
         // 10. #1814 GAP #1: Mission lifecycle resolver falls back cleanly to real mission / Replay state
         //     when the primary `g_scr_threads` `IsMissionScript` bit-2 scan finds no thread:
@@ -121347,5 +124206,498 @@ mod tests {
         assert!((f32::from_bits(BODY_MUSCLE_BITS.load(Ordering::Relaxed))).abs() < 1e-6);
         assert!((f32::from_bits(BODY_MUSCLE_DEF_BITS.load(Ordering::Relaxed))).abs() < 1e-6);
         assert_eq!(BODY_SKEL_TARGET_PED.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn v431_campaign_audit_six_fixes_unit_tests() {
+        // 1. Bug #1: World transition / loading detector + 45-tick post-load settle counter + Pause action defer:
+        assert!(!compute_world_transition_or_loading(0, 0, false, false, false, false));
+        assert!(compute_world_transition_or_loading(1, 0, false, false, false, false));
+        assert!(compute_world_transition_or_loading(0, 1, false, false, false, false));
+        assert!(!compute_world_transition_or_loading(0, 2, false, false, false, false)); // only bit 0
+        assert!(compute_world_transition_or_loading(0, 0, true, false, false, false));
+        assert!(compute_world_transition_or_loading(0, 0, false, true, false, false));
+        assert!(compute_world_transition_or_loading(0, 0, false, false, true, false));
+        assert!(compute_world_transition_or_loading(0, 0, false, false, false, true));
+        assert_eq!(step_coop_transition_settle_counter(true, 0), (true, 45));
+        assert_eq!(step_coop_transition_settle_counter(true, 12), (true, 45));
+        assert_eq!(step_coop_transition_settle_counter(false, 45), (true, 44));
+        assert_eq!(step_coop_transition_settle_counter(false, 1), (true, 0));
+        assert_eq!(step_coop_transition_settle_counter(false, 0), (false, 0));
+        assert!(should_defer_pause_mission_action(0, true)); // SkipStage deferred during load
+        assert!(should_defer_pause_mission_action(1, true)); // RestartStage deferred during load
+        assert!(should_defer_pause_mission_action(2, true)); // RestartMission deferred during load
+        assert!(!should_defer_pause_mission_action(3, true)); // QuitMission / Abort NEVER blocked!
+        assert!(!should_defer_pause_mission_action(0, false));
+
+        // 2. Bug #3: Co-Op HUD suppression logic (strictly false in live 3D, true on pause/loading/fade/letterbox/cutscene):
+        assert!(!compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.0, false, false, 0, false
+        ));
+        assert!(!compute_should_suppress_coop_hud(
+            false, 0, 2, false, 0.14, 0x05, 0.009, false, false, 0, false
+        ));
+        assert!(!compute_should_suppress_coop_hud(
+            false, 0, 0, false, f32::NAN, 0, f32::NAN, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            true, 0, 0, false, 0.0, 0, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 1, 0, false, 0.0, 0, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 1, false, 0.0, 0, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, true, 0.0, 0, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.15, 0, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0x02, 0.0, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.02, false, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.0, true, false, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.0, false, true, 0, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.0, false, false, 1, false
+        ));
+        assert!(compute_should_suppress_coop_hud(
+            false, 0, 0, false, 0.0, 0, 0.0, false, false, 0, true
+        ));
+        GAME_PAUSED_LIVE.store(false, Ordering::Relaxed);
+        PAUSE_UIAPP_ACTIVE_LIVE.store(false, Ordering::Relaxed);
+        COOP_HUD_SUPPRESSED_LIVE.store(false, Ordering::Relaxed);
+        assert!(!should_suppress_coop_hud());
+        COOP_HUD_SUPPRESSED_LIVE.store(true, Ordering::Relaxed);
+        assert!(should_suppress_coop_hud());
+        COOP_HUD_SUPPRESSED_LIVE.store(false, Ordering::Relaxed);
+        assert!(!should_suppress_coop_hud());
+
+        // 3. Bug #4: Fallback deterministic door key is stable & non-zero:
+        let dk1 = compute_fallback_door_key(0x1234_5678, [-2689.2, -6149.8, 4.9]);
+        let dk2 = compute_fallback_door_key(0x1234_5678, [-2689.2, -6149.8, 4.9]);
+        let dk3 = compute_fallback_door_key(0x1234_5678, [-2680.0, -6149.8, 4.9]);
+        assert_ne!(dk1, 0);
+        assert_eq!(dk1, dk2);
+        assert_ne!(dk1, dk3);
+        assert_eq!(dk1 >> 32, 0x1234_5678);
+
+        // 4. Bug #5: Letterboxed / camScriptDirector / dom==anim_scene triggers script cam fallback
+        //    STRICTLY during active Story Missions (zero Free Roam spam!):
+        assert!(!is_script_or_letterbox_cam_active(0, 0, 0.0, 0x20000, 0x30000));
+        assert!(is_script_or_letterbox_cam_active(1, 0, 0.0, 0x20000, 0x30000));
+        assert!(is_script_or_letterbox_cam_active(0, 1, 0.0, 0x20000, 0x30000));
+        assert!(is_script_or_letterbox_cam_active(0, 0, 0.5, 0x20000, 0x30000));
+        assert!(is_script_or_letterbox_cam_active(0, 0, 0.0, 0x30000, 0x30000));
+        assert!(!is_script_or_letterbox_cam_active(0, 0, 0.0, 0x100, 0x100)); // invalid low ptr
+        assert!(!is_script_or_letterbox_cam_active(0, 0, f32::NAN, 0, 0));
+        let lb_active = is_script_or_letterbox_cam_active(0, 0, 1.0, 0, 0);
+        assert!(should_emit_story_script_cam_fallback(false, lb_active, false, true));
+        assert!(!should_emit_story_script_cam_fallback(false, lb_active, false, false)); // Free Roam stays 0!
+        assert!(!should_emit_story_script_cam_fallback(false, lb_active, true, true)); // AnimScene takes precedence
+
+        // 5. Bug #6: `should_use_fatal_attributed_damage` skips `CEntity::Kill` on partial hits (`100 -> ~85`):
+        assert!(!should_use_fatal_attributed_damage(Some(100.0), 15.0, false));
+        assert!(!should_use_fatal_attributed_damage(Some(100.0), 99.0, false));
+        assert!(should_use_fatal_attributed_damage(Some(100.0), 99.5, false));
+        assert!(should_use_fatal_attributed_damage(Some(10.0), 15.0, false));
+        assert!(should_use_fatal_attributed_damage(Some(100.0), 15.0, true));
+        assert!(!should_use_fatal_attributed_damage(None, 15.0, false));
+        assert!(should_use_fatal_attributed_damage(None, 15.0, true));
+        assert!(!should_use_fatal_attributed_damage(Some(100.0), f32::NAN, false));
+    }
+
+    #[test]
+    fn v431_gh158_camera_yield_and_gh159_safe_teleport_tests() {
+        // --- GH #158: 1P/3P camera hard-yield on ATM/scripted cam + smooth Safehouse interior yield ---
+        assert!(!should_yield_fp_cam(false, false));
+        assert!(should_yield_fp_cam(true, false));
+        assert!(should_yield_fp_cam(false, true));
+        assert!(should_yield_fp_cam(true, true));
+
+        // Hard-yield on ATM / scripted / cutscene / explicit camera mode drops alpha IMMEDIATELY to 0.0 (zero smear!):
+        let a_atm = eval_tp_cam_effective_alpha(1.0, true, false, true, false, false, false, false, 0.016);
+        assert!((a_atm - 0.0).abs() < 1e-6);
+        let a_cut = eval_tp_cam_effective_alpha(1.0, true, true, false, false, false, false, false, 0.016);
+        assert!((a_cut - 0.0).abs() < 1e-6);
+        let a_hard = eval_tp_cam_effective_alpha(1.0, true, false, false, true, false, false, false, 0.016);
+        assert!((a_hard - 0.0).abs() < 1e-6);
+
+        // Entering a Safehouse interior (`in_interior = true`) smoothly blends down toward 0.0 (NOT instant pop),
+        // and leaving (`in_interior = false`) smoothly restores back toward 1.0!
+        let a_in1 = eval_tp_cam_effective_alpha(1.0, true, false, false, false, false, true, false, 0.05);
+        assert!(a_in1 > 0.05 && a_in1 < 0.95);
+        let mut a_in_end = a_in1;
+        for _ in 0..8 {
+            a_in_end = eval_tp_cam_effective_alpha(a_in_end, true, false, false, false, false, true, false, 0.10);
+        }
+        assert!(a_in_end < 0.01);
+        let a_out1 = eval_tp_cam_effective_alpha(0.0, true, false, false, false, false, false, false, 0.05);
+        assert!(a_out1 > 0.05 && a_out1 < 0.95);
+        let mut a_out_end = a_out1;
+        for _ in 0..8 {
+            a_out_end = eval_tp_cam_effective_alpha(a_out_end, true, false, false, false, false, false, false, 0.10);
+        }
+        assert!(a_out_end > 0.99);
+
+        // --- GH #159: Wall-clock fall shield (pause during settle, re-arm, falling extend, God-Mode-safe restore) ---
+        // 1. Only records bits WE actually added (preserving pre-existing mission/user invincibility!):
+        assert_eq!(compute_teleport_fall_shield_added_mask(0), (1 << 2) | (1 << 4));
+        assert_eq!(compute_teleport_fall_shield_added_mask(1 << 4), 1 << 2);
+        assert_eq!(compute_teleport_fall_shield_added_mask((1 << 2) | (1 << 4)), 0);
+        // 2. Restore clears ONLY added bits and NEVER touches flags when `LOOP_PLAYER_GOD` is ON:
+        assert_eq!(compute_teleport_fall_shield_restore_flags((1 << 2) | (1 << 4), false), (true, true));
+        assert_eq!(compute_teleport_fall_shield_restore_flags(1 << 2, false), (true, false));
+        assert_eq!(compute_teleport_fall_shield_restore_flags((1 << 2) | (1 << 4), true), (false, false));
+        assert_eq!(compute_teleport_fall_shield_restore_flags(0, false), (false, false));
+        // 3. Wall-clock pause/refresh during settle, hold post-unfreeze, extend while falling up to 6.0 s cap:
+        let t0 = 10_000_000u64;
+        let (exp0, u0, c0) = step_teleport_fall_shield_clock(t0 + 2_500_000, t0 + 4_000_000, t0 + 6_000_000, true, None);
+        assert!(!exp0);
+        assert_eq!(u0, t0 + 2_500_000 + TELEPORT_FALL_SHIELD_POST_SETTLE_US);
+        assert_eq!(c0, t0 + 2_500_000 + TELEPORT_FALL_SHIELD_HARD_CAP_US_SPAN);
+        // Still active before `until_us`:
+        let (exp1, u1, _) = step_teleport_fall_shield_clock(u0 - 500_000, u0, c0, false, Some(0.0));
+        assert!(!exp1);
+        assert_eq!(u1, u0);
+        // At expiry while still falling fast (`vel_z = -8.0`), extends cleanly without expiring mid-air:
+        let (exp2, u2, _) = step_teleport_fall_shield_clock(u0 + 1, u0, c0, false, Some(-8.0));
+        assert!(!exp2);
+        assert!(u2 > u0 && u2 <= c0);
+        // Once landed (`vel_z = -0.2`) past expiry, expires cleanly:
+        let (exp3, u3, c3) = step_teleport_fall_shield_clock(u2 + 1, u2, c0, false, Some(-0.2));
+        assert!(exp3);
+        assert_eq!((u3, c3), (0, 0));
+        // Even if falling continuously, hard cap (`now >= hard_cap_us`) guarantees expiry:
+        let (exp4, u4, c4) = step_teleport_fall_shield_clock(c0 + 1, u2, c0, false, Some(-25.0));
+        assert!(exp4);
+        assert_eq!((u4, c4), (0, 0));
+
+        // --- GH #159: Explicit-3D local floor priority vs widened fallback probe + settle entry ---
+        assert_eq!(compute_teleport_settle_deadline_ms(true), 4_000);
+        assert_eq!(compute_teleport_settle_deadline_ms(false), 1_500);
+        // Local 4 m floor (`P1-4`) stays strict `[z + 1.5, z - 4.0]`:
+        assert_eq!(explicit_3d_probe_window(45.0), (46.5, 5.5));
+        assert!(is_explicit_3d_probe_hit_valid(45.0, 42.0));
+        assert!(!is_explicit_3d_probe_hit_valid(45.0, 20.0)); // rejected by local probe!
+        // Fallback probe widens to `[z + 1.5, z - 80.0]` ONLY after 0.6 s and strictly for `< 350 m`:
+        assert!(!should_run_explicit_3d_fallback_probe(45.0, 500_000));
+        assert!(should_run_explicit_3d_fallback_probe(45.0, 600_000));
+        assert!(!should_run_explicit_3d_fallback_probe(400.0, 2_000_000)); // intentional skydive preserved!
+        assert_eq!(explicit_3d_fallback_probe_window(45.0), (46.5, 81.5));
+        assert!(is_explicit_3d_fallback_hit_valid(45.0, 20.0));
+        assert!(is_explicit_3d_fallback_hit_valid(45.0, -35.0));
+        assert!(!is_explicit_3d_fallback_hit_valid(45.0, -36.0));
+        // Settle entry: enters on BOTH far warps AND short unprobed warps, skips >= 350 m skydives:
+        assert!(should_enter_teleport_settle(true, true, 15.0));
+        assert!(should_enter_teleport_settle(false, false, 30.0)); // short unprobed warp settles!
+        assert!(!should_enter_teleport_settle(false, true, 15.0)); // short probed warp lands immediately!
+        assert!(!should_enter_teleport_settle(true, false, 400.0)); // skydive preset skips settle!
+    }
+
+    #[test]
+    fn v431_replay_sandbox_exit_preclean_and_replay_mgr_deref_tests() {
+        // 1. `m_returnUrl` prefix guard ("amer" -> MarkGameModeForExit; empty/junk -> LaunchGameMode Story000):
+        let amer = u32::from_le_bytes(*b"amer");
+        assert!(is_valid_game_mode_return_url_prefix(amer));
+        assert!(!is_valid_game_mode_return_url_prefix(0));
+        assert!(!is_valid_game_mode_return_url_prefix(u32::from_le_bytes(*b"http")));
+        assert!(!is_valid_game_mode_return_url_prefix(u32::from_le_bytes(*b"land")));
+        assert_eq!(GAME_MODE_KEY_STORY000, 0x1de0_5eb0);
+        assert_eq!(select_replay_sandbox_exit_method(0x20000, amer, true, true), 1);
+        assert_eq!(select_replay_sandbox_exit_method(0x20000, 0, true, true), 2);
+        assert_eq!(select_replay_sandbox_exit_method(0, amer, true, true), 2);
+        assert_eq!(select_replay_sandbox_exit_method(0x20000, amer, false, true), 2);
+        assert_eq!(select_replay_sandbox_exit_method(0x20000, 0, true, false), 0);
+        assert_eq!(select_replay_sandbox_exit_method(0x20000, amer, false, false), 0);
+
+        // 2. `PreClean` wait budget: 900 pause-safe ticks (~15 s) for Replay exit vs 45 for Free Roam quit:
+        assert_eq!(preclean_wait_budget_ticks(true), 900);
+        assert_eq!(preclean_wait_budget_ticks(false), 45);
+        assert_eq!(PRECLEAN_REPLAY_POST_EXIT_SETTLE_TICKS, 30);
+
+        // 3. `g_mission_replay_mgr` pointer dereference safety (NEVER treat BSS slot address as inline struct!):
+        let mut probed_addr = 0u64;
+        assert_eq!(
+            resolve_mission_replay_mgr_ptr(0x1_0000_0000, 0x09e2_4d98, |a| {
+                probed_addr = a;
+                Some(0x7ff6_5555_0000)
+            }),
+            Some(0x7ff6_5555_0000)
+        );
+        assert_eq!(probed_addr, 0x1_09e2_4d98);
+        assert_eq!(resolve_mission_replay_mgr_ptr(0, 0x09e2_4d98, |_| Some(0x20000)), None);
+        assert_eq!(resolve_mission_replay_mgr_ptr(0x1_0000_0000, 0, |_| Some(0x20000)), None);
+        assert_eq!(resolve_mission_replay_mgr_ptr(0x1_0000_0000, 0x09e2_4d98, |_| Some(0x100)), None);
+        assert_eq!(resolve_mission_replay_mgr_ptr(0x1_0000_0000, 0x09e2_4d98, |_| None), None);
+    }
+
+    #[test]
+    fn v431_scorty_spooner_four_fixes_unit_tests() {
+        // 1. Scorty #1: Unfreeze guard on F9 Spooner / Detached Free Cam exit (never leaves player
+        //    frozen when closing F9, while honoring manual player freeze & another active cam!).
+        assert!(should_unfreeze_player_on_cam_exit(true, false, false));
+        assert!(!should_unfreeze_player_on_cam_exit(false, false, false));
+        assert!(!should_unfreeze_player_on_cam_exit(true, true, false));
+        assert!(!should_unfreeze_player_on_cam_exit(true, false, true));
+
+        // 2. Scorty #2: `set_spooner_live_cam_with_menu` / `is_spooner_live_cam_with_menu` state
+        //    transitions + pure bypass predicate while Spooner Spawn List menu is open.
+        set_spooner_cam_active(false);
+        set_spooner_live_cam_with_menu(false);
+        assert!(!is_spooner_cam_active());
+        assert!(!is_spooner_live_cam_with_menu());
+        assert!(!should_allow_spooner_live_cam_with_menu(false, false));
+        assert!(!should_allow_spooner_live_cam_with_menu(false, true));
+        assert!(!should_allow_spooner_live_cam_with_menu(true, false));
+        assert!(should_allow_spooner_live_cam_with_menu(true, true));
+        set_spooner_cam_active(true);
+        set_spooner_live_cam_with_menu(true);
+        assert!(is_spooner_cam_active());
+        assert!(is_spooner_live_cam_with_menu());
+        assert!(should_allow_spooner_live_cam_with_menu(
+            is_spooner_cam_active(),
+            is_spooner_live_cam_with_menu()
+        ));
+
+        // 3. Scorty #3: Preview generation invalidation rejects ALL stale async ghost spawns
+        //    (objects=0, vehicles=1, peds=2), and exiting Spooner bumps gen + clears wanted state.
+        assert!(should_accept_spooner_preview_entity(true, 2, 0xAA55, 7, 2, 0xAA55, 7));
+        assert!(!should_accept_spooner_preview_entity(false, 2, 0xAA55, 7, 2, 0xAA55, 7)); // F9 exited
+        assert!(!should_accept_spooner_preview_entity(true, 2, 0, 7, 2, 0xAA55, 7)); // cleared
+        assert!(!should_accept_spooner_preview_entity(true, 2, 0xAA55, 8, 2, 0xAA55, 7)); // stale gen
+        assert!(!should_accept_spooner_preview_entity(true, 2, 0xAA55, 7, 2, 0xAA55, 0)); // zero gen
+        assert!(!should_accept_spooner_preview_entity(true, 2, 0xAA55, 7, 1, 0xAA55, 7)); // kind mismatch
+        assert!(!should_accept_spooner_preview_entity(true, 2, 0xAA55, 7, 2, 0xBB66, 7)); // hash mismatch
+
+        // Exiting F9 (`set_spooner_cam_active(false)`) bumps generation, resets live-cam flag,
+        // clears `wanted_hash64`, and wakes `HAS_SPOONER_PREVIEW_WORK` when an active ghost exists.
+        let gen_before = SPOONER_PREVIEW_GEN.load(Ordering::Acquire);
+        {
+            let mut g = SPOONER_PREVIEW_STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            g.wanted_kind = 2;
+            g.wanted_hash64 = 0x1122_3344;
+            g.in_flight_kind = 2;
+            g.in_flight_hash64 = 0x1122_3344;
+            g.in_flight_gen = gen_before;
+            g.active_kind = 2;
+            g.active_hash64 = 0x1122_3344;
+            g.active_ptr = 0x7FF6_1234_0000;
+        }
+        HAS_SPOONER_PREVIEW_WORK.store(false, Ordering::Release);
+        set_spooner_cam_active(false);
+        assert!(!is_spooner_live_cam_with_menu());
+        assert!(SPOONER_PREVIEW_GEN.load(Ordering::Acquire) > gen_before);
+        assert!(HAS_SPOONER_PREVIEW_WORK.load(Ordering::Acquire));
+        {
+            let mut g = SPOONER_PREVIEW_STATE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert_eq!(g.wanted_hash64, 0);
+            assert_eq!(g.in_flight_gen, 0);
+            // Reset synthetic pointer after asserting wake behavior.
+            g.active_ptr = 0;
+            g.active_kind = 0;
+            g.active_hash64 = 0;
+        }
+        HAS_SPOONER_PREVIEW_WORK.store(false, Ordering::Release);
+
+        // Orphan preview deletion queue drains cleanly with deterministic retries & expiry.
+        let mut q: Vec<(u64, u8, u8)> = vec![
+            (0x0000_0000_0000_0000, 2, 5), // invalid ptr dropped immediately
+            (0x7FF6_0001_0000, 2, 3),      // succeeds on pass 1
+            (0x7FF6_0002_0000, 1, 2),      // fails pass 1, succeeds pass 2
+            (0x7FF6_0003_0000, 0, 1),      // fails on final retry -> pruned
+        ];
+        let mut pass = 0u32;
+        let del1 = drain_orphan_preview_queue_with(&mut q, |ptr, _kind| {
+            pass += 1;
+            ptr == 0x7FF6_0001_0000
+        });
+        assert_eq!(del1, 1);
+        assert_eq!(pass, 3);
+        assert_eq!(q, vec![(0x7FF6_0002_0000, 1, 1)]);
+        let del2 = drain_orphan_preview_queue_with(&mut q, |ptr, _kind| ptr == 0x7FF6_0002_0000);
+        assert_eq!(del2, 1);
+        assert!(q.is_empty());
+
+        // 4. Scorty #4: Weapon `0` -> DisarmAll vs non-zero -> GiveAndEquip, Relationship `0..=3`
+        //    classification, and 5-tick disarm settle cancellation when user gives a weapon!
+        assert_eq!(classify_spooner_ped_weapon_op(0), SpoonerPedWeaponOp::DisarmAll);
+        assert_eq!(
+            classify_spooner_ped_weapon_op(0x1B06_D571),
+            SpoonerPedWeaponOp::GiveAndEquip(0x1B06_D571)
+        );
+        assert_eq!(classify_spooner_ped_relationship(0), SpoonerPedRelationshipMode::Neutral);
+        assert_eq!(classify_spooner_ped_relationship(1), SpoonerPedRelationshipMode::Friendly);
+        assert_eq!(classify_spooner_ped_relationship(2), SpoonerPedRelationshipMode::Hostile);
+        assert_eq!(classify_spooner_ped_relationship(3), SpoonerPedRelationshipMode::Bodyguard);
+        assert_eq!(classify_spooner_ped_relationship(99), SpoonerPedRelationshipMode::Neutral);
+
+        {
+            let mut sq = SPOONER_PED_DISARM_SETTLE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            sq.clear();
+        }
+        HAS_SPOONER_PED_DISARM_SETTLE.store(false, Ordering::Release);
+        schedule_spooner_ped_disarm_settle(0x7FF6_9999_0000);
+        assert!(HAS_SPOONER_PED_DISARM_SETTLE.load(Ordering::Acquire));
+        cancel_spooner_ped_disarm_settle(0x7FF6_9999_0000);
+        assert!(!HAS_SPOONER_PED_DISARM_SETTLE.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn v431_gh136_fitness_denormal_repair_thresholds_and_morph_guard_tests() {
+        // 1. Corrupted `f32` denormals (`bits in 1..=10`) on `ScriptCharacterPhysique + 0x18`
+        //    self-heal to `0.0f32`, while valid `0.0f32` and normal floats stay untouched!
+        assert_eq!(repair_physique_f32_denormal_bits(0), None);
+        assert_eq!(repair_physique_f32_denormal_bits(1), Some(0.0));
+        assert_eq!(repair_physique_f32_denormal_bits(3), Some(0.0));
+        assert_eq!(repair_physique_f32_denormal_bits(10), Some(0.0));
+        assert_eq!(repair_physique_f32_denormal_bits(1.0f32.to_bits()), None);
+        assert_eq!(repair_physique_f32_denormal_bits((-2.5f32).to_bits()), None);
+
+        // 2. Strength tier (`[obj + 0x1c]` ONLY) preserves steroid `>= 4` on Lv 4..5, steps down on Lv 1..3.
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(4, 5), 4);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(5, 4), 5);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(4, 3), 2);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(2, 5), 3);
+        assert_eq!(compute_physique_strength_tier_preserving_steroids(0, 1), 0);
+
+        // 3. `a29` (Muscle) uses exact vanilla threshold scale `[20, 40, 60, 80, 100]` (`Lv. 1` never wipes to `0`!),
+        //    while non-`a29` attributes preserve existing `map_gym_level_to_attr_rank` scaling.
+        assert_eq!(map_gym_level_to_attr_rank_for_id(29, 1, 100), 20);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(29, 2, 100), 40);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(29, 3, 100), 60);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(29, 4, 100), 80);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(29, 5, 100), 100);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(14, 1, 100), 0);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(14, 3, 100), 50);
+        assert_eq!(map_gym_level_to_attr_rank_for_id(14, 5, 100), 100);
+
+        // 4. Event `0x94` / `CurrentLevel` (`0x29BF0DEE`) NEVER writes `0..=3` to `stat_perm_body_weight`.
+        assert!(!should_sync_fitness_event94_perm(0, 0xAAAA_BBBB));
+        assert!(!should_sync_fitness_event94_perm(0xAAAA_BBBB, 0xAAAA_BBBB));
+        assert!(should_sync_fitness_event94_perm(0x1111_2222, 0xAAAA_BBBB));
+
+        // 5. Visual `ApplyBodyFatMuscle` sculpt sliders NEVER clobber RPG attributes (`a29`/`a19`).
+        assert!(!should_apply_body_fat_muscle_touch_rpg_attrs());
+    }
+
+    #[test]
+    fn v431_hoss_watercraft_physics_and_autopilot_guard_tests() {
+        // 1. Watercraft predicate: boats (`9/10/11`) and submarines (`15`) true; wheeled road
+        //    vehicles, aircraft, trains, and `None` false.
+        for vt in [9u8, 10, 11, 15] {
+            assert!(is_watercraft_vehicle_type(Some(vt)));
+        }
+        for vt in [0u8, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14] {
+            assert!(!is_watercraft_vehicle_type(Some(vt)));
+        }
+        assert!(!is_watercraft_vehicle_type(None));
+
+        // 2. Road Auto-Drive predicate: cars (`0`), quads (`2`), bikes (`7`), bicycles (`8`) true;
+        //    boats, submarines, aircraft, blimps, trains, draft/mounted, and `None` strictly false.
+        for vt in [0u8, 2, 7, 8] {
+            assert!(vehicle_supports_road_autopilot(Some(vt)));
+        }
+        for vt in [1u8, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15] {
+            assert!(!vehicle_supports_road_autopilot(Some(vt)));
+        }
+        assert!(!vehicle_supports_road_autopilot(None));
+
+        // 3. `vehicle_snapshot_needs_repair_tracked`: vehicles lacking `CDamageComp` with zero
+        //    door/tyre/fragment damage NEVER loop `VehicleRepairSilent` (even without Vehicle God!).
+        let no_dmg_comp = VehicleDamageSnapshot {
+            has_damage_comp: false,
+            ..Default::default()
+        };
+        let mut bl = VehicleAutoRepairBaseline::default();
+        assert!(!vehicle_snapshot_needs_repair_tracked(0x9001, &no_dmg_comp, false, &mut bl));
+        assert!(!vehicle_snapshot_needs_repair_tracked(0x9001, &no_dmg_comp, true, &mut bl));
+        let burst_no_comp = VehicleDamageSnapshot {
+            has_damage_comp: false,
+            any_tyre_burst: true,
+            ..Default::default()
+        };
+        assert!(vehicle_snapshot_needs_repair_tracked(0x9001, &burst_no_comp, false, &mut bl));
+
+        // 4. `AUTOPILOT_STATUS_UNSUPPORTED_VEH` & monotonic `AUTOPILOT_STATUS_SEQ` bump on repeated
+        //    rejections so UI reliably re-toasts repeated clicks on a boat.
+        assert_eq!(AUTOPILOT_STATUS_UNSUPPORTED_VEH, 6);
+        let seq0 = autopilot_status_seq();
+        set_autopilot_status(AUTOPILOT_STATUS_UNSUPPORTED_VEH);
+        assert_eq!(autopilot_status(), AUTOPILOT_STATUS_UNSUPPORTED_VEH);
+        let seq1 = autopilot_status_seq();
+        assert_eq!(seq1, seq0 + 1);
+        set_autopilot_status(AUTOPILOT_STATUS_UNSUPPORTED_VEH);
+        assert_eq!(autopilot_status_seq(), seq1 + 1);
+        set_autopilot_status(AUTOPILOT_STATUS_IDLE);
+        assert_eq!(autopilot_status(), AUTOPILOT_STATUS_IDLE);
+    }
+
+    #[test]
+    fn v431_p0_ped_deferred_destroy_and_replay_vm_probe_tests() {
+        // 1. Blocker #1 (`#1907` / `#1908`): Spooner destructor routing guarantees ZERO `CPed`
+        //    ever passes into `fn_destroy_entity` (Vehicles -> VehicleSafe, Peds -> PedDeferred,
+        //    Objects -> ObjectDestroyEntity ONLY when confirmed live in `object_pool`).
+        assert_eq!(
+            select_spooner_entity_destroy_route(1, true, false, false),
+            SpoonerEntityDestroyRoute::VehicleSafe
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(255, true, false, false),
+            SpoonerEntityDestroyRoute::VehicleSafe
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(2, false, true, false),
+            SpoonerEntityDestroyRoute::PedDeferred
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(255, false, true, false),
+            SpoonerEntityDestroyRoute::PedDeferred
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(2, false, false, false),
+            SpoonerEntityDestroyRoute::PedDeferred
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(0, false, false, true),
+            SpoonerEntityDestroyRoute::ObjectDestroyEntity
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(255, false, false, true),
+            SpoonerEntityDestroyRoute::ObjectDestroyEntity
+        );
+        // Never misroute a ped hint or dead entity into `ObjectDestroyEntity`:
+        assert_eq!(
+            select_spooner_entity_destroy_route(2, false, true, true),
+            SpoonerEntityDestroyRoute::PedDeferred
+        );
+        assert_eq!(
+            select_spooner_entity_destroy_route(0, false, false, false),
+            SpoonerEntityDestroyRoute::Skip
+        );
+
+        // 2. Blocker #2 (`#1907` / `#1908`): `VerifyAndCleanup` accepts `is_in_mission_replay_sandbox`
+        //    immediately (`Ok=1`, zero `Err(12)` fallback!) even when `replay_flags == 0` and
+        //    `active_matched == false`.
+        assert!(!is_mission_replay_entry_confirmed(0, false, false));
+        assert!(is_mission_replay_entry_confirmed(1, false, false));
+        assert!(is_mission_replay_entry_confirmed(0, true, false));
+        assert!(is_mission_replay_entry_confirmed(0, false, true));
+        assert!(is_mission_replay_entry_confirmed(0x0, false, true));
     }
 }

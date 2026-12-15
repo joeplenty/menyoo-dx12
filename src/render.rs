@@ -4760,13 +4760,13 @@ impl MenyooRenderer {
         //     contention -> zero 1-frame nametag, minimap, pill, or compass blinks; 0.00 ms offline!).
         let mut coop_onscreen_peers = Vec::new();
         let mut coop_pills_bottom_y = 0i32;
-        let game_paused = super::hook::is_game_paused();
+        let suppress_coop_hud = super::hook::should_suppress_coop_hud();
         let coop_hud = if allow_ext && super::coop::is_active() {
             Some(super::coop::hud_snapshot())
         } else {
             None
         };
-        if !game_paused
+        if !suppress_coop_hud
             && let Some(ref hud) = coop_hud
             && hud.active
         {
@@ -4888,7 +4888,7 @@ impl MenyooRenderer {
         };
 
         // 6a. Unified Online bottom-left Kill / Death / Join / Leave / Host Migration feed.
-        if !game_paused
+        if !suppress_coop_hud
             && let Some(ref hud) = coop_hud
             && hud.active
             && super::coop::should_draw_killfeed()
@@ -4914,7 +4914,7 @@ impl MenyooRenderer {
 
         // 6c. Multiplayer bottom-left live in-game chat box (`[T]` recalls last 6 lines at full opacity!).
         //     Anchored strictly ABOVE minimap, toasts, unified feed, and inline `[T]` input bar!
-        let chat_top_y = if !game_paused
+        let chat_top_y = if !suppress_coop_hud
             && let Some(ref hud) = coop_hud
             && hud.active
             && state.cfg.coop_show_chat
@@ -4943,7 +4943,7 @@ impl MenyooRenderer {
 
         // 6d. Off-screen friend/objective/finish compass — clamped cleanly below top-right HUD pills
         //     AND strictly above bottom-left toast/feed/chat cards so edge pills never peek behind notifications!
-        if !game_paused
+        if !suppress_coop_hud
             && let Some(ref hud) = coop_hud
             && hud.active
             && super::coop::should_draw_compass()
@@ -4962,8 +4962,8 @@ impl MenyooRenderer {
         }
 
         // 6e. Story Mode Co-Op bottom-center Fallback Mission Objective / Subtitle Strip:
-        //     Auto-hides on Host, while paused, in Spooner Camera, or when native CUIFeedManager is active!
-        if !game_paused
+        //     Auto-hides on Host, while paused/loading/cutscene, in Spooner Camera, or when native CUIFeedManager is active!
+        if !suppress_coop_hud
             && !spooner_cam_live
             && let Some(ref hud) = coop_hud
             && hud.active

@@ -91,14 +91,7 @@ impl MenyooState {
 
             SubmenuId::VehicleDrivingAi => {
                 items.push(MenuItem::sep("---Auto-Drive---"));
-                let ap_lbl = match hook::autopilot_status() {
-                    hook::AUTOPILOT_STATUS_WAYPOINT => "Driving to Waypoint",
-                    hook::AUTOPILOT_STATUS_CRUISE => "Cruising",
-                    hook::AUTOPILOT_STATUS_ARRIVED => "Arrived",
-                    hook::AUTOPILOT_STATUS_NO_WAYPOINT => "No Waypoint Set",
-                    hook::AUTOPILOT_STATUS_NO_VEHICLE => "Enter a Vehicle",
-                    _ => "Idle",
-                };
+                let ap_lbl = Self::autopilot_status_label(hook::autopilot_status());
                 items.push(MenuItem::tag(
                     "Auto-Drive Status",
                     ap_lbl.into(),

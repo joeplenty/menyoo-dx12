@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "v4.3.0",
+    [string]$Version = "v4.3.1",
     [string]$OutDir = "",
     [string]$RvasPath = "",
     [string]$NamesPath = "",
@@ -12,6 +12,12 @@ param(
     [string]$TrainerDll = "",
     [string]$OnlineDll = "",
     [string]$BothDll = "",
+    [string]$BothVersionDll = "",
+    [string]$BothAsiDll = "",
+    [string]$TrainerVersionDll = "",
+    [string]$TrainerAsiDll = "",
+    [string]$OnlineVersionDll = "",
+    [string]$OnlineAsiDll = "",
     [string]$ChaosPackDll = "",
     [string]$LauncherExe = "",
     [string]$ServerExe = "",
@@ -93,7 +99,9 @@ if (-not $SkipBuild) {
     try {
         $remapFlags = "--remap-path-prefix=$($env:USERPROFILE)=/src --remap-path-prefix=$($RepoRoot)=/menyoo"
         $env:RUSTFLAGS = if ($prevRustFlags) { "$prevRustFlags $remapFlags" } else { $remapFlags }
-        if (-not $OnlineOnly) {
+        $generatedArtifacts = New-Object System.Collections.ArrayList
+
+if (-not $OnlineOnly) {
             & cargo build --release --bin menyoo-preview
             if ($LASTEXITCODE -ne 0) { throw "cargo build --release --bin menyoo-preview failed" }
             & cargo build --release -p menyoo-relay --bin menyoo-relay
@@ -101,17 +109,23 @@ if (-not $SkipBuild) {
             if ($BuildAllModes) {
                 $varRoot = Join-Path $RepoRoot "target\release\variants"
                 New-Item -ItemType Directory -Path "$varRoot\trainer", "$varRoot\online", "$varRoot\both" -Force | Out-Null
-                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --lib -- -C link-arg=/DEBUG:NONE
-                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (trainer) failed" }
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features proxy-dxgi --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (trainer proxy-dxgi) failed" }
                 Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varRoot\trainer\dxgi.dll" -Force
-                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone --lib -- -C link-arg=/DEBUG:NONE
-                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (online) failed" }
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone,proxy-dxgi --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (online proxy-dxgi) failed" }
                 Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varRoot\online\dxgi.dll" -Force
-                & cargo rustc --release -p menyoo-dx12-proxy --features coop --lib -- -C link-arg=/DEBUG:NONE
-                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (both) failed" }
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop,proxy-version --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (both proxy-version) failed" }
+                Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varRoot\both\version.dll" -Force
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop,proxy-asi --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (both proxy-asi) failed" }
+                Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varRoot\both\MenyooDX12.dll" -Force
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop,proxy-dxgi --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (both proxy-dxgi) failed" }
                 Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varRoot\both\dxgi.dll" -Force
             } else {
-                & cargo rustc --release -p menyoo-dx12-proxy --lib -- -C link-arg=/DEBUG:NONE
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop,proxy-dxgi --lib -- -C link-arg=/DEBUG:NONE
                 if ($LASTEXITCODE -ne 0) { throw "cargo rustc --release -p menyoo-dx12-proxy failed" }
             }
             if (Test-Path -LiteralPath "$RepoRoot\crates\menyoo-chaos-pack\Cargo.toml" -PathType Leaf) {
@@ -123,8 +137,8 @@ if (-not $SkipBuild) {
             if ($OnlineOnly -and (-not $OnlineDll)) {
                 $varOnline = Join-Path $RepoRoot "target\release\variants\online"
                 New-Item -ItemType Directory -Path $varOnline -Force | Out-Null
-                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone --lib -- -C link-arg=/DEBUG:NONE
-                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (online) failed" }
+                & cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone,proxy-dxgi --lib -- -C link-arg=/DEBUG:NONE
+                if ($LASTEXITCODE -ne 0) { throw "cargo rustc (online proxy-dxgi) failed" }
                 Copy-Item -LiteralPath "$RepoRoot\target\release\dxgi.dll" -Destination "$varOnline\dxgi.dll" -Force
             }
             if (Test-Path -LiteralPath "$RepoRoot\crates\menyoo-server\Cargo.toml" -PathType Leaf) {
@@ -141,6 +155,8 @@ if (-not $SkipBuild) {
         Pop-Location
     }
 }
+
+$generatedArtifacts = New-Object System.Collections.ArrayList
 
 if (-not $OnlineOnly) {
 $pkgName = "Menyoo-DX12-$Version-Windows-x64"
@@ -291,27 +307,46 @@ if (Test-Path -LiteralPath "$RepoRoot\scripts\deploy-server-ubuntu.sh" -PathType
     Copy-Item -LiteralPath "$RepoRoot\scripts\deploy-server-ubuntu.sh" -Destination "$stage\scripts\deploy-server-ubuntu.sh" -Force
 }
 Set-Content -LiteralPath "$stage\menyooStuff\version.txt" -Value $Version -Encoding ASCII
-$primaryDll = if ($BothDll -and (Test-Path -LiteralPath $BothDll -PathType Leaf)) { $BothDll } else { "$RepoRoot\target\release\dxgi.dll" }
+$primaryDll = if ($BothDll -and (Test-Path -LiteralPath $BothDll -PathType Leaf)) {
+    $BothDll
+} elseif (Test-Path -LiteralPath "$RepoRoot\target\release\variants\both\dxgi.dll" -PathType Leaf) {
+    "$RepoRoot\target\release\variants\both\dxgi.dll"
+} else {
+    "$RepoRoot\target\release\dxgi.dll"
+}
 Copy-Item -LiteralPath $primaryDll -Destination "$stage\dxgi.dll" -Force
 
-# Stage optional modular 3-mode binaries (bins/{trainer,online,both}/dxgi.dll) when available.
-$variantMap = [ordered]@{
-    "trainer" = if ($TrainerDll) { $TrainerDll } else { "$RepoRoot\target\release\variants\trainer\dxgi.dll" }
-    "online"  = if ($OnlineDll)  { $OnlineDll }  else { "$RepoRoot\target\release\variants\online\dxgi.dll" }
-    "both"    = if ($BothDll)    { $BothDll }    else { "$RepoRoot\target\release\variants\both\dxgi.dll" }
-}
+# Stage clean single-role modular binaries in bins/ without duplicating root dxgi.dll into bins/both/dxgi.dll!
+# - Root dxgi.dll               -> both (coop,proxy-dxgi: ONLY dxgi.dll exports)
+# - bins/both/version.dll       -> both (coop,proxy-version: ONLY version.dll exports)
+# - bins/both/MenyooDX12.dll    -> both (coop,proxy-asi: ZERO Windows system DLL exports)
+# - bins/trainer/dxgi.dll       -> trainer (proxy-dxgi)
+# - bins/online/dxgi.dll        -> online (coop-standalone,proxy-dxgi)
+$variantFiles = @(
+    @{ Rel = "trainer\dxgi.dll";       Src = if ($TrainerDll)        { $TrainerDll }        else { "$RepoRoot\target\release\variants\trainer\dxgi.dll" } },
+    @{ Rel = "online\dxgi.dll";        Src = if ($OnlineDll)         { $OnlineDll }         else { "$RepoRoot\target\release\variants\online\dxgi.dll" } },
+    @{ Rel = "both\version.dll";       Src = if ($BothVersionDll)    { $BothVersionDll }    else { "$RepoRoot\target\release\variants\both\version.dll" } },
+    @{ Rel = "both\MenyooDX12.dll";    Src = if ($BothAsiDll)        { $BothAsiDll }        else { "$RepoRoot\target\release\variants\both\MenyooDX12.dll" } },
+    @{ Rel = "trainer\version.dll";    Src = if ($TrainerVersionDll) { $TrainerVersionDll } else { "$RepoRoot\target\release\variants\trainer\version.dll" } },
+    @{ Rel = "trainer\MenyooDX12.dll"; Src = if ($TrainerAsiDll)     { $TrainerAsiDll }     else { "$RepoRoot\target\release\variants\trainer\MenyooDX12.dll" } },
+    @{ Rel = "online\version.dll";     Src = if ($OnlineVersionDll)  { $OnlineVersionDll }  else { "$RepoRoot\target\release\variants\online\version.dll" } },
+    @{ Rel = "online\MenyooDX12.dll";  Src = if ($OnlineAsiDll)      { $OnlineAsiDll }      else { "$RepoRoot\target\release\variants\online\MenyooDX12.dll" } }
+)
 $stagedVariants = @()
-foreach ($vKey in $variantMap.Keys) {
-    $vSrc = $variantMap[$vKey]
+foreach ($vf in $variantFiles) {
+    $vSrc = $vf.Src
     if ($vSrc -and (Test-Path -LiteralPath $vSrc -PathType Leaf)) {
-        $vDir = Join-Path "$stage\bins" $vKey
-        New-Item -ItemType Directory -Path $vDir -Force | Out-Null
-        Copy-Item -LiteralPath $vSrc -Destination (Join-Path $vDir "dxgi.dll") -Force
-        $stagedVariants += $vKey
+        $vDst = Join-Path "$stage\bins" $vf.Rel
+        $vDir = Split-Path -Parent $vDst
+        if (-not (Test-Path -LiteralPath $vDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $vDir -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $vSrc -Destination $vDst -Force
+        $stagedVariants += $vf.Rel.Replace('\', '/')
     }
 }
 if ($stagedVariants.Count -gt 0) {
-    Write-Host "[Bundle] Staged modular variant binaries in bins/: $($stagedVariants -join ', ')" -ForegroundColor Green
+    Write-Host "[Bundle] Staged single-role binaries in bins/: $($stagedVariants -join ', ')" -ForegroundColor Green
 }
 
 # Stage optional Chaos & Fun Pack addon strictly in addons/ (NEVER auto-installed into menyooStuff/plugins/!).
@@ -368,7 +403,7 @@ See docs\RELAY_HOSTING.md and docs\MULTIPLAYER.md for full details.
     Write-Host "[Bundle] Bundled standalone room-code relay server in relay/menyoo-relay.exe (+ deploy-relay-ubuntu.sh)." -ForegroundColor Green
 }
 Copy-Item "$RepoRoot\config\menyooConfig.example.ini"  "$stage\config\menyooConfig.example.ini" -Force
-Copy-Item "$RepoRoot\config\menyooConfig.example.ini"  "$stage\menyooStuff\menyooConfig.ini" -Force
+Copy-Item "$RepoRoot\config\menyooConfig.example.ini"  "$stage\menyooStuff\menyooConfig.example.ini" -Force
 if (Test-Path -LiteralPath "$RepoRoot\config\keybinds.example.ini" -PathType Leaf) {
     Copy-Item -LiteralPath "$RepoRoot\config\keybinds.example.ini" -Destination "$stage\config\keybinds.example.ini" -Force
     Copy-Item -LiteralPath "$RepoRoot\config\keybinds.example.ini" -Destination "$stage\menyooStuff\keybinds.example.ini" -Force
@@ -564,15 +599,17 @@ EASIEST WAY (Automatic 3-Mode Installer):
      [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op)
      [3] Both                  (Trainer + Online Co-Op)
 3. Select the folder that contains your Windows DirectX 12 engine or game .exe
-   (NOT a game data folder, and NOT a desktop GUI launcher shortcut folder --
-   if you pick a GUI launcher folder, Install-Menyoo.cmd auto-detects the
-   real DirectX 12 engine folder and offers to install directly there!).
+   (NOT a game data folder, and NOT a desktop GUI launcher root -- if you pick
+   a desktop launcher folder, Install-Menyoo.cmd warns you and installs safely
+   into mods\MenyooDX12.dll + mods\menyooStuff\ or redirects to engines\*\bin\
+   instead of dropping dxgi.dll beside the launcher!).
 
 1-CLICK AUTO-UPDATER:
 - Double-click Update-Menyoo.cmd anytime (here or inside your runner folder) to check GitHub Releases and update while preserving your chosen mode and 100% of your configs, saves, outfits, loadouts, scripts, plugins & chained DLLs!
 
 OR MANUAL DRAG-AND-DROP:
-- Copy BOTH `dxgi.dll` AND the entire `menyooStuff` folder into the same folder as your DirectX 12 engine/game .exe!
+- Copy BOTH `dxgi.dll` AND the entire `menyooStuff` folder into the same folder as your DirectX 12 engine/game .exe (do NOT drop `dxgi.dll` beside a desktop GUI launcher EXE -- use `mods\MenyooDX12.dll` + `mods\menyooStuff\` or the actual `engines\*\bin\` folder instead)!
+- Release ZIPs bundle `menyooStuff\menyooConfig.example.ini` instead of `menyooConfig.ini`, so extracting over an existing install never wipes your settings or keybinds. On a fresh install, `Install-Menyoo.cmd` seeds `menyooConfig.ini` from the example template, or Menyoo creates it automatically on first launch.
 - Already using OptiScaler, ReShade, or another `dxgi.dll` mod? Run Install-Menyoo.cmd and pick [1] Install as version.dll (keeps your existing dxgi.dll untouched!). NEVER rename dxgi.dll to a random DLL name (Windows checks export tables, so random names will not load; only dxgi.dll, version.dll, or mods\MenyooDX12.dll for mods\/ASI loaders work!).
 
 TO UNINSTALL:
@@ -586,9 +623,17 @@ IN-GAME:
 - Discord: https://discord.gg/P5yrCNCDFT
 "@ | Set-Content -LiteralPath "$stage\README.txt" -Encoding ASCII
 
+if (Test-Path -LiteralPath "$stage\menyooStuff\menyooConfig.ini") {
+    throw "Refusing to bundle menyooStuff\menyooConfig.ini inside Release ZIP (would overwrite existing user settings on manual extract; bundle menyooConfig.example.ini only)."
+}
+if (Test-Path -LiteralPath "$stage\bins\both\dxgi.dll") {
+    throw "Refusing to bundle redundant duplicate bins\both\dxgi.dll (root dxgi.dll is already the combined proxy-dxgi build)."
+}
+
 $entryCount = New-PosixZipFromStage -StageDir $stage -PkgRootName $pkgName -ZipPath $zipPath
 $szMB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
 Write-Host "Packaged POSIX Release ZIP: $zipPath ($szMB MB, $entryCount entries, 0 backslashes)" -ForegroundColor Green
+[void]$generatedArtifacts.Add($zipPath)
 }
 
 $shouldPackageOnline = $PackageOnlineStandalone -or $OnlineOnly
@@ -616,7 +661,7 @@ if ($shouldPackageOnline) {
         throw "Menyoo Online server binary not found: $resolvedServer (build with: cargo build --release -p menyoo-server --bin menyoo-server)"
     }
     if (-not (Test-Path -LiteralPath $resolvedOnlineDll -PathType Leaf)) {
-        throw "Menyoo Online zero-cheats dxgi.dll not found: $resolvedOnlineDll (build with: cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone --lib)"
+        throw "Menyoo Online zero-cheats dxgi.dll not found: $resolvedOnlineDll (build with: cargo rustc --release -p menyoo-dx12-proxy --no-default-features --features coop-standalone,proxy-dxgi --lib)"
     }
 
     Remove-Item $onlineStage, $onlineZipPath -Recurse -Force -ErrorAction SilentlyContinue
@@ -678,4 +723,22 @@ Community & support: https://discord.gg/P5yrCNCDFT
     $onlineEntries = New-PosixZipFromStage -StageDir $onlineStage -PkgRootName $onlinePkgName -ZipPath $onlineZipPath
     $onlineSzMB = [math]::Round((Get-Item -LiteralPath $onlineZipPath).Length / 1MB, 2)
     Write-Host "Packaged POSIX Online Standalone ZIP: $onlineZipPath ($onlineSzMB MB, $onlineEntries entries, 0 backslashes)" -ForegroundColor Green
+    [void]$generatedArtifacts.Add($onlineZipPath)
+}
+
+if ($generatedArtifacts.Count -gt 0) {
+    $shaPath = Join-Path $OutDir "SHA256SUMS.txt"
+    $sumLines = New-Object System.Collections.ArrayList
+    foreach ($artPath in @($generatedArtifacts | Sort-Object { Split-Path -Leaf $_ })) {
+        if ($artPath -and (Test-Path -LiteralPath $artPath -PathType Leaf)) {
+            $hashHex = (Get-FileHash -LiteralPath $artPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $artName = Split-Path -Leaf $artPath
+            [void]$sumLines.Add("$hashHex  $artName")
+        }
+    }
+    if ($sumLines.Count -gt 0) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($shaPath, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+        Write-Host "Wrote checksums: $shaPath ($($sumLines.Count) file(s))" -ForegroundColor Green
+    }
 }

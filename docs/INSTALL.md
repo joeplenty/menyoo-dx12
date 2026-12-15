@@ -2,14 +2,16 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v4.3.0-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
+1. Download **`Menyoo-DX12-v4.3.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
    - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
    - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
    - **`[3]` Both** — Full Menyoo DX12 Trainer + Menyoo Online Co-Op together.
    - *(Optional, OFF by default)* During `[1]` or `[3]` install, you can opt into the MIT **Chaos & Fun Pack** addon (`addons\menyoo_chaos_pack.dll` -> `menyooStuff\plugins\`) for novelty superpowers, chaos guns, car fly, and Rainbomizer, or skip it to keep the Core Trainer 100% clean.
-3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`) and **NOT** a Cargo source build output (`sources\*\target\release\`). If your runner keeps its `.exe` inside `\bin\` or `\bins\`, the installer redirects there automatically (and warns if a Cargo build directory is selected).
+3. Pick your launcher / runner folder containing your Windows DirectX 12 `.exe` — **NOT** your raw game files folder (`MicrosoftGame.Config` / `*.rpf`) and **NOT** a Cargo source build output (`sources\*\target\release\`). If you select a desktop GUI launcher root (e.g. a PyInstaller / WebView2 / Electron front-end with `engines\` or `mods\`), the installer warns you and installs safely into `mods\MenyooDX12.dll` + `mods\menyooStuff\` or redirects to the actual `engines\*\bin\` engine folder instead of placing `dxgi.dll` beside the launcher. If your runner keeps its `.exe` inside `\bin\` or `\bins\`, the installer redirects there automatically.
 4. Launch normally and press **`F7`** (or **`RB + D-Pad Down`** / **`R1 + D-Pad Down`** on controller).
+
+If you prefer manual drag-and-drop extraction over an existing install, Release ZIPs intentionally bundle `menyooStuff\menyooConfig.example.ini` instead of `menyooConfig.ini` so your custom keybinds and settings are never overwritten. On a fresh install, `Install-Menyoo.cmd` seeds `menyooConfig.ini` from `menyooConfig.example.ini` (or Menyoo creates `menyooConfig.ini` automatically on first launch).
 
 To update to a newer release anytime, double-click **`Update-Menyoo.cmd`** (in either the extracted Release folder or directly inside your DirectX 12 runner folder beside `Uninstall-Menyoo.cmd`) or choose **`[U] Check & Update`** inside `Install-Menyoo.cmd`. It fetches the official GitHub Release over TLS 1.2, verifies `dxgi.dll` and `menyooStuff\languages\en-US.json`, replaces locked/in-use `dxgi.dll` files cleanly via automatic NTFS hot-swap (even if a GUI launcher is still open — just restart your launcher/game afterward), preserves your selected install mode (`menyooStuff\install_mode.txt`), and updates in place while preserving 100% of your `menyooConfig.ini`, saved vehicles, outfits, weapon loadouts, spooner maps, plugins, scripts, custom language edits, and chained DLLs. You can switch modes anytime by re-running `Install-Menyoo.cmd` and picking `[1]`, `[2]`, or `[3]`.
 
@@ -81,7 +83,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
 └── menyooStuff/           # Also found in parent folder when loaded from mods\
     ├── version.txt        # Installed release version tag (used by Update-Menyoo.cmd)
     ├── install_mode.txt   # Installed mode: trainer, online, or both (preserved on update)
-    ├── menyooConfig.ini   # Theme, HUD, audio, and hotkeys
+    ├── menyooConfig.ini          # Your theme, HUD, audio & hotkeys (auto-created on first launch or fresh install; never overwritten)
+    ├── menyooConfig.example.ini  # Bundled default config reference (safe for manual ZIP extracts)
     ├── keybinds.example.ini # Optional macro-pad / F1-F24 custom keybinds template (rename to keybinds.ini)
     ├── names.json         # Catalog names (also embedded inside Trainer/Both dxgi.dll)
     ├── rvas.json          # Optional local override (not needed for normal play)
