@@ -731,7 +731,7 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($norm.Equals($PickedDir, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($seen.Contains($norm)) { return }
-        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
+        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm $true).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object {
                 ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
@@ -2066,7 +2066,7 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if (Test-IsCargoBuildDir $norm) { return }
         if ($seen.Contains($norm)) { return }
-        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
+        if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm $true).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$') } |
             Sort-Object LastWriteTime -Descending |
@@ -2103,7 +2103,7 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
     return @($found)
 }
 
-function Test-IsDesktopLauncherRoot([string]$Dir) {
+function Test-IsDesktopLauncherRoot([string]$Dir, [bool]$SkipCompanionScan = $false) {
     if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) {
         return [PSCustomObject]@{ IsLauncherRoot = $false; Reasons = @(); HasModsDir = $false; HasEnginesDir = $false; EngineCandidates = @() }
     }
@@ -2136,7 +2136,7 @@ function Test-IsDesktopLauncherRoot([string]$Dir) {
     # Only scan local engine subfolders inside $norm (engines\*\bin\, bins\, bin\, etc.) when markers or launcher EXEs exist.
     $engineCands = @()
     $strongMarkers = ($hasEnginesDir -or $hasInternalDir -or $hasWebView2 -or $hasElectron)
-    if ($strongMarkers -or ($launcherExes.Count -gt 0 -and $directDx12Exes.Count -eq 0 -and (-not $hasDirectAgility))) {
+    if ((-not $SkipCompanionScan) -and ($strongMarkers -or ($launcherExes.Count -gt 0 -and $directDx12Exes.Count -eq 0 -and (-not $hasDirectAgility)))) {
         $allComp = @(Find-CompanionDx12EngineDirs $norm)
         $localComp = @($allComp | Where-Object { $_.Dir.StartsWith("$norm\", [System.StringComparison]::OrdinalIgnoreCase) })
         $engineCands = if ($localComp.Count -gt 0) { $localComp } else { $allComp }
