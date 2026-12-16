@@ -2,10 +2,6 @@
 
 A modular DirectX 12 trainer, overlay, and 1:1 shared-world co-op mod menu for Windows.
 
-## Installer Fix
-
-- **Fixed DirectX 12 launcher scanning crashing with `CallDepthOverflow`:** Resolved a recursive function-call issue between `Test-IsDesktopLauncherRoot` and `Find-CompanionDx12EngineDirs` that caused the installer to repeatedly scan launcher directories until PowerShell exceeded its maximum call depth. Added a `SkipCompanionScan` parameter to prevent nested launcher checks from triggering additional companion engine scans. Tested successfully.
-
 [Download Latest](https://github.com/joeplenty/menyoo-dx12/releases/latest) · [Install Guide](docs/INSTALL.md) · [Features](docs/FEATURES.md) · [Multiplayer](docs/MULTIPLAYER.md) · [Changelog](CHANGELOG.md) · [Discord](https://discord.gg/P5yrCNCDFT)
 
 <img src="docs/screenshots/ui_01_overview.png" alt="Menyoo DX12" width="100%"/>
@@ -45,4 +41,4 @@ If your launcher already uses `F7`, change `open_key` under `[settings]` in `men
 - Guides: [Install](docs/INSTALL.md) · [Features](docs/FEATURES.md) · [Multiplayer](docs/MULTIPLAYER.md) · [Dedicated Servers](docs/DEDICATED_SERVERS.md) · [Lua Scripting](docs/LUA_SCRIPTING.md) · [Plugin SDK](docs/PLUGIN_SDK.md) · [Relay Hosting](docs/RELAY_HOSTING.md) · [Wire Protocol](docs/MP_WIRE_PROTOCOL.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [Addons](docs/ADDONS_AND_CUSTOMIZATION_GUIDE.md) · [Known Issues](docs/KNOWN_ISSUES.md)
 - Source & License: **100% open-source under the [MIT License](LICENSE)** — full Rust workspace including the DX12 overlay/trainer core (`src/`), universal proxy (`proxy/`), multiplayer protocol & relay (`crates/menyoo-mp-proto`, `crates/menyoo-relay`), dedicated server (`crates/menyoo-server`), standalone launcher (`crates/menyoo-launcher`), plugin SDK (`crates/menyoo-plugin-sdk`), installer, language packs, and docs.
 
-Optional tips to support development: https://ko-fi.com/joetty
+Optional tips to support development: https://ko-fi.com/joetty\
