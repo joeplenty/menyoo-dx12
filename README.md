@@ -2,6 +2,10 @@
 
 A modular DirectX 12 trainer, overlay, and 1:1 shared-world co-op mod menu for Windows.
 
+## Installer Fix
+
+- **Fixed DirectX 12 launcher scanning crashing with `CallDepthOverflow`:** Resolved a recursive function-call issue between `Test-IsDesktopLauncherRoot` and `Find-CompanionDx12EngineDirs` that caused the installer to repeatedly scan launcher directories until PowerShell exceeded its maximum call depth. Added a `SkipCompanionScan` parameter to prevent nested launcher checks from triggering additional companion engine scans. Tested successfully.
+
 [Download Latest](https://github.com/joeplenty/menyoo-dx12/releases/latest) · [Install Guide](docs/INSTALL.md) · [Features](docs/FEATURES.md) · [Multiplayer](docs/MULTIPLAYER.md) · [Changelog](CHANGELOG.md) · [Discord](https://discord.gg/P5yrCNCDFT)
 
 <img src="docs/screenshots/ui_01_overview.png" alt="Menyoo DX12" width="100%"/>
