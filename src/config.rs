@@ -1695,6 +1695,7 @@ pub struct MenyooConfig {
     pub manual_trans_pad_toggle: bool,
     pub native_fp_fov_deg: f32,
     pub fp_pad_toggle: bool,
+    pub view_button_cycle: bool,
     /// `v3.7.2` Wave 9 (`#ticket-0016`, `#suggestions`, `GH #81`): Closet-Safe Custom Hair &
     /// Grooming Lock, Front-Facing Wardrobe/Skin Preview Camera, Strip NPCs Gender Filter
     /// (`0=All`, `1=Female Only`, `2=Male Only`), Disable Hunger & Tiredness, Hide Long Arms
@@ -2085,6 +2086,7 @@ impl Default for MenyooConfig {
             manual_trans_pad_toggle: false,
             native_fp_fov_deg: 0.0,
             fp_pad_toggle: false,
+            view_button_cycle: false,
             lock_custom_grooming: false,
             wardrobe_preview_cam: false,
             strip_npc_gender_filter: 0,
@@ -3098,6 +3100,7 @@ impl MenyooConfig {
                         };
                     }
                 }
+                ("camera", "view_button_cycle") => cfg.view_button_cycle = b(),
                 ("camera", "fp_pad_toggle")
                 | ("controls", "fp_pad_toggle")
                 | ("settings", "fp_pad_toggle") => {
@@ -3623,6 +3626,7 @@ impl MenyooConfig {
              first_person_in_vehicle_only = {}\n\
              native_fp_fov_deg = {:.1}\n\
              fp_pad_toggle = {}\n\
+             view_button_cycle = {}\n\
              fp_body_mode = {}\n\
              wardrobe_preview_cam = {}\n\
              disable_vignette = {}\n\
@@ -3937,6 +3941,7 @@ impl MenyooConfig {
                 self.native_fp_fov_deg.clamp(45.0, 115.0)
             },
             b(self.fp_pad_toggle),
+            b(self.view_button_cycle),
             self.fp_body_mode.min(2),
             b(self.wardrobe_preview_cam),
             b(self.disable_vignette),

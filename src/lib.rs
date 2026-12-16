@@ -38,6 +38,7 @@ pub mod render;
 pub mod scripts;
 pub mod sound;
 pub mod trainer;
+mod view;
 
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
@@ -890,6 +891,7 @@ pub fn notify_focus_lost() {
 }
 
 fn reset_focus_input_state(clear_latches: bool) {
+    view::cancel();
     PREV_RELOAD.store(false, Ordering::Relaxed);
     RELOAD_WAIT_OPEN_RELEASE.store(false, Ordering::Relaxed);
     PREV_OPEN_KEY.store(false, Ordering::Relaxed);
@@ -4848,6 +4850,7 @@ fn poll_keyboard_now() {
     #[cfg(feature = "live-verify")]
     live_verify_keys::tick();
     poll_xinput_analog(true);
+    view::poll(now_ms);
 
     let open_vk = BRIDGE.open_vk.load(Ordering::Relaxed) as i32;
     let open_raw = open_vk != 0 && key_down(open_vk);
@@ -6508,6 +6511,9 @@ pub fn blocks_game_sdl_gamepad_button(btn: i32) -> bool {
     if !enabled() || !config::controller_support_enabled() || !(0..=14).contains(&btn) {
         return false;
     }
+    if btn == 4 && view::suppress() {
+        return true;
+    }
     if blocks_game_pad_capture() {
         // Suppress all buttons except L3(7) / R3(8) during modal text_prompt / rebind capture.
         return !matches!(btn, 7 | 8);
@@ -6675,7 +6681,7 @@ pub fn xinput_suppressed_buttons_mask_for(user_index: u32, raw_buttons: u16) -> 
         );
     }
     let close_max = MENU_NAV_CLOSE_MAX_MS.load(Ordering::Acquire);
-    let mut latched = 0u16;
+    let mut latched = if view::suppress() { 0x0020u16 } else { 0 }; // Back, never Start
     if close_max != 0 {
         if monotonic_ms() >= close_max {
             clear_menu_close_nav_latch();
@@ -6683,7 +6689,7 @@ pub fn xinput_suppressed_buttons_mask_for(user_index: u32, raw_buttons: u16) -> 
             let prev = MENU_NAV_CLOSE_XINPUT_HELD[slot].load(Ordering::Relaxed);
             let still = prev & nav_held_now;
             MENU_NAV_CLOSE_XINPUT_HELD[slot].store(still, Ordering::Relaxed);
-            latched = still;
+            latched |= still;
         }
     }
     if is_spooner_or_detached_cam_active() {

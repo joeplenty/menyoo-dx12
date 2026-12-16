@@ -215,6 +215,13 @@ impl MenyooState {
                     true,
                 ));
                 items.push(MenuItem::toggle(
+                    "GTA V Camera",
+                    self.cfg.view_button_cycle,
+                    Action::ToggleViewButtonCycle,
+                    "Tap View: near, normal, far, first person. Hold for map. Indoors: normal or first person.",
+                    true,
+                ));
+                items.push(MenuItem::toggle(
                     "Gamepad First-Person Toggle",
                     self.fp_pad_toggle,
                     Action::ToggleFpPadToggle,
