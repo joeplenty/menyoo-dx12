@@ -1449,6 +1449,7 @@ pub struct MenyooConfig {
     pub custom_header_path: String,
 
     pub sound_enabled: bool,
+    pub classic_cues: bool,
     pub sound_volume: u32,
 
     pub display_fps: bool,
@@ -1928,6 +1929,7 @@ impl Default for MenyooConfig {
             custom_font_path: String::new(),
             custom_header_path: String::new(),
             sound_enabled: true,
+            classic_cues: false,
             sound_volume: 75,
             display_fps: false,
             display_telemetry: false,
@@ -2423,6 +2425,7 @@ impl MenyooConfig {
                     cfg.custom_font_path = sanitize_custom_font_path(v);
                 }
                 ("audio", "enabled") => cfg.sound_enabled = b(),
+                ("audio", "classic_cues") => cfg.classic_cues = b(),
                 ("audio", "volume") => {
                     if let Ok(vol) = v.parse::<u32>() {
                         cfg.sound_volume = vol.min(100);
@@ -3479,6 +3482,7 @@ impl MenyooConfig {
              breaks = {}\n\
              custom_font_path = {}\n\n\
              [audio]\n\
+             classic_cues = {}\n\
              enabled = {}\n\
              volume = {}\n\n\
              [hud]\n\
@@ -3789,6 +3793,7 @@ impl MenyooConfig {
             self.font_selection as u8,
             self.font_breaks as u8,
             sanitize_custom_font_path(&self.custom_font_path),
+            b(self.classic_cues),
             b(self.sound_enabled),
             self.sound_volume,
             b(self.display_fps),

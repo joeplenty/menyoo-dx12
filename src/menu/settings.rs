@@ -629,6 +629,13 @@ impl MenyooState {
 
             SubmenuId::SettingsSound => {
                 items.push(MenuItem::toggle("Menu Sounds", self.cfg.sound_enabled, Action::ToggleSoundEnabled, "Enable authentic Sandbox frontend audio cues", true));
+                items.push(MenuItem::toggle(
+                    "Classic Cues",
+                    self.cfg.classic_cues,
+                    Action::ToggleClassicCues,
+                    "Short synthesized clicks and chimes. Custom WAVs still take priority.",
+                    true,
+                ));
                 items.push(MenuItem::slider("Sound Volume", format!("{}%", self.cfg.sound_volume), Action::AdjustSoundVolume, "Master menu audio volume (0% - 100%)", true));
                 items.push(MenuItem::option("Reload Custom WAVs", Action::ReloadCustomSounds, "Scan menyooStuff/Sounds/*.wav for custom Classic Sandbox rips", true));
                 items.push(MenuItem::sep("---Test Frontend Cues---"));

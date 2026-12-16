@@ -2353,6 +2353,7 @@ pub enum Action {
     CyclePadOpenComboPreset,
     RebindPadOpenCombo,
     ToggleSoundEnabled,
+    ToggleClassicCues,
     AdjustSoundVolume,
     TestSound(MenuSound),
     ReloadCustomSounds,
@@ -4488,7 +4489,7 @@ impl MenyooState {
         let menu_favourites = load_menu_favourites(&stuff_dir);
         sound::set_enabled(cfg.sound_enabled);
         sound::set_volume(cfg.sound_volume);
-        sound::load_custom_bank(&stuff_dir.join("Sounds"));
+        sound::load_bank(&stuff_dir.join("Sounds"), cfg.classic_cues);
 
         // Seed lighting sliders from launch env vars so Menyoo starts matching Run12!
         let ambient_level = std::env::var("MENYOO_DX12_AMBIENT")
@@ -5534,7 +5535,7 @@ impl MenyooState {
         self.teleport_bookmarks = trainer::load_teleport_bookmarks(&self.stuff_dir);
         sound::set_enabled(self.cfg.sound_enabled);
         sound::set_volume(self.cfg.sound_volume);
-        sound::load_custom_bank(&self.stuff_dir.join("Sounds"));
+        sound::load_bank(&self.stuff_dir.join("Sounds"), self.cfg.classic_cues);
         self.sync_bridge();
         self.sync_hook_loops();
         let n = self.rvas.populated_count();
@@ -12251,6 +12252,7 @@ impl MenyooState {
             | Action::ToggleControllerSupport
             | Action::ToggleControllerPassthrough
             | Action::ToggleMouseSupport
+            | Action::ToggleClassicCues
             | Action::ToggleSoundEnabled
             | Action::AdjustSoundVolume
             | Action::TestSound(_)
@@ -21965,6 +21967,13 @@ impl MenyooState {
                     self.freeze_world_photo,
                 );
             }
+            Action::ToggleClassicCues => {
+                self.cfg.classic_cues = !self.cfg.classic_cues;
+                sound::load_bank(&self.stuff_dir.join("Sounds"), self.cfg.classic_cues);
+                if self.cfg.sync_with_config {
+                    let _ = self.cfg.save(&self.stuff_dir);
+                }
+            }
             Action::ToggleSoundEnabled => {
                 self.cfg.sound_enabled = !self.cfg.sound_enabled;
                 sound::set_enabled(self.cfg.sound_enabled);
@@ -21977,7 +21986,7 @@ impl MenyooState {
                 sound::play(cue);
             }
             Action::ReloadCustomSounds => {
-                sound::load_custom_bank(&self.stuff_dir.join("Sounds"));
+                sound::load_bank(&self.stuff_dir.join("Sounds"), self.cfg.classic_cues);
                 self.push_toast(
                     "Menyoo Audio",
                     "Sound Bank",
@@ -22130,6 +22139,7 @@ impl MenyooState {
                 sync_v343_config_atomics(&self.cfg);
                 sound::set_enabled(self.cfg.sound_enabled);
                 sound::set_volume(self.cfg.sound_volume);
+                sound::load_bank(&self.stuff_dir.join("Sounds"), self.cfg.classic_cues);
                 crate::gpu::sync_overlay_present_opts(
                     self.cfg.crisp_4k_mode,
                     self.cfg.aspect_safe_ui,

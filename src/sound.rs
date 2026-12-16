@@ -136,8 +136,17 @@ pub fn play(sound: MenuSound) {
 
 /// Reloads custom `.wav` overrides from `<sounds_dir>` (e.g. `menyooStuff/Sounds/`).
 pub fn load_custom_bank(sounds_dir: &Path) {
+    load_bank(sounds_dir, false);
+}
+
+/// Construct the replacement before locking: the mixer must not wait on disk I/O.
+pub(crate) fn load_bank(sounds_dir: &Path, classic: bool) {
     let engine = ENGINE.get_or_init(AudioEngine::start);
-    let mut bank = engine.bank.lock().unwrap_or_else(|e| e.into_inner());
+    let mut bank = if classic {
+        std::array::from_fn(classic_cue)
+    } else {
+        default_bank()
+    };
     let mut loaded = 0usize;
     for (idx, cue) in [
         MenuSound::FocusIn,
@@ -159,6 +168,7 @@ pub fn load_custom_bank(sounds_dir: &Path) {
             loaded += 1;
         }
     }
+    *engine.bank.lock().unwrap_or_else(|e| e.into_inner()) = bank;
     if loaded > 0 {
         tracing::info!(
             dir = %sounds_dir.display(),
@@ -188,15 +198,7 @@ static ENGINE: OnceLock<&'static AudioEngine> = OnceLock::new();
 
 impl AudioEngine {
     fn start() -> &'static AudioEngine {
-        let bank = [
-            synth_focus_in(),
-            synth_nav_up_down(),
-            synth_nav_left_right(),
-            synth_select(),
-            synth_back(),
-            synth_text_arrive(),
-            synth_error(),
-        ];
+        let bank = default_bank();
         let engine: &'static AudioEngine = Box::leak(Box::new(AudioEngine {
             bank: Mutex::new(bank),
             queue: Mutex::new(MixerQueue {
@@ -980,5 +982,54 @@ mod tests {
         assert_ne!(api.unprepare_header as usize, 0);
         assert_ne!(api.reset as usize, 0);
         assert_ne!(api.close as usize, 0);
+    }
+}
+
+fn default_bank() -> [Vec<[f32; 2]>; MenuSound::COUNT] {
+    [
+        synth_focus_in(), synth_nav_up_down(), synth_nav_left_right(),
+        synth_select(), synth_back(), synth_text_arrive(), synth_error(),
+    ]
+}
+
+/// Original two-partial UI sounds. Each gesture has its own pitch contour.
+fn classic_cue(index: usize) -> Vec<[f32; 2]> {
+    let (from, to, ms, echo): (f32, f32, u32, f32) = [
+        (420.0, 770.0, 147, 0.32), // open
+        (720.0, 390.0, 38, 0.0),   // vertical
+        (890.0, 580.0, 42, 0.0),   // horizontal
+        (550.0, 990.0, 95, 0.18),  // accept
+        (520.0, 270.0, 112, 0.0),  // back
+        (750.0, 1120.0, 184, 0.45),// notification
+        (205.0, 141.0, 156, 0.28), // invalid
+    ][index];
+    let count = (SAMPLE_RATE * ms / 1000) as usize;
+    let length = (count - 1) as f32 / SAMPLE_RATE as f32;
+    (0..count).map(|i| {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let chime = |t: f32, pitch: f32| {
+            let x = (t / length).clamp(0.0, 1.0);
+            let env = (t * 970.0).clamp(0.0, 1.0) * (1.0 - x).powi(3);
+            let phase = std::f32::consts::TAU * pitch * t * (from + (to - from) * x * 0.5);
+            env * (phase.sin() + 0.22 * (phase * 2.71).sin())
+        };
+        let v = 0.44 * (chime(t, 1.0) + echo * chime(t - length * 0.38, 1.5) * (1.0 - t / length));
+        [v, v]
+    }).collect()
+}
+
+#[test]
+fn classic_cues_roundtrip_and_have_silent_endpoints() {
+    use crate::config::MenyooConfig;
+    let cfg = MenyooConfig::default();
+    assert!(!cfg.classic_cues);
+    let cfg = MenyooConfig::parse_ini("[audio]\nclassic_cues = true\n");
+    assert!(MenyooConfig::parse_ini(&cfg.format_ini()).classic_cues);
+    for i in 0..MenuSound::COUNT {
+        let pcm = classic_cue(i);
+        assert_eq!(pcm.first(), Some(&[0.0; 2]));
+        assert_eq!(pcm.last(), Some(&[0.0; 2]));
+        assert!(pcm.iter().any(|v| v[0].abs() > 0.1));
+        assert!(pcm.iter().flatten().all(|v| v.is_finite() && v.abs() < 1.0));
     }
 }
