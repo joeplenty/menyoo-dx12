@@ -2726,6 +2726,7 @@ pub enum Action {
     ToggleManualTransPadToggle,
     AdjustNativeFpFov,
     ToggleFpPadToggle,
+    ToggleViewButtonCycle,
     // v3.7.2 Wave 9 (`#ticket-0016`, `#suggestions`, `GH #81`): Front-Facing Wardrobe Preview Cam,
     // Closet Hair/Grooming Lock, Strip NPCs Gender Filter, Disable Hunger/Tiredness,
     // Hide Long Arms on Back & All-Weapons Drive-By
@@ -4430,6 +4431,7 @@ pub struct MenyooState {
     // v3.7.1 Wave 8 (`GH #77` + Host-Authoritative Room World Policy)
     pub manual_trans_pad_toggle: bool,
     pub fp_pad_toggle: bool,
+    pub(crate) cycling_view: crate::view::Perspective,
     pub native_fp_fov_deg: f32,
     last_pad_trans_hud_redraw: Option<Instant>,
     prev_pad_trans_hud_visible: bool,
@@ -5088,6 +5090,7 @@ impl MenyooState {
             seen_autopilot_seq: hook::autopilot_status_seq(),
             manual_trans_pad_toggle: false,
             fp_pad_toggle: false,
+            cycling_view: crate::view::Perspective::Normal,
             native_fp_fov_deg: 0.0,
             last_pad_trans_hud_redraw: None,
             prev_pad_trans_hud_visible: false,
@@ -5430,6 +5433,7 @@ impl MenyooState {
     /// Hot-reloads `menyooConfig.ini`, `rvas.json`, `Favourites.ini`, and `Sounds/*.wav`
     /// without restarting the game (`Ctrl+F7`).
     pub fn hot_reload_all(&mut self) {
+        self.reset_view_cycle();
         self.cfg = MenyooConfig::load(&self.stuff_dir);
         self.rvas = RvaTable::load(&self.stuff_dir);
         self.disable_all_npcs = self.cfg.disable_all_npcs;
@@ -5705,7 +5709,7 @@ impl MenyooState {
         if self.manual_trans_pad_toggle {
             mask_ex2 |= hook::LOOP_EX2_MANUAL_TRANS_PAD_TOGGLE;
         }
-        if self.fp_pad_toggle {
+        if self.fp_pad_toggle && !self.cfg.view_button_cycle {
             mask_ex2 |= hook::LOOP_EX2_FP_PAD_TOGGLE;
         }
         if self.lock_custom_grooming {
@@ -5741,12 +5745,18 @@ impl MenyooState {
         hook::set_strip_npc_gender_filter(self.cfg.strip_npc_gender_filter.min(2));
         self.sync_wardrobe_preview_cam();
         hook::set_disable_lens_flare(self.disable_lens_flare);
-        hook::set_tp_cam_custom(
-            self.cfg.tp_cam_enabled,
-            self.cfg.tp_cam_offset_x.clamp(-2.5, 2.5),
-            self.cfg.tp_cam_offset_y.clamp(-3.0, 5.0),
-            self.cfg.tp_cam_offset_z.clamp(-1.5, 2.5),
-        );
+        crate::view::configure(self.cfg.view_button_cycle);
+        let preset = self.cycling_view.offset().filter(|_| self.cfg.view_button_cycle);
+        if let Some((y, z)) = preset {
+            hook::set_tp_cam_custom(true, 0.0, y, z);
+        } else {
+            hook::set_tp_cam_custom(
+                self.cfg.tp_cam_enabled,
+                self.cfg.tp_cam_offset_x.clamp(-2.5, 2.5),
+                self.cfg.tp_cam_offset_y.clamp(-3.0, 5.0),
+                self.cfg.tp_cam_offset_z.clamp(-1.5, 2.5),
+            );
+        }
         hook::set_dismember_filter_mode(self.cfg.dismember_filter_mode.min(2));
         hook::set_first_person_params(
             self.fp_eye_z,
@@ -23947,7 +23957,23 @@ impl MenyooState {
                     );
                 }
             }
+            Action::ToggleViewButtonCycle => {
+                self.cfg.view_button_cycle = !self.cfg.view_button_cycle;
+                if self.cfg.view_button_cycle {
+                    self.cfg.fp_pad_toggle = false;
+                    self.fp_pad_toggle = false;
+                }
+                self.reset_view_cycle();
+                self.sync_hook_loops();
+                if self.cfg.sync_with_config {
+                    let _ = self.cfg.save(&self.stuff_dir);
+                }
+            }
             Action::ToggleFpPadToggle => {
+                if !self.fp_pad_toggle && self.cfg.view_button_cycle {
+                    self.cfg.view_button_cycle = false;
+                    self.reset_view_cycle();
+                }
                 self.fp_pad_toggle = !self.fp_pad_toggle;
                 self.cfg.fp_pad_toggle = self.fp_pad_toggle;
                 if self.cfg.sync_with_config {

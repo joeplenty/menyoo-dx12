@@ -2309,6 +2309,7 @@ static TP_CAM_BLEND_ALPHA_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 static TP_CAM_BLEND_LAST_US: AtomicU64 = AtomicU64::new(0);
 static CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE: AtomicBool = AtomicBool::new(false);
 static CAM_IN_INTERIOR_LIVE: AtomicBool = AtomicBool::new(false);
+static VIEW_PLAYER_READY: AtomicBool = AtomicBool::new(false);
 static IN_CUTSCENE_LIVE: AtomicBool = AtomicBool::new(false);
 static TP_CAM_AUTO_PAUSED_AIM_SCOPE: AtomicBool = AtomicBool::new(false);
 static CAM_IS_NATIVE_FP_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -11605,6 +11606,7 @@ pub fn uninstall() -> Result<(), &'static str> {
         CAM_ANIM_SCENE_DIR_ADDR.store(0, Ordering::Release);
         CAM_LETTERBOX_BLEND_ADDR.store(0, Ordering::Release);
         CAM_IN_INTERIOR_LIVE.store(false, Ordering::Release);
+    VIEW_PLAYER_READY.store(false, Ordering::Release);
         unsafe {
             if VirtualProtect(ch.callsite as *const _, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
                 std::ptr::write_unaligned((ch.callsite + 1) as *mut i32, ch.orig_rel32);
@@ -18375,6 +18377,7 @@ fn step_extra_powers_and_photo_freeze(
         || CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Relaxed)
         || CAM_IN_INTERIOR_LIVE.load(Ordering::Relaxed)
         || TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Relaxed)
+        || crate::view::enabled()
     {
         update_cam_cutscene_phone_suspend(base, rvas, tick);
     }
@@ -103208,8 +103211,9 @@ fn update_cam_cutscene_phone_suspend(base: u64, rvas: &RvaTable, tick: u64) {
         || is_ped_using_interaction_uiapp_live(base, rvas)
         || letterbox_active;
     if tick % 4 == 0 {
-        let in_interior = read_local_ped(base, rvas)
-            .is_some_and(|ped| query_entity_interior_id(base, rvas, ped) != 0);
+        let player = read_local_ped(base, rvas);
+        VIEW_PLAYER_READY.store(player.is_some(), Ordering::Release);
+        let in_interior = player.is_some_and(|ped| query_entity_interior_id(base, rvas, ped) != 0);
         CAM_IN_INTERIOR_LIVE.store(in_interior, Ordering::Relaxed);
     }
     let gp_dir = if rvas.cam_director_ptr != 0 {
@@ -124700,4 +124704,18 @@ mod tests {
         assert!(is_mission_replay_entry_confirmed(0, false, true));
         assert!(is_mission_replay_entry_confirmed(0x0, false, true));
     }
+}
+
+/// Only sample already published game state on the input thread.
+pub(crate) fn view_cycle_available() -> bool {
+    is_installed()
+        && VIEW_PLAYER_READY.load(Ordering::Acquire)
+        && !GAME_PAUSED_LIVE.load(Ordering::Relaxed)
+        && !PAUSE_UIAPP_ACTIVE_LIVE.load(Ordering::Relaxed)
+        && !IN_CUTSCENE_LIVE.load(Ordering::Relaxed)
+        && !CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire)
+}
+
+pub(crate) fn view_cycle_indoors() -> bool {
+    CAM_IN_INTERIOR_LIVE.load(Ordering::Acquire)
 }
