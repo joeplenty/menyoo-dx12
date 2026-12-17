@@ -143,7 +143,7 @@ open_key = F7                          ; Key to open/close Menyoo (F7, F8, F9, F
 modern_ui = true                       ; true = Modern style, false = Classic style
 mouse_support = true                   ; Lets you click and scroll options with your mouse
 block_all_game_input_while_open = true ; Stops accidental punches/camera spins while menu is open
-language = en                          ; Menu language (en-US, es-ES, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN)
+language = en                          ; Menu language (en-US, es-ES, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN, zh-TW)
 
 [hud]
 display_fps = false                    ; Show an FPS counter on screen

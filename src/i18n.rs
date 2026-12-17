@@ -1288,7 +1288,7 @@ mod tests {
         let _lock = test_lock();
         let lang_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/languages");
         let locales = [
-            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
+            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW",
         ];
         let mut packs: Vec<(String, LanguagePack)> = Vec::new();
         let retired_tunnel = concat!("play", "it");
@@ -1307,7 +1307,7 @@ mod tests {
             packs.push((loc.to_owned(), pack));
         }
 
-        // Exact 9/9 identical key sets across all packs!
+        // Exact 10/10 identical key sets across all packs!
         let ref_len = packs[0].1.strings.len();
         for (loc, pack) in &packs[1..] {
             assert_eq!(
@@ -1375,7 +1375,7 @@ mod tests {
     }
 
     #[test]
-    fn module_limit_stress_i18n_parser_and_eight_packs() {
+    fn module_limit_stress_i18n_parser_and_ten_packs() {
         let _lock = test_lock();
 
         // 1. Adversarial JSON fuzzing: truncated, invalid escapes, lone surrogates, 1000x nesting,
@@ -1424,12 +1424,12 @@ mod tests {
         let parsed_huge = parse_language_pack(&huge_str, "xx").expect("valid huge UTF-8 pack must parse");
         assert_eq!(parsed_huge.strings.get("K").map(|s| s.chars().count()), Some(4096));
 
-        // 2. Live end-to-end load of ALL 9 repository language packs & dynamic phrase stress!
+        // 2. Live end-to-end load of ALL 10 repository language packs & dynamic phrase stress!
         let repo_lang_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/languages");
         let root = make_temp_stuff("limit_stress_9packs");
         let dst_lang_dir = root.join("languages");
         let locales = [
-            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
+            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN", "zh-TW",
         ];
         for loc in locales {
             std::fs::copy(
@@ -1440,8 +1440,8 @@ mod tests {
         }
         init_languages(&root, "en");
         assert!(is_english());
-        // Built-in English + 8 non-English packs (identity en-US template skipped for 0.00ms bypass).
-        assert_eq!(available_languages().len(), 9);
+        // Built-in English + 9 non-English packs (identity en-US template skipped for 0.00ms bypass).
+        assert_eq!(available_languages().len(), 10);
 
         let dynamic_cases = [
             "--- Quick Actions ---",

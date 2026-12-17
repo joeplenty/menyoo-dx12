@@ -2311,6 +2311,7 @@ static CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE: AtomicBool = AtomicBool::new(false);
 static CAM_IN_INTERIOR_LIVE: AtomicBool = AtomicBool::new(false);
 static IN_CUTSCENE_LIVE: AtomicBool = AtomicBool::new(false);
 static TP_CAM_AUTO_PAUSED_AIM_SCOPE: AtomicBool = AtomicBool::new(false);
+static CAM_FP_SCRIPTED_OR_INTERACTION: AtomicBool = AtomicBool::new(false);
 static CAM_IS_NATIVE_FP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CAM_FP_SCOPE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static COOP_SLOWMO_WAS_BLOCKING: AtomicBool = AtomicBool::new(false);
@@ -9101,6 +9102,31 @@ pub(crate) fn is_scripted_or_interaction_cam(
         || is_anim_scene
 }
 
+/// First-person variant of [`is_scripted_or_interaction_cam`] that intentionally omits
+/// `flag_tp_follow_dom == 0`: the dominant camera stops being the third-person follow camera
+/// precisely while a native first-person camera (`flag_tp_follow_dom` = 0) is active, which is
+/// the normal state we want Native First-Person FOV/offsets to apply in. Real scripted/cutscene
+/// cameras are still detected by the remaining flags, directors, UIApps and letterbox.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn is_fp_scripted_or_interaction_cam(
+    cutscene_or_phone: bool,
+    dom_dir: u64,
+    gp_dir: u64,
+    anim_scene_dir: u64,
+    active_dirs: u32,
+    flag_cut_cin: u8,
+    flag_script_dir: u8,
+) -> bool {
+    let non_gp_or_blending = (dom_dir != 0 && gp_dir != 0 && dom_dir != gp_dir) || active_dirs > 1;
+    let is_anim_scene = anim_scene_dir > 0x10000 && dom_dir == anim_scene_dir;
+    cutscene_or_phone
+        || flag_cut_cin != 0
+        || flag_script_dir != 0
+        || non_gp_or_blending
+        || is_anim_scene
+}
+
 /// Pure `v4.3.1` (`GH #158`) First-Person camera yield predicate: yields both Custom 1P and
 /// Native 1P overrides whenever cutscenes, phone, ATM/wardrobe UIApps, letterbox, or scripted
 /// interaction cameras take over so 1P NEVER locks onto a static ped head or fights ATM views!
@@ -9192,7 +9218,16 @@ extern "system" fn menyoo_cam_fov_post_update() {
         live_flag_script_dir,
         live_flag_tp_follow_dom,
     );
-    let fp_yielded = should_yield_fp_cam(cam_suspended, live_scripted_or_interaction);
+    let live_fp_scripted_or_interaction = is_fp_scripted_or_interaction_cam(
+        live_letterbox,
+        live_dom_dir,
+        live_gp_dir,
+        live_anim_scene_dir,
+        live_active_dirs,
+        live_flag_cut_cin,
+        live_flag_script_dir,
+    );
+    let fp_yielded = should_yield_fp_cam(cam_suspended, live_fp_scripted_or_interaction);
     // Zero-lag frame-accurate optic scope / binoculars zoom detector (`RE-6a/b`): inspect the
     // engine's fresh pre-override vertical FOV BEFORE touching it!
     let fov_addr = CAM_FOV_ADDR.load(Ordering::Relaxed) as usize;
@@ -71927,7 +71962,7 @@ fn step_native_first_person(base: u64, rvas: &RvaTable, active: bool, tick: u64)
     }
     // `GH #158`: Never fight ATM, cutscene, phone, or scripted interaction cameras by re-forcing `set_vm(2)`!
     if CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.load(Ordering::Acquire)
-        || TP_CAM_AUTO_PAUSED_AIM_SCOPE.load(Ordering::Acquire)
+        || CAM_FP_SCRIPTED_OR_INTERACTION.load(Ordering::Acquire)
     {
         return;
     }
@@ -103320,8 +103355,18 @@ fn update_cam_cutscene_phone_suspend(base: u64, rvas: &RvaTable, tick: u64) {
         flag_script_dir,
         flag_tp_follow_dom,
     );
+    let fp_scripted_or_interaction = is_fp_scripted_or_interaction_cam(
+        cutscene_or_phone,
+        dom_dir,
+        gp_dir,
+        anim_scene_dir,
+        active_dirs,
+        flag_cut_cin,
+        flag_script_dir,
+    );
     CAM_SUSPEND_FOR_CUTSCENE_OR_PHONE.store(real_cutscene_or_phone, Ordering::Release);
     TP_CAM_AUTO_PAUSED_AIM_SCOPE.store(scripted_or_interaction || aim_scope_paused, Ordering::Release);
+    CAM_FP_SCRIPTED_OR_INTERACTION.store(fp_scripted_or_interaction, Ordering::Release);
     CAM_IS_NATIVE_FP_ACTIVE.store(effective_native_fp, Ordering::Relaxed);
     CAM_FP_SCOPE_ACTIVE.store(fp_scope_active, Ordering::Release);
 }
@@ -122124,6 +122169,25 @@ mod tests {
         assert!(!IGNORED_BY_ALL_NPC_FLAGS.contains(&150));
         assert!(!IGNORED_BY_ALL_NPC_FLAGS.contains(&57));
         assert!(IGNORED_BY_ALL_NPC_FLAGS.contains(&165));
+    }
+
+    #[test]
+    fn v431_native_fp_fov_yield_ignores_tp_follow_flag_for_class_a_fp_camera() {
+        // Native first-person cameras expose interface 0xa2e92989 (class A), not the third-person
+        // follow interface 0x1f13c983 (class B), so `flag_tp_follow_dom` reads 0 while native 1P is
+        // active. The 3P scripted-camera predicate still yields for that state; the 1P yield
+        // predicate must NOT yield, otherwise `want_fp` / `want_native_fp` / `want_native_fp_fov`
+        // all become false and Native First-Person FOV stops applying in v4.3.1.
+        assert!(is_scripted_or_interaction_cam(false, 0x100000, 0x100000, 0x200000, 1, 0, 0, 0));
+        let fp_scripted = is_fp_scripted_or_interaction_cam(false, 0x100000, 0x100000, 0x200000, 1, 0, 0);
+        assert!(!fp_scripted);
+        assert!(!should_yield_fp_cam(false, fp_scripted));
+
+        // Real cutscene/phone/UIApp/letterbox suspension, AnimScene and ScriptDir cameras still yield.
+        assert!(should_yield_fp_cam(true, fp_scripted));
+        assert!(is_fp_scripted_or_interaction_cam(true, 0x100000, 0x100000, 0x200000, 1, 0, 0));
+        assert!(is_fp_scripted_or_interaction_cam(false, 0x200000, 0x100000, 0x200000, 1, 0, 0));
+        assert!(is_fp_scripted_or_interaction_cam(false, 0x100000, 0x100000, 0x200000, 1, 0, 1));
     }
 
     #[test]
