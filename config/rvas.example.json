@@ -899,6 +899,7 @@
     "get_ped_metabolism_comp": "0x0",
     "get_ped_stamina_comp": "0x0",
     "ped_replenish_stamina": "0x0",
+    "ped_stamina_set": "0x0",
     "get_ped_cores_comp": "0x0",
     "replenish_core_full": "0x0",
     "ped_replenish_special_cores": "0x0",

@@ -12707,7 +12707,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
             step_jump_around(base, &rvas);
         }
         if (loops & LOOP_INF_STAMINA) != 0 {
-            apply_ped_replenish_stamina_only(base, &rvas);
+            step_infinite_stamina_only(base, &rvas);
         }
         if (loops & LOOP_INF_CORES_SPECIAL) != 0 {
             apply_ped_replenish_all_cores(base, &rvas);
@@ -42156,6 +42156,148 @@ fn spawn_placed_prop_with_spec(
 // ---------------------------------------------------------------------------
 // Schema v8.0 GTA Exclusive Systems & Classic Menyoo Live Helpers
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Active-only Infinite Stamina: block depletion instead of refilling every 15 ticks.
+//
+// The legacy periodic `ped_replenish_stamina` call writes +max through the stamina
+// setter every 250 ms. That makes the bar jump back to 100% mid-workout and also
+// takes the setter's guard branch, which clears `comp+0x78` and calls the core
+// replenish routine. Intercept the actual delta setter instead: let the game keep
+// its own stamina state continuous and drop negative deltas for the tracked local
+// player while Infinite Stamina is enabled. One initial positive refill still brings
+// a partially depleted bar to max. When the option is off (or the signature does
+// not match), the setter is untouched and the legacy refill remains as fallback.
+const PED_STAMINA_SET_PROLOGUE: [u8; 15] = [
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x58, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x40,
+];
+static PED_STAMINA_SET_HOOK: Mutex<Option<ActiveInlineHookN<15>>> = Mutex::new(None);
+static PED_STAMINA_SET_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static PED_STAMINA_SET_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+static PED_STAMINA_SET_HOOK_LOGGED: AtomicBool = AtomicBool::new(false);
+static INF_STAMINA_TRACKED_COMP: AtomicU64 = AtomicU64::new(0);
+static INF_STAMINA_SEEDED_COMP: AtomicU64 = AtomicU64::new(0);
+static INF_STAMINA_DIAG_BLOCKED: AtomicU64 = AtomicU64::new(0);
+
+fn log_inf_stamina_event(msg: &str) {
+    if !crate::proxy_log_enabled() {
+        return;
+    }
+    let stuff = crate::config::resolve_stuff_dir();
+    let _ = std::fs::create_dir_all(&stuff);
+    let path = stuff.join("menyoo_proxy.log");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "[Menyoo InfStamina] {msg}");
+        let _ = f.flush();
+    }
+}
+
+/// Whether a delta setter call must be neutralized for Infinite Stamina. Only finite,
+/// strictly negative drains on the tracked local-player component are suppressed.
+#[inline]
+fn should_block_ped_stamina_delta(tracked: bool, active: bool, amount: f32) -> bool {
+    tracked && active && amount.is_finite() && amount < 0.0
+}
+
+/// Runs before the original `CPedStaminaComp` delta setter. Only negative deltas for the
+/// currently tracked local-player component are suppressed while the option is enabled.
+/// Positive deltas (including the one-shot refill) and all other peds pass through.
+extern "system" fn ped_stamina_set_inf_detour(comp: u64, amount: f32, r8d: u32) {
+    let tramp = PED_STAMINA_SET_TRAMP.load(Ordering::Acquire);
+    if tramp == 0 {
+        return;
+    }
+    let orig: extern "system" fn(u64, f32, u32) = unsafe { std::mem::transmute(tramp) };
+    let tracked = comp != 0 && comp == INF_STAMINA_TRACKED_COMP.load(Ordering::Acquire);
+    let active = (LOOP_MASK.load(Ordering::Relaxed) & LOOP_INF_STAMINA) != 0;
+    if should_block_ped_stamina_delta(tracked, active, amount) {
+        let n = INF_STAMINA_DIAG_BLOCKED.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 {
+            log_inf_stamina_event(&format!(
+                "guard active comp=0x{comp:x} first blocked delta={amount:.4} (subsequent drains are silent)"
+            ));
+        }
+        // Do not call the original with zero either: its zero/positive branch can still
+        // run the refill bookkeeping (including clearing `comp+0x78`), which is what we
+        // are trying to avoid. Returning here leaves every engine-side field untouched.
+        return;
+    }
+    if tracked && !active {
+        // Re-arm the one-shot refill so re-enabling the option tops the bar up again.
+        INF_STAMINA_SEEDED_COMP.store(0, Ordering::Release);
+    }
+    orig(comp, amount, r8d);
+}
+
+fn ensure_ped_stamina_set_hook_installed(base: u64, rvas: &RvaTable) {
+    if base <= 0x10000 || rvas.fn_ped_stamina_set == 0 {
+        return;
+    }
+    if !PED_STAMINA_SET_HOOK_INSTALLED.load(Ordering::Acquire)
+        && let Ok(mut slot) = PED_STAMINA_SET_HOOK.lock()
+    {
+        match install_inline_hook_n::<15>(
+            (base + rvas.fn_ped_stamina_set) as usize,
+            &PED_STAMINA_SET_PROLOGUE,
+            ped_stamina_set_inf_detour as *const () as usize,
+            &mut slot,
+            &PED_STAMINA_SET_TRAMP,
+        ) {
+            Ok(()) => {
+                PED_STAMINA_SET_HOOK_INSTALLED.store(true, Ordering::Release);
+                if !PED_STAMINA_SET_HOOK_LOGGED.swap(true, Ordering::AcqRel) {
+                    log_inf_stamina_event("depletion guard installed (ped_stamina_set prologue verified)");
+                }
+            }
+            Err(err) => {
+                if !PED_STAMINA_SET_HOOK_LOGGED.swap(true, Ordering::AcqRel) {
+                    log_inf_stamina_event(&format!(
+                        "depletion guard unavailable: {err}; keeping legacy refill"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Active-only replacement for the periodic stamina refill: install the delta guard,
+/// track the current protagonist component, and refill it once when first seen.
+fn step_infinite_stamina_only(base: u64, rvas: &RvaTable) {
+    if base <= 0x10000 || rvas.fn_get_ped_stamina_comp == 0 || rvas.fn_ped_replenish_stamina == 0 {
+        return;
+    }
+    let Some(ped) = read_local_ped(base, rvas) else {
+        return;
+    };
+    let Some(ent_id) = trainer::safe_read::<u32>((ped + rvas.ped_entity_id) as usize) else {
+        return;
+    };
+    let get_st: extern "system" fn(u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_get_ped_stamina_comp) as usize) };
+    let comp = get_st(ent_id);
+    if comp <= 0x10000 {
+        return;
+    }
+    DIAG_PED_STAMINA_COMP.store(comp, Ordering::Relaxed);
+    INF_STAMINA_TRACKED_COMP.store(comp, Ordering::Release);
+    ensure_ped_stamina_set_hook_installed(base, rvas);
+    let rep_st: extern "system" fn(u64) =
+        unsafe { std::mem::transmute((base + rvas.fn_ped_replenish_stamina) as usize) };
+    if PED_STAMINA_SET_HOOK_INSTALLED.load(Ordering::Acquire) {
+        if INF_STAMINA_SEEDED_COMP.load(Ordering::Acquire) != comp {
+            rep_st(comp);
+            INF_STAMINA_SEEDED_COMP.store(comp, Ordering::Release);
+        }
+    } else {
+        // Signature mismatch / unsupported build: preserve the original behavior.
+        rep_st(comp);
+    }
+}
 
 /// Replenishes ONLY player stamina via `CPedStaminaComp` — NEVER touches Health or Armor!
 fn apply_ped_replenish_stamina_only(base: u64, rvas: &RvaTable) {
@@ -124699,5 +124841,18 @@ mod tests {
         assert!(is_mission_replay_entry_confirmed(0, true, false));
         assert!(is_mission_replay_entry_confirmed(0, false, true));
         assert!(is_mission_replay_entry_confirmed(0x0, false, true));
+    }
+
+    #[test]
+    fn infinite_stamina_blocks_only_negative_player_deltas() {
+        assert!(should_block_ped_stamina_delta(true, true, -0.25));
+        assert!(should_block_ped_stamina_delta(true, true, -f32::MIN_POSITIVE));
+        assert!(!should_block_ped_stamina_delta(true, true, 0.0));
+        assert!(!should_block_ped_stamina_delta(true, true, -0.0));
+        assert!(!should_block_ped_stamina_delta(true, true, 1.5));
+        assert!(!should_block_ped_stamina_delta(true, true, f32::NAN));
+        assert!(!should_block_ped_stamina_delta(true, true, f32::NEG_INFINITY));
+        assert!(!should_block_ped_stamina_delta(false, true, -1.0));
+        assert!(!should_block_ped_stamina_delta(true, false, -1.0));
     }
 }

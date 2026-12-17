@@ -1652,6 +1652,9 @@ pub struct RvaTable {
     pub fn_get_ped_metabolism_comp: u64,
     pub fn_get_ped_stamina_comp: u64,
     pub fn_ped_replenish_stamina: u64,
+    /// Schema v59: `CPedStaminaComp` stamina delta setter (`fn(comp, amount: f32, flags)`).
+    /// Used only for the active-only Infinite Stamina depletion guard; 0 = unavailable.
+    pub fn_ped_stamina_set: u64,
     pub fn_get_ped_cores_comp: u64,
     pub fn_replenish_core_full: u64,
     pub fn_ped_replenish_special_cores: u64,
@@ -3792,6 +3795,7 @@ impl RvaTable {
             rva_hex!("get_ped_metabolism_comp").unwrap_or(0);
         t.fn_get_ped_stamina_comp = rva_hex!("get_ped_stamina_comp").unwrap_or(0);
         t.fn_ped_replenish_stamina = rva_hex!("ped_replenish_stamina").unwrap_or(0);
+        t.fn_ped_stamina_set = rva_hex!("ped_stamina_set").unwrap_or(0);
         t.fn_get_ped_cores_comp = rva_hex!("get_ped_cores_comp").unwrap_or(0);
         t.fn_replenish_core_full = rva_hex!("replenish_core_full").unwrap_or(0);
         t.fn_ped_replenish_special_cores =
@@ -6514,6 +6518,7 @@ impl RvaTable {
             self.fn_get_ped_metabolism_comp,
             self.fn_get_ped_stamina_comp,
             self.fn_ped_replenish_stamina,
+            self.fn_ped_stamina_set,
             self.fn_get_ped_cores_comp,
             self.fn_replenish_core_full,
             self.fn_ped_replenish_special_cores,
