@@ -6045,6 +6045,9 @@
     "BuckMe Accounts Repaired": "BuckMe-Konten repariert",
     "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!": "Doppelte Konten zusammengeführt, Sparstufen verlustfrei ausgeglichen & Handy-Banking aktualisiert!",
     "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!": "Entfernt getragene, gekaufte, Kofferraum- & Schrankwaffen (Handy/Fäuste bleiben)!",
-    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Führt doppelte Bankkonten zusammen & gleicht Sparstufen aus ($0 Verlust)!"
+    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Führt doppelte Bankkonten zusammen & gleicht Sparstufen aus ($0 Verlust)!",
+    "Sync Host Save on Join": "Host-Spielstand beim Beitritt syncen",
+    "Downloads the Host story save. Your saves restore when you leave.": "Laedt den Story-Spielstand des Hosts. Deine Spielstaende werden beim Verlassen wiederhergestellt.",
+    "Save Sync Status": "Spielstand-Sync-Status"
   }
 }

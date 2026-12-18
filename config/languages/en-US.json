@@ -6046,6 +6046,9 @@
     "BuckMe Accounts Repaired": "BuckMe Accounts Repaired",
     "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!": "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!",
     "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!": "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!",
-    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!"
+    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!",
+    "Sync Host Save on Join": "Sync Host Save on Join",
+    "Downloads the Host story save. Your saves restore when you leave.": "Downloads the Host story save. Your saves restore when you leave.",
+    "Save Sync Status": "Save Sync Status"
   }
 }

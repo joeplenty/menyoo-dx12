@@ -6045,6 +6045,9 @@
     "BuckMe Accounts Repaired": "BuckMe 帳戶已修復",
     "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!": "已合併重複帳戶容器，無損重新平衡儲蓄層級，並重新整理手機銀行！",
     "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!": "安全清空隨身、已購、後車廂與武器櫃中的武器（保留手機與拳頭）！",
-    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "合併重複銀行帳戶容器並重新平衡儲蓄層級（零現金損失）！"
+    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "合併重複銀行帳戶容器並重新平衡儲蓄層級（零現金損失）！",
+    "Sync Host Save on Join": "加入時同步房主存檔",
+    "Downloads the Host story save. Your saves restore when you leave.": "下載房主劇情存檔。離開後會恢復你自己的存檔。",
+    "Save Sync Status": "存檔同步狀態"
   }
 }
