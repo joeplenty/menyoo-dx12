@@ -105,6 +105,65 @@ try {
         throw "Existing Menyoo dxgi.dll was flipped to version.dll.`n$probeText"
     }
     Write-Host "OK: existing Menyoo dxgi.dll stays on dxgi.dll"
+
+    $installSrc = Get-Content -LiteralPath $install -Raw
+    if ($installSrc -notmatch '(?s)function Invoke-OneClickInstall \{.*?Invoke-OneClickPreInstallProtection \$targets.*?Install-IntoGameFolder \$t\.Dir') {
+        throw "1-click install does not run Defender pre-install protection before Install-IntoGameFolder"
+    }
+    if ($installSrc -match '(?s)function Invoke-OneClickInstall \{.*?Install-IntoGameFolder \$t\.Dir.*?Add Windows Defender exclusions and the Co-Op firewall rule now') {
+        throw "1-click install still prompts for Defender exclusions after copying dxgi.dll"
+    }
+    if ($installSrc -notmatch 'MpCmdRun\.exe -Restore -All') {
+        throw "1-click installer is missing MpCmdRun.exe -Restore -All quarantine restore"
+    }
+    if ($installSrc -notmatch 'AllowPreInstallProtection') {
+        throw "1-click installer is missing the combined pre-install UAC switch"
+    }
+
+    $gameDir = Join-Path $local "ConfiguredGame"
+    New-Item -ItemType Directory -Path $gameDir -Force | Out-Null
+    $settingsPath = Join-Path $local "AmericasLauncher\settings.json"
+    (@{ runnersDir = ""; gameFolder = $gameDir } | ConvertTo-Json -Compress) | Set-Content -LiteralPath $settingsPath -Encoding ASCII
+
+    $probe = New-Object System.Diagnostics.ProcessStartInfo
+    $probe.FileName = $exe
+    $probe.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$install`" -ProbeDefenderExclusionPaths"
+    $probe.UseShellExecute = $false
+    $probe.RedirectStandardOutput = $true
+    $probe.RedirectStandardError = $true
+    $probe.CreateNoWindow = $true
+    $probeProc = New-Object System.Diagnostics.Process
+    $probeProc.StartInfo = $probe
+    [void]$probeProc.Start()
+    $probeStdout = $probeProc.StandardOutput.ReadToEndAsync()
+    $probeStderr = $probeProc.StandardError.ReadToEndAsync()
+    if (-not $probeProc.WaitForExit(20000)) {
+        try { $probeProc.Kill() } catch {}
+        throw "ProbeDefenderExclusionPaths timed out"
+    }
+    $probeText = (($probeStdout.Result) + "`n" + ($probeStderr.Result)).Trim()
+    if ($probeProc.ExitCode -ne 0) {
+        throw "ProbeDefenderExclusionPaths failed:`n$probeText"
+    }
+    $probeLines = @($probeStdout.Result -split '\r?\n' | Where-Object { $_.Trim() })
+    $launcherRoot = (Resolve-Path -LiteralPath (Join-Path $local "AmericasLauncher")).Path
+    $vodkaFull = (Resolve-Path -LiteralPath $vodka).Path
+    $gameFull = (Resolve-Path -LiteralPath $gameDir).Path
+    $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $here)).Path
+    foreach ($needPath in @($repoRoot, $launcherRoot, $vodkaFull, $gameFull)) {
+        $hit = $false
+        foreach ($line in $probeLines) {
+            try {
+                if ((Resolve-Path -LiteralPath $line.Trim()).Path -eq $needPath) { $hit = $true; break }
+            } catch {
+                if ($line.Trim() -eq $needPath) { $hit = $true; break }
+            }
+        }
+        if (-not $hit) {
+            throw "ProbeDefenderExclusionPaths missing $needPath`n$probeText"
+        }
+    }
+    Write-Host "OK: pre-install Defender exclusions run before dxgi.dll copy and collect required folders"
     exit 0
 } finally {
     if ($prevLocal) { $env:LOCALAPPDATA = $prevLocal }

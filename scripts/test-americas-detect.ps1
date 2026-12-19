@@ -36,6 +36,28 @@ try {
     }
     Write-Host "OK: Americas Launcher detection found $($targets.Count) target(s)"
 
+    $installerDir = Join-Path $tmp "MenyooInstaller"
+    $gameDir = Join-Path $tmp "ConfiguredGame"
+    New-Item -ItemType Directory -Path $installerDir, $gameDir -Force | Out-Null
+    $settingsPath = Join-Path $launcher "settings.json"
+    $settingsObj = @{ runnersDir = ""; gameDir = $gameDir }
+    ($settingsObj | ConvertTo-Json -Compress) | Set-Content -LiteralPath $settingsPath -Encoding ASCII
+
+    $exclusionPaths = @(Get-MenyooDefenderExclusionPaths -RepoRoot $installerDir -Targets $targets)
+    $needExclude = @(
+        (Resolve-Path -LiteralPath $installerDir).Path,
+        (Resolve-Path -LiteralPath $launcher).Path,
+        (Resolve-Path -LiteralPath $vodka).Path,
+        (Resolve-Path -LiteralPath $darner).Path,
+        (Resolve-Path -LiteralPath $gameDir).Path
+    )
+    foreach ($n in $needExclude) {
+        if ($exclusionPaths -notcontains $n) {
+            throw "Get-MenyooDefenderExclusionPaths missing: $n`nfound:`n$($exclusionPaths -join "`n")"
+        }
+    }
+    Write-Host "OK: Defender exclusion paths include installer, Americas Launcher, runners, and configured game folder"
+
     $stackTest = Join-Path $here "test-installer-stack.ps1"
     if (Test-Path -LiteralPath $stackTest -PathType Leaf) {
         & $stackTest

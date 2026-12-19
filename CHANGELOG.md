@@ -6,7 +6,7 @@ All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay 
 
 ### 1-Click Americas Launcher Installer
 - **Auto-detect Americas Launcher:** `Install-Menyoo.cmd` finds `%LOCALAPPDATA%\AmericasLauncher`, its Menyoo package folder, Vodka (`sources\vodka\target\release`), Darner, and standard DirectX 12 runners. Press Enter to install or update Co-Op + Trainer, or pick Uninstall / Restore.
-- **Defender + firewall prompt:** When you agree, the installer can add folder exclusions and the Co-Op UDP firewall rule so `dxgi.dll` is not quarantined.
+- **Pre-install Defender exclusions:** 1-click setup now offers Windows Defender folder exclusions, `MpCmdRun.exe -Restore -All` quarantine restore, and the Co-Op UDP firewall rule **before** copying `dxgi.dll`, using a single UAC prompt. This covers the extracted installer folder, `%LOCALAPPDATA%\AmericasLauncher`, detected runner folders, and the configured game folder so `dxgi.dll` is not blocked on copy or launch (`0xc0000906` / `STATUS_VIRUS_INFECTED`).
 - **CI Windows ZIP:** Pull requests and main builds upload a ready-to-use `Menyoo-DX12-Windows-x64` artifact.
 
 ### Story Co-Op Save Sync, Desync & Spawn Fixes

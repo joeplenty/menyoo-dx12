@@ -27,6 +27,82 @@ function Test-MenyooSafeInstallDir([string]$Dir) {
     return $true
 }
 
+function Test-MenyooSafeExclusionDir([string]$Dir) {
+    # Defender exclusions may cover a configured game folder under Program Files.
+    # Still reject path traversal, missing folders, drive roots, and the Windows directory.
+    $full = Get-MenyooSafeFullPath $Dir
+    if (-not $full) { return $false }
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { return $false }
+    $norm = $full.TrimEnd('\', '/')
+    if ($norm -match '(?i)^[A-Z]:$') { return $false }
+    if ($norm -match '(?i)[\\/]Windows([\\/]|$)') { return $false }
+    return $true
+}
+
+function Get-AmericasLauncherConfiguredGameDirs {
+    $found = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $launcherRoot = Get-AmericasLauncherRoot
+    if (-not $launcherRoot) { return @() }
+    foreach ($cfgName in @("settings.json", "config.json", "launcher.json", "appsettings.json")) {
+        $cfg = Join-Path $launcherRoot $cfgName
+        if (-not (Test-Path -LiteralPath $cfg -PathType Leaf)) { continue }
+        try {
+            $json = Get-Content -LiteralPath $cfg -Raw -ErrorAction Stop | ConvertFrom-Json
+        } catch {
+            continue
+        }
+        foreach ($prop in @("gameDir", "game_dir", "gameFolder", "installDir", "install_dir")) {
+            $val = $json.$prop
+            if ($val -is [string] -and $val.Trim()) {
+                $full = Get-MenyooSafeFullPath $val.Trim()
+                if ($full -and (Test-MenyooSafeExclusionDir $full) -and $seen.Add($full)) {
+                    [void]$found.Add($full)
+                }
+            }
+        }
+    }
+    return @($found)
+}
+
+function Get-MenyooDefenderExclusionPaths {
+    param(
+        [string]$RepoRoot = "",
+        [object[]]$Targets = @()
+    )
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $paths = New-Object System.Collections.ArrayList
+    $addPath = {
+        param([string]$Cand)
+        if (-not $Cand) { return }
+        if (-not (Test-MenyooSafeExclusionDir $Cand)) { return }
+        $full = Get-MenyooSafeFullPath $Cand
+        if (-not $full) { return }
+        if ($seen.Add($full)) { [void]$paths.Add($full) }
+    }
+
+    & $addPath $RepoRoot
+    $launcherRoot = Get-AmericasLauncherRoot
+    if ($launcherRoot) { & $addPath $launcherRoot }
+
+    $targetList = @($Targets)
+    if ($targetList.Count -eq 0 -and (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue)) {
+        $targetList = @(Find-AmericasLauncherInstallTargets)
+    }
+    foreach ($t in $targetList) {
+        if (-not $t) { continue }
+        $dir = $null
+        if ($t -is [string]) { $dir = $t }
+        elseif ($t.Dir) { $dir = [string]$t.Dir }
+        if ($dir) { & $addPath $dir }
+    }
+
+    foreach ($gameDir in @(Get-AmericasLauncherConfiguredGameDirs)) {
+        & $addPath $gameDir
+    }
+    return @($paths)
+}
+
 function Get-AmericasLauncherRoot {
     $candidates = New-Object System.Collections.ArrayList
     if ($env:MENYOO_AMERICAS_ROOT) {

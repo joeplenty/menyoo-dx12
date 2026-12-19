@@ -34,7 +34,9 @@ param(
     [switch]$OneClickUninstall,
     [switch]$DetectOnly,
     [switch]$ProbeOneClickProxy,
-    [switch]$AllowDefenderExclusion
+    [switch]$ProbeDefenderExclusionPaths,
+    [switch]$AllowDefenderExclusion,
+    [switch]$AllowPreInstallProtection
 )
 
 $ErrorActionPreference = 'Stop'
@@ -4723,8 +4725,61 @@ function Test-IsAdministratorSafe {
     try { return [bool](Test-IsAdministrator) } catch { return $false }
 }
 
+function Get-MenyooDefenderExclusionPathList([object[]]$Targets = @()) {
+    if (Get-Command Get-MenyooDefenderExclusionPaths -ErrorAction SilentlyContinue) {
+        return @(Get-MenyooDefenderExclusionPaths -RepoRoot $RepoRoot -Targets $Targets)
+    }
+    $fallback = New-Object System.Collections.ArrayList
+    if ($RepoRoot) { [void]$fallback.Add($RepoRoot) }
+    foreach ($t in @($Targets)) {
+        if ($t -and $t.Dir) { [void]$fallback.Add($t.Dir) }
+    }
+    return @($fallback)
+}
+
+function Find-MenyooMpCmdRun {
+    $cands = New-Object System.Collections.ArrayList
+    foreach ($p in @(
+        $(if ($env:ProgramFiles) { Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe" } else { $null }),
+        $(if (${env:ProgramFiles(x86)}) { Join-Path ${env:ProgramFiles(x86)} "Windows Defender\MpCmdRun.exe" } else { $null })
+    )) {
+        if ($p) { [void]$cands.Add($p) }
+    }
+    if ($env:ProgramData) {
+        $platform = Join-Path $env:ProgramData "Microsoft\Windows Defender\Platform"
+        if (Test-Path -LiteralPath $platform -PathType Container) {
+            foreach ($dir in @(Get-ChildItem -LiteralPath $platform -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+                [void]$cands.Add((Join-Path $dir.FullName "MpCmdRun.exe"))
+            }
+        }
+    }
+    foreach ($c in $cands) {
+        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    }
+    return ""
+}
+
+function Restore-MenyooDefenderQuarantine {
+    $mp = Find-MenyooMpCmdRun
+    if (-not $mp) {
+        Write-Host "  [Defender] MpCmdRun.exe was not found -- skipped quarantine restore." -ForegroundColor DarkGray
+        return
+    }
+    Write-Host "  [Defender] Restoring previously quarantined files (MpCmdRun.exe -Restore -All)..." -ForegroundColor Cyan
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $mp -Restore -All 2>&1 | Out-Null
+    } catch {
+        Write-Host "  [Defender] Quarantine restore skipped ($($_.Exception.Message))." -ForegroundColor DarkGray
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
 function Invoke-MenyooDefenderExclusion([string[]]$Paths, [switch]$NoElevate) {
-    $clean = @($Paths | Where-Object { $_ -and (Test-MenyooSafeInstallDir $_) } | Select-Object -Unique)
+    $safeCmd = if (Get-Command Test-MenyooSafeExclusionDir -ErrorAction SilentlyContinue) { 'Test-MenyooSafeExclusionDir' } else { 'Test-MenyooSafeInstallDir' }
+    $clean = @($Paths | Where-Object { $_ -and (& $safeCmd $_) } | Select-Object -Unique)
     if ($clean.Count -eq 0) { return $false }
     if (-not (Test-IsAdministratorSafe)) {
         if ($NoElevate) {
@@ -4734,7 +4789,7 @@ function Invoke-MenyooDefenderExclusion([string[]]$Paths, [switch]$NoElevate) {
         Write-Host "  [Defender] Requesting Administrator permission to exclude Menyoo / Americas Launcher folders..." -ForegroundColor Cyan
         try {
             $joined = ($clean -join "|")
-            $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-AllowDefenderExclusion", "-GameDir", "`"$joined`"")
+            $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-AllowPreInstallProtection", "-GameDir", "`"$joined`"")
             $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
             return ($proc.ExitCode -eq 0)
         } catch {
@@ -4751,6 +4806,58 @@ function Invoke-MenyooDefenderExclusion([string[]]$Paths, [switch]$NoElevate) {
         }
     }
     return $true
+}
+
+function Invoke-MenyooPreInstallProtection([string[]]$Paths, [switch]$NoElevate) {
+    $clean = @($Paths | Where-Object { $_ } | Select-Object -Unique)
+    if (-not (Test-IsAdministratorSafe)) {
+        if ($NoElevate) {
+            Write-Host "  [Defender] Not elevated -- skipped pre-install exclusions, quarantine restore, and firewall setup." -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "  [Defender] Requesting Administrator permission once for exclusions, quarantine restore, and the Co-Op firewall rule..." -ForegroundColor Cyan
+        try {
+            $joined = ($clean -join "|")
+            $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-AllowPreInstallProtection", "-GameDir", "`"$joined`"")
+            $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
+            return ($proc.ExitCode -eq 0)
+        } catch {
+            Write-Host "  [Defender] Elevation cancelled or unavailable ($($_.Exception.Message))." -ForegroundColor Yellow
+            return $false
+        }
+    }
+    $ok = $true
+    if ($clean.Count -gt 0) {
+        $ok = [bool](Invoke-MenyooDefenderExclusion $clean -NoElevate)
+    }
+    Restore-MenyooDefenderQuarantine
+    $null = Invoke-CoopFirewallRule -NoElevate
+    return $ok
+}
+
+function Invoke-OneClickPreInstallProtection([object[]]$Targets) {
+    $script:OneClickProtectionAttempted = $true
+    $paths = @(Get-MenyooDefenderExclusionPathList $Targets)
+    Write-Host ""
+    Write-Host "  Pre-install protection (before copying dxgi.dll):" -ForegroundColor Cyan
+    Write-Host "  Windows Defender can quarantine dxgi.dll on copy or launch (0xc0000906 / STATUS_VIRUS_INFECTED)." -ForegroundColor DarkGray
+    foreach ($p in $paths) {
+        Write-Host "    - $p" -ForegroundColor White
+    }
+    if (Test-IsAdministratorSafe) {
+        $null = Invoke-MenyooPreInstallProtection $paths -NoElevate
+        return
+    }
+    $ans = "Y"
+    if ($Interactive) {
+        $typed = Read-Host "  Add Windows Defender exclusions, restore quarantined files, and allow the Co-Op firewall rule now (one UAC prompt)? [Y/n]"
+        if ($null -ne $typed) { $ans = $typed.Trim() }
+    }
+    if (-not $ans -or $ans.StartsWith("Y") -or $ans.StartsWith("y")) {
+        $null = Invoke-MenyooPreInstallProtection $paths
+    } else {
+        Write-Host "  Skipped Defender / firewall setup. If dxgi.dll disappears, add an exclusion for the installer folder, Americas Launcher, and the runner folders." -ForegroundColor Yellow
+    }
 }
 
 function Get-OneClickInstallTargets {
@@ -4794,6 +4901,7 @@ function Invoke-OneClickInstall {
         $state = if ($t.Installed) { "update" } else { "install" }
         Write-Host ("    - [{0}] {1}  ({2})" -f $state, $t.Dir, $t.Label) -ForegroundColor White
     }
+    Invoke-OneClickPreInstallProtection $targets
     foreach ($t in $targets) {
         Write-Host ""
         Write-Host "  Installing Both into: $($t.Dir)" -ForegroundColor Cyan
@@ -4814,29 +4922,6 @@ function Invoke-OneClickInstall {
         }
     }
 
-    $exclude = New-Object System.Collections.ArrayList
-    [void]$exclude.Add($RepoRoot)
-    $al = ""
-    if (Get-Command Get-AmericasLauncherRoot -ErrorAction SilentlyContinue) { $al = Get-AmericasLauncherRoot }
-    if ($al) { [void]$exclude.Add($al) }
-    foreach ($t in $targets) { [void]$exclude.Add($t.Dir) }
-
-    Write-Host ""
-    if (Test-IsAdministratorSafe) {
-        $null = Invoke-MenyooDefenderExclusion @($exclude) -NoElevate
-        $null = Invoke-CoopFirewallRule -NoElevate
-    } else {
-        $ans = "Y"
-        if ($Interactive) {
-            $ans = (Read-Host "  Add Windows Defender exclusions and the Co-Op firewall rule now (prompts UAC)? [Y/n]").Trim()
-        }
-        if (-not $ans -or $ans.StartsWith("Y") -or $ans.StartsWith("y")) {
-            $null = Invoke-MenyooDefenderExclusion @($exclude)
-            $null = Invoke-CoopFirewallRule
-        } else {
-            Write-Host "  Skipped Defender / firewall setup. If dxgi.dll disappears, add an exclusion for the install folder and Americas Launcher." -ForegroundColor Yellow
-        }
-    }
     Write-Host ""
     Write-Host "  Done. Launch the game from Americas Launcher (or your runner) and press F7." -ForegroundColor Green
 }
@@ -4879,15 +4964,21 @@ if ($ProbeOneClickProxy) {
     exit 0
 }
 
-if ($AllowDefenderExclusion) {
+if ($ProbeDefenderExclusionPaths) {
+    $targets = @(Get-OneClickInstallTargets)
+    foreach ($p in @(Get-MenyooDefenderExclusionPathList $targets)) {
+        Write-Output $p
+    }
+    exit 0
+}
+
+if ($AllowPreInstallProtection -or $AllowDefenderExclusion) {
     $paths = @()
     if ($GameDir) { $paths = @($GameDir -split '\|') }
     if ($paths.Count -eq 0) {
-        if ($RepoRoot) { $paths += $RepoRoot }
-        $al = Get-AmericasLauncherRoot
-        if ($al) { $paths += $al }
+        $paths = @(Get-MenyooDefenderExclusionPathList @(Get-OneClickInstallTargets))
     }
-    $ok = Invoke-MenyooDefenderExclusion $paths -NoElevate
+    $ok = Invoke-MenyooPreInstallProtection $paths -NoElevate
     if ($ok) { exit 0 } else { exit 1 }
 }
 

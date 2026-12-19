@@ -4,7 +4,7 @@
 
 1. Download **`Menyoo-DX12-v4.3.2-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
 2. Double-click **`Install-Menyoo.cmd`** and press **Enter** for **`[1] Install / Update`**. The installer auto-detects Americas Launcher (`%LOCALAPPDATA%\AmericasLauncher`), Vodka (`sources\vodka\target\release`), Darner, and other DirectX 12 runners. You do not need to copy files by hand.
-3. If Windows asks, allow the optional Defender exclusion for the install folder and `%LOCALAPPDATA%\AmericasLauncher`, plus the Co-Op UDP firewall rule.
+3. If Windows asks, allow the optional Defender exclusions **before** files are copied (installer folder, `%LOCALAPPDATA%\AmericasLauncher`, runner folders, and the configured game folder), plus quarantine restore and the Co-Op UDP firewall rule. This uses one UAC prompt.
 4. Launch the game and press **`F7`**.
 
 To remove Menyoo, double-click **`Install-Menyoo.cmd`** and pick **`[2] Uninstall / Restore`**.
