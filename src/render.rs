@@ -10705,7 +10705,16 @@ impl MenyooRenderer {
                     s.chars().take(20).collect()
                 }
             };
-            let body: String = msg.text.trim().chars().take(64).collect();
+            // Menyoo's own notices (System / Moderation / Server) follow the menu language;
+            // what players type is shown exactly as sent.
+            let is_notice = matches!(msg.sender.trim(), "System" | "Moderation" | "Server" | "Session");
+            let sender = if is_notice { crate::i18n::tr(&sender).into_owned() } else { sender };
+            let body_src = if is_notice {
+                crate::i18n::tr(msg.text.trim()).into_owned()
+            } else {
+                msg.text.trim().to_owned()
+            };
+            let body: String = body_src.chars().take(64).collect();
             if body.is_empty() {
                 continue;
             }
