@@ -30285,6 +30285,7 @@ mod tests {
         assert_eq!(hook::get_tp_cam_custom(), (false, 0.0, 0.0, 0.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn module_limit_stress_full_menu_crawler() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());

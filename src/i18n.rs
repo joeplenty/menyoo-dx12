@@ -59,16 +59,38 @@ pub fn starts_rtl(text: &str) -> bool {
             '\u{2066}' | '\u{2067}' | '\u{2068}' => isolates += 1,
             '\u{2069}' => isolates = isolates.saturating_sub(1),
             _ if isolates > 0 => {}
-            '\u{200F}' | '\u{061C}' => return true,
+            c if is_strong_rtl(c) => return true,
             '\u{200E}' => return false,
-            // Arabic-script digits and combining marks are not strong.
-            '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
-            '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' => return true,
             c if c.is_alphabetic() => return false,
             _ => {}
         }
     }
     false
+}
+
+/// Characters of Unicode bidirectional class R or AL (Unicode 15.1): Hebrew, Arabic, Persian,
+/// Syriac, Thaana, N'Ko... letters, `RLM` and `ALM`; and the right-to-left scripts outside the
+/// Basic Multilingual Plane. Digits, signs and combining marks of these scripts are not strong.
+fn is_strong_rtl(c: char) -> bool {
+    matches!(
+        c,
+        '\u{05BE}' | '\u{05C0}' | '\u{05C3}' | '\u{05C6}' | '\u{05D0}'..='\u{05EA}' |
+        '\u{05EF}'..='\u{05F4}' | '\u{0608}' | '\u{060B}' | '\u{060D}' |
+        '\u{061B}'..='\u{064A}' | '\u{066D}'..='\u{066F}' | '\u{0671}'..='\u{06D5}' |
+        '\u{06E5}'..='\u{06E6}' | '\u{06EE}'..='\u{06EF}' | '\u{06FA}'..='\u{070D}' |
+        '\u{070F}'..='\u{0710}' | '\u{0712}'..='\u{072F}' | '\u{074D}'..='\u{07A5}' |
+        '\u{07B1}' | '\u{07C0}'..='\u{07EA}' | '\u{07F4}'..='\u{07F5}' | '\u{07FA}' |
+        '\u{07FE}'..='\u{0815}' | '\u{081A}' | '\u{0824}' | '\u{0828}' |
+        '\u{0830}'..='\u{083E}' | '\u{0840}'..='\u{0858}' | '\u{085E}' |
+        '\u{0860}'..='\u{086A}' | '\u{0870}'..='\u{088E}' | '\u{08A0}'..='\u{08C9}' |
+        '\u{200F}' | '\u{FB1D}' | '\u{FB1F}'..='\u{FB28}' | '\u{FB2A}'..='\u{FB36}' |
+        '\u{FB38}'..='\u{FB3C}' | '\u{FB3E}' | '\u{FB40}'..='\u{FB41}' |
+        '\u{FB43}'..='\u{FB44}' | '\u{FB46}'..='\u{FBC2}' | '\u{FBD3}'..='\u{FD3D}' |
+        '\u{FD50}'..='\u{FD8F}' | '\u{FD92}'..='\u{FDC7}' | '\u{FDF0}'..='\u{FDFC}' |
+        '\u{FE70}'..='\u{FE74}' | '\u{FE76}'..='\u{FEFC}'
+        | '\u{10800}'..='\u{10FFF}'
+        | '\u{1E800}'..='\u{1EFFF}'
+    )
 }
 
 #[inline]

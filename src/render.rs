@@ -9227,6 +9227,9 @@ impl MenyooRenderer {
         // 2. Top-right compact Room Code / Story / Party pills stack (y=132 clears top-right Cash HUD at 4K!).
         let mut cur_y = 132i32;
         let mut draw_right_pill = |canvas_self: &mut Self, text: &str, border: Rgba, volatile: bool| {
+            // Every pill shows in the menu language (status words, the tag timer, race standings).
+            let text_tr = crate::i18n::tr(text);
+            let text = text_tr.as_ref();
             let (tw, th) = if volatile {
                 canvas_self.text.measure_volatile(text, MenuFont::Arial, 14, true)
             } else {
@@ -9280,7 +9283,7 @@ impl MenyooRenderer {
         };
 
         if !snap.room_code.is_empty() {
-            let room_lbl = crate::i18n::tr(&format!("ROOM {}", snap.room_code)).into_owned();
+            let room_lbl = format!("ROOM {}", snap.room_code);
             draw_right_pill(self, &room_lbl, accent, false);
         }
         if snap.story_cutscene_active {
@@ -9307,7 +9310,7 @@ impl MenyooRenderer {
             } else if !snap.tag_it_name.is_empty() {
                 format!("[IT] {} • {}s", snap.tag_it_name, snap.tag_rem_secs)
             } else {
-                crate::i18n::tr(&format!("INFECTED TAG • {}s", snap.tag_rem_secs)).into_owned()
+                format!("INFECTED TAG • {}s", snap.tag_rem_secs)
             };
             draw_right_pill(self, &tag_lbl, Rgba::new(251, 191, 36, 245), true);
         }
@@ -10120,14 +10123,14 @@ impl MenyooRenderer {
             } else {
                 let killer: String = {
                     let s = e.killer_name.trim();
-                    if s.is_empty() { "Player".to_owned() } else { s.chars().take(16).collect() }
+                    if s.is_empty() { crate::i18n::tr("Player").into_owned() } else { s.chars().take(16).collect() }
                 };
                 let victim: String = {
                     let s = e.victim_name.trim();
                     if s.is_empty() { crate::i18n::tr("Target").into_owned() } else { s.chars().take(16).collect() }
                 };
                 let weapon_tag = if e.weapon.trim().is_empty() {
-                    "[Eliminated]".to_owned()
+                    crate::i18n::tr("[Eliminated]").into_owned()
                 } else {
                     format!("[{}]", e.weapon.trim().chars().take(16).collect::<String>())
                 };
@@ -10727,7 +10730,7 @@ impl MenyooRenderer {
             let alpha = e.alpha.clamp(0.0, 1.0);
             let killer: String = {
                 let s = e.killer_name.trim();
-                if s.is_empty() { "Player".to_owned() } else { s.chars().take(16).collect() }
+                if s.is_empty() { crate::i18n::tr("Player").into_owned() } else { s.chars().take(16).collect() }
             };
             let victim: String = {
                 let s = e.victim_name.trim();
@@ -10735,7 +10738,7 @@ impl MenyooRenderer {
             };
             let weapon_raw = e.weapon.trim();
             let weapon_tag = if weapon_raw.is_empty() {
-                "[Eliminated]".to_owned()
+                crate::i18n::tr("[Eliminated]").into_owned()
             } else {
                 format!("[{}]", weapon_raw.chars().take(16).collect::<String>())
             };

@@ -8777,6 +8777,8 @@
     "[IT] {} • {}s": "[IT] {} • {}s",
     "{ord_str} {short_name} · FIN ({:.1}s)": "{ord_str} {short_name} · FIN ({:.1}s)",
     "{ord_str} {short_name} · FIN": "{ord_str} {short_name} · FIN",
+    "{ord_str} {short_name} ({:.0}m)": "{ord_str} {short_name} ({:.0}m)",
+    "[Eliminated]": "[Eliminated]",
     "{who} joined the session.": "{who} joined the session.",
     "{who} left.": "{who} left.",
     "{who} was kicked.": "{who} was kicked.",
