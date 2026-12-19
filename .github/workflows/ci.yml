@@ -102,7 +102,7 @@ jobs:
       - name: Build ready-to-use Windows ZIP
         shell: pwsh
         run: |
-          $ver = "v4.3.1"
+          $ver = "v4.3.2"
           if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}" }
           .\scripts\package-release.ps1 -Version $ver -OutDir ".\dist" -BuildAllModes -SkipTests -NamesPath "none" -CardsPackZip "none"
           if (-not (Test-Path ".\dist\Menyoo-DX12-$ver-Windows-x64.zip")) {

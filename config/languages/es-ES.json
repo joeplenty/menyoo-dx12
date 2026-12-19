@@ -6048,6 +6048,11 @@
     "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Fusiona contenedores bancarios duplicados y reequilibra ahorros ($0 perdidos).",
     "Sync Host Save on Join": "Sincronizar partida del anfitrion al unirte",
     "Downloads the Host story save. Your saves restore when you leave.": "Descarga la partida de historia del anfitrion. Tus partidas se restauran al salir.",
-    "Save Sync Status": "Estado de sincronizacion de partida"
+    "Save Sync Status": "Estado de sincronizacion de partida",
+    "Shows live Host save download, install, and restore progress.": "Muestra el progreso en vivo de descarga, instalacion y restauracion de la partida del anfitrion.",
+    "Host Save Loaded": "Partida del anfitrion cargada",
+    "Host Story world installed. Reloading Story to match the Host.": "Mundo de historia del anfitrion instalado. Recargando la historia para coincidir con el anfitrion.",
+    "Your Save Restored": "Tu partida restaurada",
+    "Original saves restored on disk. Reloading your Story.": "Partidas originales restauradas en disco. Recargando tu historia."
   }
 }

@@ -6048,6 +6048,11 @@
     "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Çift banka hesaplarını birleştirir ve birikim kademelerini dengeler ($0 kayıp)!",
     "Sync Host Save on Join": "Katilinca Host kaydini esitle",
     "Downloads the Host story save. Your saves restore when you leave.": "Host hikaye kaydini indirir. Cikinca kendi kayitlariniz geri gelir.",
-    "Save Sync Status": "Kayit esitleme durumu"
+    "Save Sync Status": "Kayit esitleme durumu",
+    "Shows live Host save download, install, and restore progress.": "Host kaydinin indirme, kurulum ve geri yukleme ilerlemesini gosterir.",
+    "Host Save Loaded": "Host kaydi yuklendi",
+    "Host Story world installed. Reloading Story to match the Host.": "Host hikaye dunyasi kuruldu. Host ile eslesmek icin hikaye yeniden yukleniyor.",
+    "Your Save Restored": "Kaydiniz geri yuklendi",
+    "Original saves restored on disk. Reloading your Story.": "Orijinal kayitlar diske geri yuklendi. Hikayeniz yeniden yukleniyor."
   }
 }

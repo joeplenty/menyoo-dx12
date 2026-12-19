@@ -6048,6 +6048,11 @@
     "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "合并重复银行账户容器并重新平衡储蓄层级（零现金损失）！",
     "Sync Host Save on Join": "加入时同步房主存档",
     "Downloads the Host story save. Your saves restore when you leave.": "下载房主剧情存档。离开后会恢复你自己的存档。",
-    "Save Sync Status": "存档同步状态"
+    "Save Sync Status": "存档同步状态",
+    "Shows live Host save download, install, and restore progress.": "显示房主存档下载、安装与恢复的实时进度。",
+    "Host Save Loaded": "已加载房主存档",
+    "Host Story world installed. Reloading Story to match the Host.": "已安装房主剧情世界。正在重新加载剧情以匹配房主。",
+    "Your Save Restored": "已恢复你的存档",
+    "Original saves restored on disk. Reloading your Story.": "原始存档已恢复到磁盘。正在重新加载你的剧情。"
   }
 }

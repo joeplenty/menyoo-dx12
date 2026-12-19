@@ -6049,6 +6049,11 @@
     "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!",
     "Sync Host Save on Join": "Sync Host Save on Join",
     "Downloads the Host story save. Your saves restore when you leave.": "Downloads the Host story save. Your saves restore when you leave.",
-    "Save Sync Status": "Save Sync Status"
+    "Save Sync Status": "Save Sync Status",
+    "Shows live Host save download, install, and restore progress.": "Shows live Host save download, install, and restore progress.",
+    "Host Save Loaded": "Host Save Loaded",
+    "Host Story world installed. Reloading Story to match the Host.": "Host Story world installed. Reloading Story to match the Host.",
+    "Your Save Restored": "Your Save Restored",
+    "Original saves restored on disk. Reloading your Story.": "Original saves restored on disk. Reloading your Story."
   }
 }

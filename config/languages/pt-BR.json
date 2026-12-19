@@ -6048,6 +6048,11 @@
     "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Une contas bancárias duplicadas e reequilibra faixas de poupança ($0 perdido)!",
     "Sync Host Save on Join": "Sincronizar save do Host ao entrar",
     "Downloads the Host story save. Your saves restore when you leave.": "Baixa o save de historia do Host. Seus saves voltam quando voce sai.",
-    "Save Sync Status": "Status da sync de save"
+    "Save Sync Status": "Status da sync de save",
+    "Shows live Host save download, install, and restore progress.": "Mostra o progresso ao vivo do download, instalacao e restauracao do save do Host.",
+    "Host Save Loaded": "Save do Host carregado",
+    "Host Story world installed. Reloading Story to match the Host.": "Mundo de historia do Host instalado. Recarregando a historia para coincidir com o Host.",
+    "Your Save Restored": "Seu save restaurado",
+    "Original saves restored on disk. Reloading your Story.": "Saves originais restaurados no disco. Recarregando sua historia."
   }
 }

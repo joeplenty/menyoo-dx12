@@ -804,7 +804,7 @@ impl MenyooState {
                     items.push(MenuItem::tag(
                         "Save Sync Status",
                         truncate_menu_label(&save_status, 36),
-                        &save_status,
+                        "Shows live Host save download, install, and restore progress.",
                         true,
                     ));
                 }
