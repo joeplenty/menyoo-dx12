@@ -405,7 +405,16 @@ pub(crate) fn format_fav_label_preserving_source(
     // Label and source are translated separately: the joined row is not a language key.
     let label = label.trim();
     let label: String = match label.strip_prefix("^v ") {
-        Some(rest) => format!("^v {}", crate::i18n::tr(rest)),
+        Some(rest) => {
+            // The `^v` grab marker is part of the menu, not of the name: a right-to-left name keeps
+            // its row right to left (the standard RLM in front; the marker then sits at its start).
+            let name = crate::i18n::tr(rest);
+            if crate::i18n::starts_rtl(&name) {
+                format!("\u{200F}^v {name}")
+            } else {
+                format!("^v {name}")
+            }
+        }
         None => crate::i18n::tr(label).into_owned(),
     };
     let suffix = format!(" [{}]", crate::i18n::tr(source_tag));
