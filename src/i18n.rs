@@ -546,6 +546,10 @@ fn lookup_numbered(pack: &LanguagePack, key: &str) -> Option<String> {
         return None;
     }
     let hit = lookup_in_pack(pack, &zeroed)?;
+    // Left in English (value = key): let the other rules translate the text piece by piece.
+    if hit == zeroed {
+        return None;
+    }
     fill_zeros(&hit, &numbers)
 }
 
@@ -1134,6 +1138,9 @@ fn parse_language_pack(src: &str, fallback_code: &str) -> Option<LanguagePack> {
     }
     let mut templates: Vec<TextTemplate> = strings
         .iter()
+        // An entry left in English (value = key) is skipped, so a text the pack already
+        // translates piece by piece (`"--- … ---"`, `"(42 Slots | 3 Applied)"`) keeps doing so.
+        .filter(|(k, v)| k != v)
         .filter_map(|(k, v)| {
             let (parts, slots) = parse_template(k)?;
             Some(TextTemplate { parts, slots, translation: v.clone() })
