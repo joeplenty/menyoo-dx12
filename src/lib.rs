@@ -2850,13 +2850,16 @@ fn caps_lock_is_on() -> bool {
     }
 }
 
-/// Returns `true` for all printable ASCII characters (`0x20` space through `0x7E` `~`).
+/// Returns `true` for every printable character: ASCII (`0x20` space through `0x7E` `~`) and any
+/// other non-control Unicode character, so names and searches can be typed or pasted in the
+/// active keyboard layout (Persian, Cyrillic, CJK, accented Latin...). The zero-width non-joiner
+/// (`U+200C`) is printable too: Persian words need it.
 #[inline]
 pub(crate) fn is_prompt_printable_char(c: char) -> bool {
-    (0x20..=0x7E).contains(&(c as u32))
+    (0x20..=0x7E).contains(&(c as u32)) || (u32::from(c) > 0x7E && !c.is_control())
 }
 
-/// Queues a synthetic/Unicode-keyboard (`WM_CHAR` with `scancode == 0`) printable ASCII character
+/// Queues a synthetic/Unicode-keyboard (`WM_CHAR` with `scancode == 0`) printable character
 /// into Menyoo's active `TextPrompt` without locking `RUNTIME` on the window-proc thread.
 pub fn push_synthetic_text_char(ch: char) {
     if !enabled() || !TEXT_PROMPT_ACTIVE.load(Ordering::Acquire) || !is_prompt_printable_char(ch) {
@@ -2932,7 +2935,7 @@ pub(crate) fn vk_to_ascii_us_fallback(vk: usize, shift: bool, caps_lock: bool) -
     }
 }
 
-/// Translates a Win32 virtual key into a printable ASCII character using the foreground window's
+/// Translates a Win32 virtual key into a printable character using the foreground window's
 /// active keyboard layout (`ToUnicodeEx` with `wFlags = 0x04` so dead-key state is never mutated),
 /// supporting Shift, CapsLock, and international AltGr symbols (`[` `]` `@` `\` `|` `~` `{` `}`),
 /// with an automatic fallback to [`vk_to_ascii_us_fallback`] on non-Latin layouts or dead keys.
@@ -3005,9 +3008,10 @@ fn translate_vk_with_hkl(
 }
 
 /// Sanitizes clipboard text for a single-line Menyoo `TextPrompt`:
-/// strips `\r`, `\n`, `\t`, control characters, and non-ASCII bytes; trims accidental leading or
-/// trailing whitespace (e.g. copying `[2001:db8::1]:27015` from chat); preserves all printable
-/// ASCII symbols (`0x20..=0x7E`); and clamps cleanly to `max_append` characters.
+/// strips `\r`, `\n`, `\t` and control characters; trims accidental leading or trailing whitespace
+/// (e.g. copying `[2001:db8::1]:27015` from chat); keeps every printable character (see
+/// [`is_prompt_printable_char`]); and clamps cleanly to `max_append` bytes, the unit the prompt
+/// buffers are capped in, without splitting a character.
 pub(crate) fn sanitize_clipboard_paste(raw: &str, max_append: usize) -> String {
     if max_append == 0 {
         return String::new();
@@ -3016,8 +3020,14 @@ pub(crate) fn sanitize_clipboard_paste(raw: &str, max_append: usize) -> String {
         .chars()
         .filter(|&c| is_prompt_printable_char(c))
         .collect();
-    let trimmed = filtered.trim();
-    trimmed.chars().take(max_append).collect()
+    let mut out = String::new();
+    for c in filtered.trim().chars() {
+        if out.len() + c.len_utf8() > max_append {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Safely reads UTF-16 (`CF_UNICODETEXT`, with `CF_TEXT` fallback) text from the Windows clipboard
@@ -8544,7 +8554,7 @@ mod tests {
         let _guard = TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_en = PREVIEW_FORCED.swap(true, Ordering::SeqCst);
 
-        // 1. Sanitizes CR/LF/tabs/control chars/non-ASCII and trims outer whitespace while
+        // 1. Sanitizes CR/LF/tabs/control chars and trims outer whitespace while
         //    preserving every printable ASCII symbol!
         assert_eq!(
             sanitize_clipboard_paste("  [2001:db8::1]:27015\r\n", 48),
@@ -8566,6 +8576,11 @@ mod tests {
         // Truncates cleanly to `max_append`.
         assert_eq!(sanitize_clipboard_paste("0123456789ABCDEF", 8), "01234567");
         assert_eq!(sanitize_clipboard_paste("\r\n\t\x00", 48), "");
+        // Keeps non-ASCII text (Persian with its zero-width non-joiner) and never splits a character.
+        assert_eq!(sanitize_clipboard_paste(" می\u{200c}خوام\n", 48), "می\u{200c}خوام");
+        assert_eq!(sanitize_clipboard_paste("ماشین", 5), "ما");
+        assert!(is_prompt_printable_char('ش') && is_prompt_printable_char('\u{200c}'));
+        assert!(!is_prompt_printable_char('\u{7f}') && !is_prompt_printable_char('\u{85}'));
 
         // 2. `apply_pasted_text_to_state` pastes IPv6 into `CoopJoinAddr` (when `coop` is enabled)
         //    and enforces `MAX_COOP_JOIN_ADDR_LEN` (64) vs `MAX_TEXT_PROMPT_LEN` (48)!

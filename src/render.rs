@@ -15,8 +15,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, AddFontResourceExW, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_LEFT, DT_NOCLIP,
-    DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_LEFT, DT_NOCLIP,
+    DT_NOPREFIX, DT_RTLREADING, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
     FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FR_PRIVATE, FW_HEAVY, FW_NORMAL,
     FW_SEMIBOLD, GDI_ERROR, GGI_MARK_NONEXISTING_GLYPHS, GetGlyphIndicesW, GetTextExtentPoint32W,
     GetTextFaceW, HBITMAP, HDC, HFONT, HGDIOBJ, RemoveFontResourceExW, SelectObject, SetBkMode,
@@ -1000,6 +1000,9 @@ struct TextRasterizer {
     custom_font_registered_wide: Option<Vec<u16>>,
     custom_font_face: Option<String>,
     custom_font_supported_scripts: u8,
+    /// While a right-to-left region is being drawn (see [`MenyooRenderer::begin_rtl_mirror`]), text is
+    /// held here and drawn mirrored once the region's shapes are flipped.
+    mirror_deferred: Option<Vec<DeferredText>>,
     #[cfg(test)]
     glyph_cache_hits: u64,
     #[cfg(test)]
@@ -1010,6 +1013,20 @@ struct TextRasterizer {
     measure_cache_misses: u64,
     #[cfg(test)]
     gdi_live_handles: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+}
+
+/// A text drawn inside a right-to-left region, kept until the region is mirrored.
+struct DeferredText {
+    text: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    style: MenuFont,
+    px_h: i32,
+    bold: bool,
+    color: Rgba,
+    outline: Option<(Rgba, i32)>,
+    cache_glyph: bool,
 }
 
 // SAFETY: accessed only under the renderer's single mutex.
@@ -1100,6 +1117,7 @@ impl TextRasterizer {
             custom_font_registered_wide: None,
             custom_font_face: None,
             custom_font_supported_scripts: 0,
+            mirror_deferred: None,
             #[cfg(test)]
             glyph_cache_hits: 0,
             #[cfg(test)]
@@ -1698,6 +1716,24 @@ impl TextRasterizer {
         if self.hdc.is_invalid() || self.bits.is_null() || text.is_empty() || color.a == 0 {
             return 0;
         }
+        if self.mirror_deferred.is_some() {
+            let (width, _) = self.measure(text, style, px_h, bold);
+            if let Some(held) = self.mirror_deferred.as_mut() {
+                held.push(DeferredText {
+                    text: text.to_owned(),
+                    x,
+                    y,
+                    width,
+                    style,
+                    px_h,
+                    bold,
+                    color,
+                    outline,
+                    cache_glyph,
+                });
+            }
+            return width;
+        }
         let s = canvas.dpi_scale;
         let is_1x = (s - 1.0).abs() < 0.001;
         let phys_px_h = if is_1x {
@@ -1806,11 +1842,15 @@ impl TextRasterizer {
                 bottom: bh as i32,
             };
             SetTextColor(self.hdc, COLORREF(0x00FF_FFFF));
+            // A line that starts in a right-to-left script (Persian, Arabic, Hebrew) is laid out
+            // right to left, so numbers, English words and brackets inside it land where a reader
+            // of that script expects them.
+            let reading = if crate::i18n::starts_rtl(text) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
             DrawTextW(
                 self.hdc,
                 wide,
                 &mut rc,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | reading,
             );
             SelectObject(self.hdc, old);
             (bw, bh)
@@ -2276,6 +2316,26 @@ impl Canvas {
         }
         let idx = y as usize * self.phys_w + x as usize;
         self.pixels[idx] = blend_premul(self.pixels[idx], r, g, b, a);
+    }
+
+    /// Mirrors the pixels of the LOGICAL rectangle left to right, for right-to-left menus.
+    pub fn flip_horizontal(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w <= 1 || h <= 0 {
+            return;
+        }
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
+        // Only a rectangle whose full width is on the canvas can be mirrored in place.
+        if x < 0 || x + w > self.phys_w as i32 {
+            return;
+        }
+        let (x0, x1) = (x as usize, (x + w) as usize);
+        let y0 = y.max(0) as usize;
+        let y1 = (y + h).clamp(0, self.phys_h as i32) as usize;
+        for row in y0..y1 {
+            let base = row * self.phys_w;
+            self.pixels[base + x0..base + x1].reverse();
+        }
+        self.mark_dirty_phys(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
@@ -4600,6 +4660,42 @@ pub struct MenyooRenderer {
 }
 
 impl MenyooRenderer {
+    /// Starts a region that is drawn right to left when a right-to-left language is active:
+    /// shapes are drawn as usual and text is held. Returns whether the region is mirrored.
+    fn begin_rtl_mirror(&mut self) -> bool {
+        let rtl = crate::i18n::is_rtl() && self.text.mirror_deferred.is_none();
+        if rtl {
+            self.text.mirror_deferred = Some(Vec::new());
+        }
+        rtl
+    }
+
+    /// Ends a region begun by [`Self::begin_rtl_mirror`]: mirrors the shapes drawn in the LOGICAL
+    /// rectangle `x..x + w` / `y..y + h` and then draws the held text at the mirrored places, so
+    /// labels sit on the right, values and arrows on the left, and the text itself is not flipped.
+    fn end_rtl_mirror(&mut self, mirrored: bool, x: i32, y: i32, w: i32, h: i32) {
+        if !mirrored {
+            return;
+        }
+        let held = self.text.mirror_deferred.take().unwrap_or_default();
+        self.canvas.flip_horizontal(x, y, w, h);
+        for t in held {
+            let mx = x + x + w - t.x - t.width;
+            self.text.draw_inner(
+                &mut self.canvas,
+                &t.text,
+                mx,
+                t.y,
+                t.style,
+                t.px_h,
+                t.bold,
+                t.color,
+                t.outline,
+                t.cache_glyph,
+            );
+        }
+    }
+
     pub fn new() -> Self {
         // Must run before the first font is created (fonts are cached per size).
         register_private_fonts(&super::config::resolve_stuff_dir());
@@ -5204,6 +5300,8 @@ impl MenyooRenderer {
         let mut selected_item: Option<&MenuItem> = None;
         let mut selected_row_y = list_y;
 
+        // Right-to-left languages: rows are mirrored (label on the right, value on the left).
+        let rtl_rows = self.begin_rtl_mirror();
         for (vis_i, idx) in (start_idx..end_idx).enumerate() {
             let item = &items[idx];
             let ry = list_y + (vis_i as i32) * row_h;
@@ -5293,6 +5391,8 @@ impl MenyooRenderer {
                 ItemRight::SubmenuArrow => {
                     let glyph = if matches!(row_font, MenuFont::Pricedown | MenuFont::Caps) {
                         "=="
+                    } else if rtl_rows {
+                        "<"
                     } else {
                         ">"
                     };
@@ -5302,7 +5402,11 @@ impl MenyooRenderer {
                 ItemRight::ToggleGlobe(_) => (34, None),
                 ItemRight::Tick(_) => (26, None),
                 ItemRight::Slider { text, adjustable } => {
-                    let tr_val = crate::i18n::tr(text);
+                    let tr_val = if crate::config::is_key_name(text) {
+                        std::borrow::Cow::Borrowed(text.as_str())
+                    } else {
+                        crate::i18n::tr(text)
+                    };
                     let pad = if is_sel && *adjustable { 34 } else { 10 };
                     let max_val_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -5335,6 +5439,8 @@ impl MenyooRenderer {
 
             let span_right = (right_edge - right_reserved - 6).max(span_left + 48);
             let max_label_w = (span_right - span_left).max(48);
+            // A label a little too long is drawn slightly smaller before it is cut with "...".
+            let opt_px = shrink_px_to_fit(&mut self.text, &tr_label, row_font, opt_px, false, max_label_w);
             let label_shown = if item.fav_idx.is_some() {
                 fit_text_preserving_bracket_suffix(
                     &mut self.text,
@@ -5378,6 +5484,8 @@ impl MenyooRenderer {
                     // in native GTA `HUD_COLOUR_BLUE` (93, 182, 229)!
                     let glyph = if matches!(row_font, MenuFont::Pricedown | MenuFont::Caps) {
                         "=="
+                    } else if rtl_rows {
+                        "<"
                     } else {
                         ">"
                     };
@@ -5464,6 +5572,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_rows, menu_x, list_y, menu_w, (end_idx - start_idx) as i32 * row_h);
 
         // --- THIN WHITE LINE OVER FOOTER (`Menu.cpp` lines 449-453, exact 1px white rule) ---
         let footer_y = list_y + list_h;
@@ -5534,7 +5643,7 @@ impl MenyooRenderer {
             let desc_px = m.font_val_px;
             let desc_lh = (desc_px + 3).max(14);
             let desc_tr = crate::i18n::tr(&sel.description);
-            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 3);
+            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 4);
             let desc_h = 12 + (lines.len() as i32) * desc_lh;
             let mut desc_y = footer_y + footer_h + 4;
             if desc_y + desc_h > CANVAS_H as i32 - 8 {
@@ -5544,6 +5653,8 @@ impl MenyooRenderer {
                 .fill_rect(menu_x, desc_y, menu_w, desc_h, Rgba::new(0, 0, 0, 195));
             self.canvas
                 .fill_rect(menu_x, desc_y, menu_w, 2, cfg.titlebox);
+            // Right-to-left languages: the box is mirrored and its lines right-aligned.
+            let rtl_desc = self.begin_rtl_mirror();
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -5557,6 +5668,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
         // --- FLOATING COLOUR PREVIEW SWATCH (`Menu.cpp` lines 1703-1717: exact 192x96 swatch!) ---
@@ -5950,6 +6062,8 @@ impl MenyooRenderer {
         let mut selected_item: Option<&MenuItem> = None;
         let mut selected_row_y = list_y;
 
+        // Right-to-left languages: rows are mirrored (label on the right, value on the left).
+        let rtl_rows = self.begin_rtl_mirror();
         for (vis_i, idx) in (start_idx..end_idx).enumerate() {
             let item = &items[idx];
             let ry = list_y + (vis_i as i32) * row_h;
@@ -6104,7 +6218,11 @@ impl MenyooRenderer {
                 ItemRight::ToggleGlobe(_) => (32, None),
                 ItemRight::Tick(_) => (26, None),
                 ItemRight::Slider { text, adjustable } => {
-                    let tr_val = crate::i18n::tr(text);
+                    let tr_val = if crate::config::is_key_name(text) {
+                        std::borrow::Cow::Borrowed(text.as_str())
+                    } else {
+                        crate::i18n::tr(text)
+                    };
                     let pad = if is_sel && *adjustable { 36 } else { 22 };
                     let max_val_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -6137,6 +6255,8 @@ impl MenyooRenderer {
 
             let span_right = (right_edge - right_reserved - 6).max(span_left + 60);
             let max_label_w = (span_right - span_left).max(60);
+            // A label a little too long is drawn slightly smaller before it is cut with "...".
+            let opt_px = shrink_px_to_fit(&mut self.text, &tr_label, row_font, opt_px, is_sel, max_label_w);
             let label_shown = if item.fav_idx.is_some() {
                 fit_text_preserving_bracket_suffix(
                     &mut self.text,
@@ -6291,6 +6411,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_rows, menu_x, list_y, menu_w, (end_idx - start_idx) as i32 * row_h);
 
         // 5. Footer text & dynamic scroll indicators (`<KEY> TOGGLE • DX12` / `R1 + ◀ TOGGLE` left, `<idx> / <total>` right).
         let use_ps = state_use_playstation_glyphs(state);
@@ -6345,7 +6466,7 @@ impl MenyooRenderer {
             let desc_px = m.font_val_px;
             let desc_lh = (desc_px + 4).max(15);
             let desc_tr = crate::i18n::tr(&sel.description);
-            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 3);
+            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 4);
             let desc_h = 16 + (lines.len() as i32) * desc_lh;
             let mut desc_y = footer_y + footer_h + 8;
             if desc_y + desc_h > CANVAS_H as i32 - 8 {
@@ -6375,6 +6496,8 @@ impl MenyooRenderer {
                 1.2,
                 Rgba::new(pal.border.r, pal.border.g, pal.border.b, 130),
             );
+            // Right-to-left languages: the box is mirrored and its lines right-aligned.
+            let rtl_desc = self.begin_rtl_mirror();
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -6388,6 +6511,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
         // 8. Matching rounded Colour Preview Swatch OR Studio Preview Card beside the menu.
@@ -7127,6 +7251,8 @@ impl MenyooRenderer {
                 16 + (lines.len() as i32) * 19
             };
             let top_y = cur_y - card_h;
+            // Right-to-left languages: the card is mirrored and its text right-aligned.
+            let rtl_card = self.begin_rtl_mirror();
 
             if state.cfg.modern_ui {
                 let pal = derive_modern_palette(&state.cfg);
@@ -7238,6 +7364,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.end_rtl_mirror(rtl_card, base_x, top_y, card_w, card_h);
             if !state.is_open {
                 drew_bottom_left = true;
             }
@@ -11484,6 +11611,24 @@ fn compute_toast_header_layout(
         sender_x,
         subtitle: subtitle_out,
     }
+}
+
+/// Font size for `text` to fit `max_w`: `px`, or down to 85 % of it when that is enough (a label
+/// a few letters too long, common in translations, then shows whole instead of cut).
+fn shrink_px_to_fit(
+    text_rast: &mut TextRasterizer,
+    text: &str,
+    style: MenuFont,
+    px: i32,
+    bold: bool,
+    max_w: i32,
+) -> i32 {
+    let min_px = (px * 85 + 50) / 100;
+    let mut p = px;
+    while p > min_px && text_rast.measure(text, style, p, bold).0 > max_w {
+        p -= 1;
+    }
+    if text_rast.measure(text, style, p, bold).0 > max_w { px } else { p }
 }
 
 /// Truncates `text` cleanly on UTF-8 char boundaries with `"..."` if wider than `max_w`

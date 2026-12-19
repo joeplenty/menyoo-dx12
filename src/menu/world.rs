@@ -201,7 +201,10 @@ impl MenyooState {
                     .live_weathers
                     .iter()
                     .find(|w| w.id == self.engine_weather_id)
-                    .map_or_else(|| format!("Weather #{}", self.engine_weather_id), |w| w.name.clone());
+                    .map_or_else(
+                        || format!("Weather #{}", self.engine_weather_id),
+                        |w| crate::i18n::tr_in("Weather", &w.name).into_owned(),
+                    );
                 items.push(MenuItem::slider(
                     "Weather",
                     sel_name,
@@ -275,20 +278,23 @@ impl MenyooState {
                         } else {
                             format!("Switch world weather to {}", w.name)
                         };
+                        // Weather names have keys of their own (`Weather: Clear`): `Clear` alone is
+                        // the menu command.
+                        let shown_name = crate::i18n::tr_in("Weather", &w.name).into_owned();
                         let sub_txt = if self.cfg.developer_mode {
                             format!("Weather ID #{}  •  {}", w.id, w.short_name)
                         } else {
-                            w.name.clone()
+                            shown_name.clone()
                         };
                         items.push(MenuItem::tick(
-                            &w.name,
+                            &shown_name,
                             active,
                             Action::ApplyLiveWeather(idx),
                             &desc,
                             true,
                         ).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Weather,
-                            title: w.name.clone(),
+                            title: shown_name.clone(),
                             subtitle: sub_txt,
                             badge: w_slug.to_ascii_uppercase(),
                             exact_slug: slugify(&w.name),

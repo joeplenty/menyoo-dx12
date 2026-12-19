@@ -30,6 +30,39 @@ static IS_ENGLISH: AtomicBool = AtomicBool::new(true);
 /// when a `tr` / `tr-TR` pack is active (`0.00 ms` relaxed atomic check).
 static IS_TURKISH: AtomicBool = AtomicBool::new(false);
 
+/// Lock-free flag: the active pack is a right-to-left language (Persian, Arabic, Hebrew, Urdu...),
+/// so the menu draws its text right-to-left and right-aligned.
+static IS_RTL: AtomicBool = AtomicBool::new(false);
+
+/// Whether `code` (`fa-IR`, `ar`, `he_IL`...) names a language written right to left.
+fn is_rtl_code(code: &str) -> bool {
+    let primary = code.trim().split(['-', '_']).next().unwrap_or("");
+    ["ar", "fa", "he", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"]
+        .iter()
+        .any(|rtl| primary.eq_ignore_ascii_case(rtl))
+}
+
+/// Returns `true` while a right-to-left language pack is active.
+#[inline]
+pub fn is_rtl() -> bool {
+    IS_RTL.load(Ordering::Relaxed)
+}
+
+/// Whether `text` starts, at its first letter, in a right-to-left script: such a line is laid out
+/// right to left (Unicode bidi rules P2/P3); a line that starts in English stays left to right.
+pub fn starts_rtl(text: &str) -> bool {
+    for c in text.chars() {
+        match c {
+            '\u{202B}' | '\u{202E}' | '\u{2067}' => return true,
+            '\u{202A}' | '\u{202D}' | '\u{2066}' => return false,
+            '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' => return true,
+            c if c.is_alphabetic() => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 #[inline]
 fn is_turkish_code(code: &str) -> bool {
     let trimmed = code.trim();
@@ -51,6 +84,148 @@ struct LanguagePack {
     name: String,
     strings: HashMap<String, String>,
     strings_ci: HashMap<String, String>,
+    /// Entries whose key is a text the menu builds at run time (see [`TextTemplate`]).
+    templates: Vec<TextTemplate>,
+}
+
+/// A language entry whose English key is a text the menu builds at run time, with its changing
+/// parts written as in the code: `"Warped -> {}"`, `"Saved \"{label}\" ({cnt} weapons)"`. A shown
+/// text that fits the key gets the translation, with each changing part put in its slot (and
+/// translated too when it is a key itself, such as a weather name).
+#[derive(Clone, Debug)]
+struct TextTemplate {
+    /// Fixed text around and between the slots: one more entry than `slots`.
+    parts: Vec<String>,
+    /// Slot names, `""` for an unnamed slot (`{}`, `{:.1}`).
+    slots: Vec<String>,
+    translation: String,
+}
+
+/// Splits a template key into its fixed parts and slot names. Returns `None` for a key that is not
+/// a usable template: no slot, an escaped brace, two slots with nothing between them, or fewer than
+/// three letters of fixed text (too general to match safely).
+fn parse_template(key: &str) -> Option<(Vec<String>, Vec<String>)> {
+    if !key.contains('{') || key.contains("{{") || key.contains("}}") {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut slots = Vec::new();
+    let mut rest = key;
+    while let Some(open) = rest.find('{') {
+        let close = open + rest[open..].find('}')?;
+        let inner = &rest[open + 1..close];
+        if inner.contains('{') {
+            return None;
+        }
+        parts.push(rest[..open].to_owned());
+        slots.push(inner.split(':').next().unwrap_or("").trim().to_owned());
+        rest = &rest[close + 1..];
+    }
+    if rest.contains('}') {
+        return None;
+    }
+    parts.push(rest.to_owned());
+    let letters = parts.iter().flat_map(|p| p.chars()).filter(|c| c.is_alphabetic()).count();
+    if letters < 3 || parts[1..parts.len() - 1].iter().any(String::is_empty) {
+        return None;
+    }
+    Some((parts, slots))
+}
+
+/// The changing parts of `text` if it fits the template, else `None`.
+fn match_template<'a>(t: &TextTemplate, text: &'a str) -> Option<Vec<&'a str>> {
+    let first = t.parts.first()?;
+    let last = t.parts.last()?;
+    if text.len() < first.len() + last.len() || !text.starts_with(first.as_str()) || !text.ends_with(last.as_str()) {
+        return None;
+    }
+    let end = text.len() - last.len();
+    let mut pos = first.len();
+    let mut values = Vec::with_capacity(t.slots.len());
+    for part in &t.parts[1..t.parts.len() - 1] {
+        let found = pos + text.get(pos..end)?.find(part.as_str())?;
+        if found == pos {
+            return None;
+        }
+        values.push(&text[pos..found]);
+        pos = found + part.len();
+    }
+    if pos >= end {
+        return None;
+    }
+    values.push(&text[pos..end]);
+    Some(values)
+}
+
+/// Fills the slots of a template translation with the values taken from the shown text: a named
+/// slot by its name, an unnamed one by its place among the unnamed slots of the key.
+fn fill_template(pack: &LanguagePack, t: &TextTemplate, values: &[&str], depth: u8) -> Option<String> {
+    let named = |name: &str| t.slots.iter().position(|s| s == name).map(|i| values[i]);
+    let unnamed: Vec<&str> = t.slots.iter().zip(values).filter(|(s, _)| s.is_empty()).map(|(_, v)| *v).collect();
+    let mut next_unnamed = 0;
+    let mut out = String::with_capacity(t.translation.len() + 16);
+    let mut rest = t.translation.as_str();
+    while let Some(open) = rest.find('{') {
+        let close = open + rest[open..].find('}')?;
+        let name = rest[open + 1..close].split(':').next().unwrap_or("").trim();
+        let value = if name.is_empty() {
+            let v = unnamed.get(next_unnamed).copied()?;
+            next_unnamed += 1;
+            v
+        } else {
+            named(name)?
+        };
+        out.push_str(&rest[..open]);
+        let has_letters = value.chars().any(char::is_alphabetic);
+        let in_context = has_letters.then(|| template_context_hit(pack, t, value)).flatten();
+        match in_context.or_else(|| has_letters.then(|| translate_phrase(pack, value, depth + 1)).flatten()) {
+            Some(tr) => out.push_str(&tr),
+            None => out.push_str(value),
+        }
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Name lists whose entries can be the same English word as a menu command (the weather `Clear`
+/// and the button `Clear`) get keys of their own, `"<context>: <name>"`.
+const NAME_CONTEXTS: [&str; 1] = ["Weather"];
+
+/// The context entry for `value` when the template's fixed text names the context
+/// (`"Set weather: {}"` holds a weather name).
+fn template_context_hit(pack: &LanguagePack, t: &TextTemplate, value: &str) -> Option<String> {
+    let fixed = t.parts.concat().to_lowercase();
+    NAME_CONTEXTS
+        .iter()
+        .filter(|ctx| fixed.contains(&ctx.to_lowercase()))
+        .find_map(|ctx| pack.strings.get(&format!("{ctx}: {value}")).cloned())
+}
+
+/// Translates `text`, an entry of the name list `context` (`"Weather"`), through its own key
+/// `"<context>: <text>"` first, then like [`tr`]. English, or no such key, shows `text` itself.
+pub fn tr_in<'a>(context: &str, text: &'a str) -> Cow<'a, str> {
+    if IS_ENGLISH.load(Ordering::Relaxed) || text.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    {
+        let st = state_lock().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = st
+            .active_idx
+            .and_then(|i| st.packs.get(i))
+            .and_then(|pack| pack.strings.get(&format!("{context}: {text}")))
+        {
+            return Cow::Owned(hit.clone());
+        }
+    }
+    tr(text)
+}
+
+/// Translates a text built at run time through the pack's template entries.
+fn lookup_template(pack: &LanguagePack, text: &str, depth: u8) -> Option<String> {
+    pack.templates
+        .iter()
+        .find_map(|t| match_template(t, text).and_then(|values| fill_template(pack, t, &values, depth)))
 }
 
 #[derive(Debug)]
@@ -115,9 +290,11 @@ pub fn init_languages(stuff_dir: &Path, active_code: &str) {
             st.active_idx = None;
             IS_ENGLISH.store(true, Ordering::Release);
             IS_TURKISH.store(false, Ordering::Release);
+            IS_RTL.store(false, Ordering::Release);
         } else if let Some(idx) = find_pack_index(&st.packs, requested) {
             let code = st.packs[idx].code.clone();
             IS_TURKISH.store(is_turkish_code(&code), Ordering::Release);
+            IS_RTL.store(is_rtl_code(&code), Ordering::Release);
             st.active_code = code;
             st.active_idx = Some(idx);
             IS_ENGLISH.store(false, Ordering::Release);
@@ -126,6 +303,7 @@ pub fn init_languages(stuff_dir: &Path, active_code: &str) {
             st.active_idx = None;
             IS_ENGLISH.store(true, Ordering::Release);
             IS_TURKISH.store(false, Ordering::Release);
+            IS_RTL.store(false, Ordering::Release);
         }
     }
 }
@@ -154,11 +332,13 @@ pub fn set_language(code: &str) -> bool {
         st.active_idx = None;
         IS_ENGLISH.store(true, Ordering::Release);
         IS_TURKISH.store(false, Ordering::Release);
+        IS_RTL.store(false, Ordering::Release);
         return true;
     }
     if let Some(idx) = find_pack_index(&st.packs, trimmed) {
         let code = st.packs[idx].code.clone();
         IS_TURKISH.store(is_turkish_code(&code), Ordering::Release);
+        IS_RTL.store(is_rtl_code(&code), Ordering::Release);
         st.active_code = code;
         st.active_idx = Some(idx);
         IS_ENGLISH.store(false, Ordering::Release);
@@ -169,6 +349,7 @@ pub fn set_language(code: &str) -> bool {
         st.active_idx = None;
         IS_ENGLISH.store(true, Ordering::Release);
         IS_TURKISH.store(false, Ordering::Release);
+        IS_RTL.store(false, Ordering::Release);
         return true;
     }
     false
@@ -239,6 +420,23 @@ pub fn available_languages() -> Vec<(String, String)> {
     out
 }
 
+/// Folds `text` for menu search: lowercase, without the invisible direction marks that
+/// right-to-left packs put in their strings (`U+200E`, `U+200F`, `U+202A..=U+202E`,
+/// `U+2066..=U+2069`) and without zero-width non-joiners (`U+200C`), so a query matches a
+/// translation whether it was typed with a half-space, a space-less join or none; Arabic Yeh and
+/// Kaf (`U+064A`, `U+0643`) count as the Persian ones (`U+06CC`, `U+06A9`).
+pub fn search_fold(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !matches!(c, '\u{200C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| match c {
+            '\u{064A}' => '\u{06CC}',
+            '\u{0643}' => '\u{06A9}',
+            other => other,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Translates a UI string key using the active language pack.
 ///
 /// When English (`"en"`) is active, returns `Cow::Borrowed(key)` immediately via a single
@@ -279,6 +477,78 @@ fn lookup_in_pack(pack: &LanguagePack, key: &str) -> Option<String> {
     None
 }
 
+/// Splits `key` into a number-free form, with each number (`7`, `1,000`, `2.5`) written as `0`, and
+/// the numbers it took out, in order. Returns `None` when `key` has no number.
+fn zero_numbers(key: &str) -> Option<(String, Vec<&str>)> {
+    let bytes = key.as_bytes();
+    let mut out = String::with_capacity(key.len());
+    let mut nums = Vec::new();
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut end = i + 1;
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || matches!(bytes[j], b',' | b'.')) {
+                if bytes[j].is_ascii_digit() {
+                    end = j + 1;
+                }
+                j += 1;
+            }
+            out.push_str(&key[last..start]);
+            out.push('0');
+            nums.push(&key[start..end]);
+            last = end;
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    out.push_str(&key[last..]);
+    Some((out, nums))
+}
+
+/// Puts `numbers`, in order, in place of the standalone `0`s of a translation found under a
+/// number-free key (`"Livery #0"`, `"0 Clips"`). Returns `None` unless the translation has exactly
+/// one standalone `0` per number.
+fn fill_zeros(translated: &str, numbers: &[&str]) -> Option<String> {
+    let chars: Vec<char> = translated.chars().collect();
+    let zeros: Vec<usize> = (0..chars.len())
+        .filter(|&i| {
+            chars[i] == '0'
+                && !(i > 0 && chars[i - 1].is_ascii_digit())
+                && !chars.get(i + 1).is_some_and(char::is_ascii_digit)
+        })
+        .collect();
+    if zeros.len() != numbers.len() {
+        return None;
+    }
+    let mut out = String::with_capacity(translated.len() + 8);
+    let mut last = 0;
+    for (&at, num) in zeros.iter().zip(numbers) {
+        out.extend(&chars[last..at]);
+        out.push_str(num);
+        last = at + 1;
+    }
+    out.extend(&chars[last..]);
+    Some(out)
+}
+
+/// Looks `key` up with its numbers written as `0`, so one entry covers every value of a text built
+/// with numbers (`"Livery #0"` for `"Livery #12"`; `"0 Clips"` for `"141 Clips"`).
+fn lookup_numbered(pack: &LanguagePack, key: &str) -> Option<String> {
+    let (zeroed, numbers) = zero_numbers(key)?;
+    if zeroed == key {
+        return None;
+    }
+    let hit = lookup_in_pack(pack, &zeroed)?;
+    fill_zeros(&hit, &numbers)
+}
+
 fn translate_paren_inner(pack: &LanguagePack, inner: &str, depth: u8) -> Option<String> {
     if inner.is_empty() || depth >= 3 {
         return None;
@@ -316,6 +586,12 @@ fn translate_paren_inner(pack: &LanguagePack, inner: &str, depth: u8) -> Option<
             })
             && head.bytes().any(|b| b.is_ascii_digit());
         if head_is_num && !tail.is_empty() {
+            // A pack may translate the whole counter with `0` standing for the number (`"0 Clips"`),
+            // for languages whose noun form depends on the number (Persian, Turkish: a singular
+            // noun after a count; Russian: agreement).
+            if let Some(whole) = lookup_numbered(pack, inner) {
+                return Some(whole);
+            }
             if let Some(tail_hit) = lookup_in_pack(pack, tail) {
                 return Some(format!("{head} {tail_hit}"));
             }
@@ -341,8 +617,15 @@ fn translate_phrase(pack: &LanguagePack, key: &str, depth: u8) -> Option<String>
         return None;
     }
 
-    // 1. Direct exact or case-insensitive lookup.
+    // 1. Direct exact or case-insensitive lookup, then the same with every number written as `0`
+    //    (one entry such as `"Livery #0"` or `"Add $0"` then covers every value).
     if let Some(hit) = lookup_in_pack(pack, key) {
+        return Some(hit);
+    }
+    if let Some(hit) = lookup_numbered(pack, key) {
+        return Some(hit);
+    }
+    if let Some(hit) = lookup_template(pack, key, depth) {
         return Some(hit);
     }
 
@@ -849,12 +1132,26 @@ fn parse_language_pack(src: &str, fallback_code: &str) -> Option<LanguagePack> {
     for (k, v) in &strings {
         strings_ci.entry(k.to_lowercase()).or_insert_with(|| v.clone());
     }
+    let mut templates: Vec<TextTemplate> = strings
+        .iter()
+        .filter_map(|(k, v)| {
+            let (parts, slots) = parse_template(k)?;
+            Some(TextTemplate { parts, slots, translation: v.clone() })
+        })
+        .collect();
+    // The most specific (longest fixed text) first, then by key, so matching never depends on
+    // the hash map's order.
+    templates.sort_by(|a, b| {
+        let fixed = |t: &TextTemplate| t.parts.iter().map(String::len).sum::<usize>();
+        fixed(b).cmp(&fixed(a)).then_with(|| a.parts.cmp(&b.parts))
+    });
 
     Some(LanguagePack {
         code,
         name,
         strings,
         strings_ci,
+        templates,
     })
 }
 
@@ -1288,8 +1585,8 @@ mod tests {
         let _lock = test_lock();
         let lang_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/languages");
         let locales = [
-            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
-            "zh-TW",
+            "en-US", "de-DE", "es-ES", "fa-IR", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR",
+            "zh-CN", "zh-TW",
         ];
         let mut packs: Vec<(String, LanguagePack)> = Vec::new();
         let retired_tunnel = concat!("play", "it");
@@ -1308,7 +1605,7 @@ mod tests {
             packs.push((loc.to_owned(), pack));
         }
 
-        // Exact 10/10 identical key sets across all packs!
+        // Exact 11/11 identical key sets across all packs!
         let ref_len = packs[0].1.strings.len();
         for (loc, pack) in &packs[1..] {
             assert_eq!(
@@ -1376,6 +1673,60 @@ mod tests {
     }
 
     #[test]
+    fn numbered_template_and_context_keys() {
+        let raw = r#"{"code":"xx-XX","name":"Test","strings":{
+            "Livery #0":"Decal 0",
+            "0 Clips":"0 clip",
+            "Add $0":"0$ add",
+            "Clear":"wipe",
+            "Weather: Clear":"sunny sky",
+            "Warped -> {}":"Went to {}",
+            "Set weather: {}":"Weather now {}",
+            "Saved \"{label}\" ({cnt} weapons)":"{cnt} weapons in \"{label}\"",
+            "Slot #{} [{}]":"Place {} ({})",
+            "ON":"on",
+            "Home":"house",
+            "Animation Player":"Anim player"
+        }}"#;
+        let pack = parse_language_pack(raw, "xx-XX").expect("test pack");
+        let t = |k: &str| translate_phrase(&pack, k, 0);
+
+        // Numbers written as `0` in the key: one entry for every value, numbers kept whole.
+        assert_eq!(t("Livery #12").as_deref(), Some("Decal 12"));
+        assert_eq!(t("Add $1,000,000").as_deref(), Some("1,000,000$ add"));
+        assert_eq!(t("Animation Player (141 Clips)").as_deref(), Some("Anim player (141 clip)"));
+        assert_eq!(fill_zeros("0 of 0", &["3", "7"]).as_deref(), Some("3 of 7"));
+        assert_eq!(fill_zeros("10 of 0", &["3"]).as_deref(), Some("10 of 3"));
+        assert_eq!(fill_zeros("no zero", &["3"]), None);
+        assert_eq!(zero_numbers("Mode 2.5 x 1,024"), Some(("Mode 0 x 0".to_owned(), vec!["2.5", "1,024"])));
+        assert_eq!(zero_numbers("No digits"), None);
+
+        // Templates: slots by name or by place, values translated when they are keys.
+        assert_eq!(t("Warped -> Home").as_deref(), Some("Went to house"));
+        assert_eq!(t("Slot #3 [ON]").as_deref(), Some("Place 3 (on)"));
+        assert_eq!(
+            t("Saved \"Night Run\" (12 weapons)").as_deref(),
+            Some("12 weapons in \"Night Run\"")
+        );
+        // A weather name in a weather text uses its own key, not the command `Clear`.
+        assert_eq!(t("Set weather: Clear").as_deref(), Some("Weather now sunny sky"));
+        assert_eq!(t("Clear").as_deref(), Some("wipe"));
+        assert_eq!(t("Warped ->"), None);
+        assert!(parse_template("{} {}").is_none(), "too general");
+        assert!(parse_template("A {}{} B").is_none(), "slots must be apart");
+        assert!(parse_template("Use {{braces}} {}").is_none());
+    }
+
+    #[test]
+    fn search_fold_ignores_marks_and_half_spaces() {
+        assert_eq!(search_fold("\u{202B}می\u{200C}خوام\u{202C}\u{200F}"), "میخوام");
+        assert_eq!(search_fold("كيف"), "کیف");
+        assert_eq!(search_fold("God MODE"), "god mode");
+        assert!(crate::config::is_key_name("Delete") && crate::config::is_key_name("F9"));
+        assert!(!crate::config::is_key_name("None") && !crate::config::is_key_name("Delete All"));
+    }
+
+    #[test]
     fn module_limit_stress_i18n_parser_and_ten_packs() {
         let _lock = test_lock();
 
@@ -1430,8 +1781,8 @@ mod tests {
         let root = make_temp_stuff("limit_stress_10packs");
         let dst_lang_dir = root.join("languages");
         let locales = [
-            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
-            "zh-TW",
+            "en-US", "de-DE", "es-ES", "fa-IR", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR",
+            "zh-CN", "zh-TW",
         ];
         for loc in locales {
             std::fs::copy(
@@ -1442,8 +1793,8 @@ mod tests {
         }
         init_languages(&root, "en");
         assert!(is_english());
-        // Built-in English + 9 non-English packs (identity en-US template skipped for 0.00ms bypass).
-        assert_eq!(available_languages().len(), 10);
+        // Built-in English + 10 non-English packs (identity en-US template skipped for 0.00ms bypass).
+        assert_eq!(available_languages().len(), 11);
 
         let dynamic_cases = [
             "--- Quick Actions ---",
@@ -1473,6 +1824,10 @@ mod tests {
             assert_eq!(active_language(), loc);
             assert_eq!(uses_turkish_casing(), loc == "tr-TR");
             for phrase in dynamic_cases {
+                // Persian gamers say `Lv.` as it is, so fa-IR keeps that word in English.
+                if loc == "fa-IR" && phrase.starts_with("Lv. ") {
+                    continue;
+                }
                 let out = tr(phrase);
                 assert!(
                     !out.trim().is_empty(),

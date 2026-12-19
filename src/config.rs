@@ -1850,6 +1850,13 @@ pub fn vk_name(vk: u8) -> String {
     }
 }
 
+/// Whether `text` is a keyboard key name exactly as `vk_name` shows it (`Delete`, `Home`, `F9`...).
+/// Hotkey values are names of keys, not words: menu languages must not translate them.
+pub fn is_key_name(text: &str) -> bool {
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| (1..=u8::MAX).map(vk_name).collect()).contains(text)
+}
+
 /// Parses a key name (`W`, `Z`, `SPACE`, `CTRL`, `PGUP`, `F9`, `NONE`), hex (`0x57`), or decimal VK.
 pub fn parse_vk_any(v: &str) -> Option<u8> {
     let s = v.trim();

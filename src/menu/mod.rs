@@ -402,7 +402,13 @@ pub(crate) fn format_fav_label_preserving_source(
     source_tag: &str,
     max_chars: usize,
 ) -> String {
-    let suffix = format!(" [{source_tag}]");
+    // Label and source are translated separately: the joined row is not a language key.
+    let label = label.trim();
+    let label: String = match label.strip_prefix("^v ") {
+        Some(rest) => format!("^v {}", crate::i18n::tr(rest)),
+        None => crate::i18n::tr(label).into_owned(),
+    };
+    let suffix = format!(" [{}]", crate::i18n::tr(source_tag));
     let suffix_len = suffix.chars().count();
     let clean = label.trim();
     let label_len = clean.chars().count();
@@ -8192,7 +8198,7 @@ impl MenyooState {
             self.dirty = true;
             return;
         }
-        let q_low = q.to_lowercase();
+        let q_low = crate::i18n::search_fold(q);
         let check_i18n = !crate::i18n::is_english();
         let proxy = crate::is_proxy_mode();
         let has_trainer = !proxy || hook::is_installed();
@@ -8383,7 +8389,7 @@ impl MenyooState {
             let sub_title = self.current_title();
             let sub_low = sub_title.to_lowercase();
             let sub_tr_low = if check_i18n {
-                crate::i18n::tr(&sub_title).to_lowercase()
+                crate::i18n::search_fold(&crate::i18n::tr(&sub_title))
             } else {
                 String::new()
             };
@@ -8396,8 +8402,8 @@ impl MenyooState {
                 let desc_low = it.description.to_lowercase();
                 let (lbl_tr_low, desc_tr_low) = if check_i18n {
                     (
-                        crate::i18n::tr(&it.label).to_lowercase(),
-                        crate::i18n::tr(&it.description).to_lowercase(),
+                        crate::i18n::search_fold(&crate::i18n::tr(&it.label)),
+                        crate::i18n::search_fold(&crate::i18n::tr(&it.description)),
                     )
                 } else {
                     (String::new(), String::new())
@@ -9365,7 +9371,15 @@ impl MenyooState {
         }
         if left_click {
             if matches!(items[idx].right, ItemRight::Slider { adjustable: true, .. }) {
-                let dir = if cx < menu_x + menu_w - 75 { -1 } else { 1 };
+                // The value sits at the right edge, or at the left edge when the menu is drawn
+                // right to left: a click on its outer side steps up, elsewhere steps down.
+                let dir = if crate::i18n::is_rtl() {
+                    if cx < menu_x + 75 { 1 } else { -1 }
+                } else if cx < menu_x + menu_w - 75 {
+                    -1
+                } else {
+                    1
+                };
                 self.nav_left_right(dir, false);
             } else {
                 self.nav_select(false);
@@ -30267,7 +30281,6 @@ mod tests {
         assert_eq!(hook::get_tp_cam_custom(), (false, 0.0, 0.0, 0.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
-
     #[test]
     fn module_limit_stress_full_menu_crawler() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -30546,8 +30559,8 @@ mod tests {
         let repo_lang_dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/languages");
         let locales = [
-            "en-US", "de-DE", "es-ES", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR", "zh-CN",
-            "zh-TW",
+            "en-US", "de-DE", "es-ES", "fa-IR", "fr-FR", "it-IT", "pt-BR", "ru-RU", "tr-TR",
+            "zh-CN", "zh-TW",
         ];
         for loc in locales {
             std::fs::copy(
