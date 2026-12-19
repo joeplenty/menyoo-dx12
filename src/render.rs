@@ -1003,9 +1003,9 @@ struct TextRasterizer {
     /// While a right-to-left region is being drawn (see [`MenyooRenderer::begin_rtl_mirror`]), text is
     /// held here and drawn mirrored once the region's shapes are flipped.
     mirror_deferred: Option<Vec<DeferredText>>,
-    /// Rows that really hold ink for a string (see [`TextRasterizer::ink_rows`]), keyed by text,
-    /// style, physical size, weight and custom-font generation.
-    ink_cache: HashMap<(String, u8, i32, bool, u64), (i32, i32)>,
+    /// Where a string really holds ink (see [`TextRasterizer::ink_box`]), keyed by text, style,
+    /// physical size, weight and custom-font generation.
+    ink_cache: HashMap<(String, u8, i32, bool, u64), (i32, i32, i32, i32)>,
     #[cfg(test)]
     glyph_cache_hits: u64,
     #[cfg(test)]
@@ -1703,11 +1703,18 @@ impl TextRasterizer {
         self.draw_inner(canvas, text, x, y, style, px_h, bold, color, outline, false)
     }
 
-    /// The first and last rows that hold ink when `text` is drawn at `y`, as `(top, bottom)` logical
-    /// pixels from `y` (`bottom` is one past the last row). The line height that `measure` gives is
-    /// the main font's; letters that Windows takes from another font (Persian and Arabic in a
-    /// title font that lacks them) can reach above and below it, and only the drawn ink shows that.
+    /// The rows that hold ink when `text` is drawn at `y`, as `(top, bottom)` from `y`; see
+    /// [`Self::ink_box`].
     fn ink_rows(&mut self, text: &str, style: MenuFont, px_h: i32, bold: bool) -> Option<(i32, i32)> {
+        self.ink_box(text, style, px_h, bold).map(|(_, top, _, bottom)| (top, bottom))
+    }
+
+    /// Where `text` really holds ink when drawn at `(x, y)`, as `(left, top, right, bottom)` logical
+    /// pixels from `x` and `y` (`right` and `bottom` one past the last column and row). The width
+    /// and line height that `measure` gives are the main font's; letters that Windows takes from
+    /// another font (Persian and Arabic in a title font that lacks them) can sit inside or reach
+    /// past them, and only the drawn ink shows that.
+    fn ink_box(&mut self, text: &str, style: MenuFont, px_h: i32, bold: bool) -> Option<(i32, i32, i32, i32)> {
         if self.hdc.is_invalid() || self.bits.is_null() || text.trim().is_empty() {
             return None;
         }
@@ -1730,7 +1737,7 @@ impl TextRasterizer {
         let mut sz = SIZE::default();
         // SAFETY: private offscreen DC and DIB section sized `TEXT_SCRATCH_W x TEXT_SCRATCH_H`;
         // every row read below lies inside the cleared `bw x bh` corner.
-        let (first, last, extra) = unsafe {
+        let (first, last, left, right, extra) = unsafe {
             let old = SelectObject(self.hdc, f.into());
             let _ = GetTextExtentPoint32W(self.hdc, &wide, &mut sz);
             // Room above and below the line box for letters that reach past it.
@@ -1757,17 +1764,28 @@ impl TextRasterizer {
             SelectObject(self.hdc, old);
             let mut first: Option<usize> = None;
             let mut last = 0usize;
+            let mut left = usize::MAX;
+            let mut right = 0usize;
             for row in 0..bh {
                 let off = row * TEXT_SCRATCH_W;
-                if (0..bw).any(|col| *self.bits.add(off + col) & 0x00FF_FFFF != 0) {
-                    first.get_or_insert(row);
-                    last = row;
+                for col in 0..bw {
+                    if *self.bits.add(off + col) & 0x00FF_FFFF != 0 {
+                        first.get_or_insert(row);
+                        last = row;
+                        left = left.min(col);
+                        right = right.max(col);
+                    }
                 }
             }
-            (first?, last, extra)
+            (first?, last, left, right, extra)
         };
         let to_logical = |v: i32| if (s - 1.0).abs() < 0.001 { v } else { ((v as f32) / s).round() as i32 };
-        let rows = (to_logical(first as i32 - extra), to_logical(last as i32 + 1 - extra));
+        let rows = (
+            to_logical(left as i32 - 4),
+            to_logical(first as i32 - extra),
+            to_logical(right as i32 + 1 - 4),
+            to_logical(last as i32 + 1 - extra),
+        );
         if self.ink_cache.len() >= 128 {
             self.ink_cache.clear();
         }
@@ -5294,7 +5312,7 @@ impl MenyooRenderer {
                     };
                     // Leave room for the 2 px outline on each side.
                     let room = (area_bottom - area_top - 4).max(12);
-                    let (mut lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                    let (lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
                         &mut self.text,
                         &title,
                         cfg.font_title,
@@ -5306,7 +5324,6 @@ impl MenyooRenderer {
                         cfg.menu_scale,
                         room,
                     );
-                    lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
                     let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
                     (lay, ty)
                 } else {
@@ -6104,7 +6121,7 @@ impl MenyooRenderer {
                 };
                 // Leave room for the 2 px outline on each side.
                 let room = (area_bottom - area_top - 4).max(12);
-                let (mut lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                let (lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
                     &mut self.text,
                     &title,
                     cfg.font_title,
@@ -6116,7 +6133,6 @@ impl MenyooRenderer {
                     cfg.menu_scale,
                     room,
                 );
-                lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
                 let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
                 (lay, ty)
             } else {
@@ -12302,7 +12318,6 @@ fn layout_rtl_header_title(
         20
     };
     let title_right_limit = (search_btn_x - 10).min(menu_x + menu_w - 54);
-    let max_title_w = (title_right_limit - (menu_x + left_pad)).max(80);
     let start_px = if is_modern { 42 } else { 41 };
     let mut title_px = (((start_px as f32) * scale).round() as i32).clamp(16, 56);
     // Same visual size as other languages: an English title's capitals at the normal title size
@@ -12311,38 +12326,34 @@ fn layout_rtl_header_title(
         .ink_rows("MENYOO", font, title_px, true)
         .map_or(max_ink_h, |(top, bottom)| bottom - top);
     let max_ink_h = max_ink_h.min(latin_ink * 6 / 5).max(12);
-    let fits = |text_rast: &mut TextRasterizer, px: i32| -> (bool, i32, i32, (i32, i32)) {
-        let (w, h) = text_rast.measure(title, font, px, true);
-        let ink = text_rast.ink_rows(title, font, px, true).unwrap_or((0, h));
-        (w <= max_title_w && ink.1 - ink.0 <= max_ink_h, w, h, ink)
+    // Equal room on both sides: the side away from the search button keeps as wide a margin as
+    // the button side, so a centred title is centred on the whole banner.
+    let margin = left_pad.max(menu_x + menu_w - title_right_limit);
+    let max_ink_w = (menu_w - 2 * margin).max(80);
+    let ink_of = |text_rast: &mut TextRasterizer, text: &str, px: i32| -> (i32, i32, i32, i32) {
+        let (w, h) = text_rast.measure(text, font, px, true);
+        text_rast.ink_box(text, font, px, true).unwrap_or((0, 0, w, h))
     };
-    let (mut ok, mut tw, mut th, mut ink) = fits(text_rast, title_px);
-    while !ok && title_px > 14 {
+    let fits = |ink: (i32, i32, i32, i32)| ink.2 - ink.0 <= max_ink_w && ink.3 - ink.1 <= max_ink_h;
+    let mut ink = ink_of(text_rast, title, title_px);
+    while !fits(ink) && title_px > 14 {
         title_px -= 1;
-        (ok, tw, th, ink) = fits(text_rast, title_px);
+        ink = ink_of(text_rast, title, title_px);
     }
-    let text = if tw > max_title_w {
-        let fitted = fit_text_ellipsis(text_rast, title, font, title_px, true, max_title_w);
-        let (nw, nh) = text_rast.measure(&fitted, font, title_px, true);
-        tw = nw;
-        th = nh;
-        ink = text_rast.ink_rows(&fitted, font, title_px, true).unwrap_or((0, nh));
+    let text = if ink.2 - ink.0 > max_ink_w {
+        let fitted = fit_text_ellipsis(text_rast, title, font, title_px, true, max_ink_w);
+        ink = ink_of(text_rast, &fitted, title_px);
         fitted
     } else {
         title.to_owned()
     };
+    let (tw, th) = text_rast.measure(&text, font, title_px, true);
+    // Placed by its drawn letters, not by the font's width: centred on the banner, or against the
+    // right edge (the start of a right-to-left line) when titles are not centred.
     let tx = if centre {
-        let full_cx = menu_x + (menu_w - tw) / 2;
-        if full_cx >= menu_x + left_pad && full_cx + tw <= search_btn_x - 18 {
-            full_cx
-        } else {
-            let usable_w = (title_right_limit - (menu_x + left_pad)).max(tw);
-            (menu_x + left_pad + (usable_w - tw) / 2)
-                .min(title_right_limit - tw)
-                .max(menu_x + left_pad)
-        }
+        menu_x + (menu_w - (ink.2 - ink.0)) / 2 - ink.0
     } else {
-        menu_x + if is_modern { 16 } else { 12 }
+        menu_x + menu_w - left_pad - ink.2
     };
     (
         HeaderTitleLayout {
@@ -12352,7 +12363,7 @@ fn layout_rtl_header_title(
             px: title_px,
             text,
         },
-        ink,
+        (ink.1, ink.3),
     )
 }
 
