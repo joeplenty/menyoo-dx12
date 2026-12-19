@@ -7660,11 +7660,13 @@ impl MenyooRenderer {
             "3D OBJECT SPOONER  •  18 FUN GUNS  •  SCHEMA v12.0",
         ];
         let idx = ((phase as usize) / 6) % messages.len();
-        let text = if state.geofence_alert_mode {
+        let text = crate::i18n::tr(if state.geofence_alert_mode {
             "BOUNDARY MONITOR: ACTIVE  |  STAY INSIDE ZONE"
         } else {
             messages[idx]
-        };
+        })
+        .into_owned();
+        let text = text.as_str();
         let (tw, th) = self.text.measure(text, MenuFont::Arial, 15, true);
         let bw = tw + 22;
         let bh = th + 10;
@@ -7702,7 +7704,7 @@ impl MenyooRenderer {
             let text = if is_live {
                 format!("{:.1} FPS  ({:.1} ms)", snap.fps, snap.frame_ms)
             } else {
-                "MENYOO DX12  •  READY".to_owned()
+                crate::i18n::tr("MENYOO DX12  •  READY").into_owned()
             };
             let (w, h) = if is_live {
                 self.text.measure_volatile(&text, MenuFont::Impact, 26, true)
@@ -9096,7 +9098,7 @@ impl MenyooRenderer {
         };
 
         if !snap.room_code.is_empty() {
-            let room_lbl = format!("ROOM {}", snap.room_code);
+            let room_lbl = crate::i18n::tr(&format!("ROOM {}", snap.room_code)).into_owned();
             draw_right_pill(self, &room_lbl, accent, false);
         }
         if snap.story_cutscene_active {
@@ -9123,7 +9125,7 @@ impl MenyooRenderer {
             } else if !snap.tag_it_name.is_empty() {
                 format!("[IT] {} • {}s", snap.tag_it_name, snap.tag_rem_secs)
             } else {
-                format!("INFECTED TAG • {}s", snap.tag_rem_secs)
+                crate::i18n::tr(&format!("INFECTED TAG • {}s", snap.tag_rem_secs)).into_owned()
             };
             draw_right_pill(self, &tag_lbl, Rgba::new(251, 191, 36, 245), true);
         }
@@ -9194,7 +9196,7 @@ impl MenyooRenderer {
         } else if let Some(ms) = hud.rtt_ms {
             format!("{ms}ms")
         } else {
-            "LOCAL".to_owned()
+            crate::i18n::tr("LOCAL").into_owned()
         };
         let mut parts: Vec<String> = Vec::with_capacity(5);
         parts.push(role.to_owned());
@@ -9558,13 +9560,13 @@ impl MenyooRenderer {
         }
 
         let lobby = if hud.lobby_name.trim().is_empty() {
-            "ONLINE SESSION".to_owned()
+            crate::i18n::tr("ONLINE SESSION").into_owned()
         } else {
             hud.lobby_name.trim().chars().take(18).collect()
         };
         let max_p = usize::from(hud.max_players.clamp(2, 64));
         let count = hud.scoreboard.len().max(hud.player_count).max(1);
-        let pvp_lbl = if hud.friendly_fire { "PvP ON" } else { "PvP OFF" };
+        let pvp_lbl = crate::i18n::tr(if hud.friendly_fire { "PvP ON" } else { "PvP OFF" });
         let hdr_left = format!("{lobby} · {count}/{max_p}");
         let hdr_right = format!("{pvp_lbl} · [Z]");
         let (rw, rh) = self.text.measure_volatile(&hdr_right, MenuFont::Arial, 12, true);
@@ -9653,7 +9655,7 @@ impl MenyooRenderer {
             if row.is_host {
                 name_str.push_str(" ★");
             } else if row.is_local {
-                name_str.push_str(" (You)");
+                name_str.push_str(&crate::i18n::tr(" (You)"));
             }
             if row.is_typing {
                 name_str.push_str(" [...]");
@@ -9913,6 +9915,7 @@ impl MenyooRenderer {
                         _ => format!("{who} died."),
                     }
                 };
+                let msg_text = crate::i18n::tr(&msg_text).into_owned();
                 let (tw, th) = self.text.measure_volatile(&msg_text, font, px_h, true);
                 let pill_w = (tw + 26).clamp(150, max_w);
                 self.canvas
@@ -9939,7 +9942,7 @@ impl MenyooRenderer {
                 };
                 let victim: String = {
                     let s = e.victim_name.trim();
-                    if s.is_empty() { "Target".to_owned() } else { s.chars().take(16).collect() }
+                    if s.is_empty() { crate::i18n::tr("Target").into_owned() } else { s.chars().take(16).collect() }
                 };
                 let weapon_tag = if e.weapon.trim().is_empty() {
                     "[Eliminated]".to_owned()
@@ -10037,11 +10040,11 @@ impl MenyooRenderer {
         let count = snap.player_count.max(1);
         let max_p = usize::from(snap.max_players.clamp(2, 16));
         let mode_badge = if snap.is_public {
-            format!("PUBLIC {count}/{max_p}")
+            crate::i18n::tr(&format!("PUBLIC {count}/{max_p}")).into_owned()
         } else if !snap.room_code.is_empty() {
-            format!("PRIVATE {count}/{max_p} • {}", snap.room_code)
+            crate::i18n::tr(&format!("PRIVATE {count}/{max_p} • {}", snap.room_code)).into_owned()
         } else {
-            format!("PRIVATE {count}/{max_p}")
+            crate::i18n::tr(&format!("PRIVATE {count}/{max_p}")).into_owned()
         };
         let (mode_fg, mode_bg) = if snap.is_public {
             (Rgba::new(56, 189, 248, 255), Rgba::new(14, 52, 74, 232))
@@ -10073,7 +10076,7 @@ impl MenyooRenderer {
                 .take(3)
                 .map(|r| {
                     if r.is_local {
-                        "You".to_owned()
+                        crate::i18n::tr("You").into_owned()
                     } else if r.name.trim().is_empty() {
                         format!("P{}", r.peer_id & 0xFF)
                     } else {
@@ -10083,12 +10086,12 @@ impl MenyooRenderer {
                 .collect();
             let extra = rows.len().saturating_sub(3);
             if extra > 0 {
-                format!("Players: {} +{extra}", shown.join(", "))
+                crate::i18n::tr(&format!("Players: {} +{extra}", shown.join(", "))).into_owned()
             } else {
-                format!("Players: {}", shown.join(", "))
+                crate::i18n::tr(&format!("Players: {}", shown.join(", "))).into_owned()
             }
         } else {
-            format!("Players: {count}")
+            crate::i18n::tr(&format!("Players: {count}")).into_owned()
         };
 
         let (ping_lbl, ping_fg, ping_bg) = match snap.rtt_ms {
@@ -10103,7 +10106,7 @@ impl MenyooRenderer {
                 (format!("{ms} ms"), fg, bg)
             }
             None => (
-                "LOCAL".to_owned(),
+                crate::i18n::tr("LOCAL").into_owned(),
                 Rgba::new(125, 211, 252, 255),
                 Rgba::new(16, 44, 68, 232),
             ),
@@ -10546,7 +10549,7 @@ impl MenyooRenderer {
             };
             let victim: String = {
                 let s = e.victim_name.trim();
-                if s.is_empty() { "Target".to_owned() } else { s.chars().take(16).collect() }
+                if s.is_empty() { crate::i18n::tr("Target").into_owned() } else { s.chars().take(16).collect() }
             };
             let weapon_raw = e.weapon.trim();
             let weapon_tag = if weapon_raw.is_empty() {
@@ -10905,7 +10908,8 @@ impl MenyooRenderer {
                 format!("Objects Spawned: {}", aim.objects_count),
                 format!("Peds Spawned: {}", aim.peds_count),
                 format!("Vehicles Spawned: {}", aim.vehicles_count),
-            ];
+            ]
+            .map(|row| crate::i18n::tr(&row).into_owned());
             for (idx, row) in rows.iter().enumerate() {
                 let col = if idx == 0 {
                     Rgba::new(248, 252, 255, 255)
@@ -10937,7 +10941,8 @@ impl MenyooRenderer {
                 } else {
                     "Add to Database [Up]   |   Delete [Del]   |   Copy [C]   |   Move (hold) [LMB]   |   Properties [RMB]   |   Marker [M]   |   Main Menu [F]"
                 };
-                let bar_fit = fit_text_ellipsis(&mut self.text, bar_text, MenuFont::Caps, 13, true, cw_i - 64);
+                let bar_text = crate::i18n::tr(bar_text);
+                let bar_fit = fit_text_ellipsis(&mut self.text, &bar_text, MenuFont::Caps, 13, true, cw_i - 64);
                 let (bw, _) = self.text.measure_volatile(&bar_fit, MenuFont::Caps, 13, true);
                 let box_w = (bw + 36).min(cw_i - 32);
                 let box_h = 34i32;
@@ -10993,6 +10998,7 @@ impl MenyooRenderer {
                 flags
             )
         };
+        let status = crate::i18n::tr(&status).into_owned();
         let status_fit = fit_text_ellipsis(&mut self.text, &status, MenuFont::Caps, 14, true, w - 24);
         let (sw, _) = self.text.measure_volatile(&status_fit, MenuFont::Caps, 14, true);
         self.text.draw_volatile(
@@ -11008,7 +11014,7 @@ impl MenyooRenderer {
         );
         let keys = fit_text_ellipsis(
             &mut self.text,
-            "KEYS (MENU CLOSED):  I/J/K/L MOVE   |   U/O HEIGHT   |   N/M YAW   |   DEL DELETE",
+            &crate::i18n::tr("KEYS (MENU CLOSED):  I/J/K/L MOVE   |   U/O HEIGHT   |   N/M YAW   |   DEL DELETE"),
             MenuFont::Caps,
             12,
             false,
@@ -11378,7 +11384,8 @@ impl MenyooRenderer {
                     Rgba::new(245, 248, 255, 255),
                     Some((Rgba::new(0, 0, 0, 240), 2)),
                 );
-                let sub = "MENYOO MOTORSPORTS  •  CUSTOMS";
+                let sub_tr = crate::i18n::tr("MENYOO MOTORSPORTS  •  CUSTOMS");
+                let sub = sub_tr.as_ref();
                 let (sw, _) = self.text.measure(sub, MenuFont::Caps, 11, true);
                 self.text.draw(
                     &mut self.canvas,
@@ -11412,7 +11419,8 @@ impl MenyooRenderer {
                     Rgba::new(255, 255, 255, 255),
                     Some((Rgba::new(0, 0, 0, 240), 2)),
                 );
-                let sub = "DELIVERED FASTER THAN GTA PC";
+                let sub_tr = crate::i18n::tr("DELIVERED FASTER THAN GTA PC");
+                let sub = sub_tr.as_ref();
                 let (sw, _) = self.text.measure(sub, MenuFont::Caps, 11, true);
                 self.text.draw(
                     &mut self.canvas,
