@@ -48,13 +48,21 @@ pub fn is_rtl() -> bool {
     IS_RTL.load(Ordering::Relaxed)
 }
 
-/// Whether `text` starts, at its first letter, in a right-to-left script: such a line is laid out
-/// right to left (Unicode bidi rules P2/P3); a line that starts in English stays left to right.
+/// Whether `text` is a right-to-left paragraph by the Unicode Bidirectional Algorithm (rules
+/// P2/P3): its first strong character, outside isolates (`LRI`/`RLI`/`FSI` ... `PDI`), is right to
+/// left (Hebrew, Arabic, Persian... or `RLM` / `ALM`); a first strong left-to-right one (a Latin
+/// letter or `LRM`) makes it left to right. Embedding and override marks are not strong.
 pub fn starts_rtl(text: &str) -> bool {
+    let mut isolates = 0usize;
     for c in text.chars() {
         match c {
-            '\u{202B}' | '\u{202E}' | '\u{2067}' => return true,
-            '\u{202A}' | '\u{202D}' | '\u{2066}' => return false,
+            '\u{2066}' | '\u{2067}' | '\u{2068}' => isolates += 1,
+            '\u{2069}' => isolates = isolates.saturating_sub(1),
+            _ if isolates > 0 => {}
+            '\u{200F}' | '\u{061C}' => return true,
+            '\u{200E}' => return false,
+            // Arabic-script digits and combining marks are not strong.
+            '\u{0660}'..='\u{0669}' | '\u{06F0}'..='\u{06F9}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
             '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}' => return true,
             c if c.is_alphabetic() => return false,
             _ => {}
@@ -732,11 +740,6 @@ fn translate_phrase(pack: &LanguagePack, key: &str, depth: u8) -> Option<String>
         {
             let rest_tr = translate_phrase(pack, rest, depth + 1);
             let final_rest = rest_tr.as_deref().unwrap_or(rest);
-            if sep == " #" && is_rtl_code(&pack.code) {
-                // A number after `#` inside a right-to-left line is kept left to right as one
-                // piece (`#2`), which Windows would otherwise show as `2#`.
-                return Some(format!("{hit} \u{202A}#{final_rest}\u{202C}"));
-            }
             return Some(format!("{hit}{sep}{final_rest}"));
         }
     }
@@ -1682,23 +1685,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn rtl_hash_numbers_stay_one_piece() {
-        let raw = r#"{"code":"fa-IR","name":"Test","strings":{"Preset":"\u202bپریست","Vehicle Extra":"اکسترا"}}"#;
-        let pack = parse_language_pack(raw, "fa-IR").expect("test pack");
-        assert_eq!(
-            translate_phrase(&pack, "Preset #3", 0).as_deref(),
-            Some("\u{202B}پریست \u{202A}#3\u{202C}")
-        );
-        assert_eq!(
-            translate_phrase(&pack, "Vehicle Extra #12", 0).as_deref(),
-            Some("اکسترا \u{202A}#12\u{202C}")
-        );
-        let raw = r#"{"code":"de-DE","name":"Test","strings":{"Preset":"Vorlage"}}"#;
-        let pack = parse_language_pack(raw, "de-DE").expect("test pack");
-        assert_eq!(translate_phrase(&pack, "Preset #3", 0).as_deref(), Some("Vorlage #3"));
     }
 
     #[test]

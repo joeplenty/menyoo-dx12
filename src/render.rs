@@ -12434,8 +12434,7 @@ fn wrap_text_max_lines(
     let mut lines = Vec::with_capacity(max_lines);
     let mut cur = String::new();
     let mut overflowed = false;
-    let units = wrap_units(text_rast, text, style, px_h, max_w);
-    'words: for word in units.iter().map(String::as_str) {
+    'words: for word in text.split_whitespace() {
         let mut rem = word;
         while !rem.is_empty() {
             let candidate = if cur.is_empty() {
@@ -12506,49 +12505,6 @@ fn wrap_text_max_lines(
     lines
 }
 
-/// The pieces `text` may be wrapped between: its words, except that in a line written right to left
-/// a run of English words, numbers and signs (`SDR / HDR10 / scRGB`, `1,458 tattoos`) stays in one
-/// piece whenever it fits a line, so a break never cuts through it and turns its order round.
-fn wrap_units(
-    text_rast: &mut TextRasterizer,
-    text: &str,
-    style: MenuFont,
-    px_h: i32,
-    max_w: i32,
-) -> Vec<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    if !crate::i18n::starts_rtl(text) {
-        return words.into_iter().map(str::to_owned).collect();
-    }
-    let has_rtl_letter = |w: &str| {
-        w.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
-    };
-    let mut units: Vec<String> = Vec::with_capacity(words.len());
-    let mut run: Vec<&str> = Vec::new();
-    let flush = |run: &mut Vec<&str>, units: &mut Vec<String>, text_rast: &mut TextRasterizer| {
-        if run.is_empty() {
-            return;
-        }
-        let joined = run.join(" ");
-        if run.len() > 1 && text_rast.measure(&joined, style, px_h, false).0 <= max_w {
-            units.push(joined);
-        } else {
-            units.extend(run.iter().map(|w| (*w).to_owned()));
-        }
-        run.clear();
-    };
-    for w in words {
-        if has_rtl_letter(w) {
-            flush(&mut run, &mut units, text_rast);
-            units.push(w.to_owned());
-        } else {
-            run.push(w);
-        }
-    }
-    flush(&mut run, &mut units, text_rast);
-    units
-}
-
 /// Each wrapped line is drawn on its own, so direction marks that a break cut in two are closed
 /// at the end of the line and opened again at the start of the next: an English or number run
 /// wrapped as `<LRE>SDR / HDR10` + `/ scRGB<PDF>` keeps its order on both lines. A line of a text that
@@ -12578,7 +12534,9 @@ fn balance_bidi_lines(lines: &mut [String], text_starts_rtl: bool) {
             out.push(if ISOLATES.contains(c) { '\u{2069}' } else { '\u{202C}' });
         }
         if text_starts_rtl && !crate::i18n::starts_rtl(&out) {
-            out = format!("\u{202B}{out}\u{202C}");
+            // A line keeps the direction of its paragraph (Unicode bidi: lines of a paragraph
+            // share its level); a right-to-left mark in front says so to the line drawn alone.
+            out.insert(0, '\u{200F}');
         }
         *line = out;
         carry = stack;
@@ -12686,10 +12644,10 @@ mod tests {
         ];
         balance_bidi_lines(&mut lines, true);
         assert_eq!(lines[0], "\u{202B}\u{0631}\u{0632} \u{202A}SDR / HDR10\u{202C}\u{202C}");
-        assert_eq!(lines[1], "\u{202B}\u{202A}/ scRGB\u{202C}!\u{202C}");
+        assert_eq!(lines[1], "\u{200F}\u{202B}\u{202A}/ scRGB\u{202C}!\u{202C}");
         let mut lines = vec!["\u{0633}\u{0644}\u{0627}\u{0645}".to_string(), "1080 px".to_string()];
         balance_bidi_lines(&mut lines, true);
-        assert_eq!(lines[1], "\u{202B}1080 px\u{202C}");
+        assert_eq!(lines[1], "\u{200F}1080 px");
         let mut lines = vec!["Hello world".to_string(), "again".to_string()];
         balance_bidi_lines(&mut lines, false);
         assert_eq!(lines, vec!["Hello world".to_string(), "again".to_string()]);
