@@ -6046,6 +6046,14 @@
     "BuckMe Accounts Repaired": "Conti BuckMe riparati",
     "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!": "Contenitori duplicati uniti, livelli risparmio riequilibrati senza perdite e banca aggiornata!",
     "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!": "Rimuove armi portate, comprate, bagagliaio e armadio (tiene telefono e pugni)!",
-    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Unisce i conti bancari duplicati e riequilibra i livelli risparmio (0 $ persi)!"
+    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Unisce i conti bancari duplicati e riequilibra i livelli risparmio (0 $ persi)!",
+    "Sync Host Save on Join": "Sincronizza salvataggio Host all'accesso",
+    "Downloads the Host story save. Your saves restore when you leave.": "Scarica il salvataggio storia dell'Host. I tuoi salvataggi tornano quando esci.",
+    "Save Sync Status": "Stato sync salvataggio",
+    "Shows live Host save download, install, and restore progress.": "Mostra l'avanzamento di download, installazione e ripristino del salvataggio dell'Host.",
+    "Host Save Loaded": "Salvataggio Host caricato",
+    "Host Story world installed. Reloading Story to match the Host.": "Mondo storia dell'Host installato. Ricarica della storia per allinearsi all'Host.",
+    "Your Save Restored": "Il tuo salvataggio e stato ripristinato",
+    "Original saves restored on disk. Reloading your Story.": "Salvataggi originali ripristinati su disco. Ricarica della tua storia."
   }
 }

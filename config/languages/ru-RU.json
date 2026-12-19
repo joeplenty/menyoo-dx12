@@ -6045,6 +6045,14 @@
     "BuckMe Accounts Repaired": "Счета BuckMe починены",
     "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!": "Дубли объединены, уровни сбережений выровнены без потерь, мобильный банк обновлён!",
     "Wipes carried, purchased, trunk & locker weapons safely (keeps phone & fists)!": "Удаляет оружие с собой, в багажнике и шкафу (телефон и кулаки сохраняются)!",
-    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Объединяет дубли банковских счетов и выравнивает сбережения ($0 потерь)!"
+    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!": "Объединяет дубли банковских счетов и выравнивает сбережения ($0 потерь)!",
+    "Sync Host Save on Join": "Синхронизировать сейв хоста при входе",
+    "Downloads the Host story save. Your saves restore when you leave.": "Скачивает сюжетный сейв хоста. Ваши сейвы вернутся при выходе.",
+    "Save Sync Status": "Статус синхронизации сейва",
+    "Shows live Host save download, install, and restore progress.": "Показывает ход загрузки, установки и восстановления сохранения хоста.",
+    "Host Save Loaded": "Сохранение хоста загружено",
+    "Host Story world installed. Reloading Story to match the Host.": "Мир сюжета хоста установлен. Перезагрузка сюжета для соответствия хосту.",
+    "Your Save Restored": "Ваше сохранение восстановлено",
+    "Original saves restored on disk. Reloading your Story.": "Исходные сохранения восстановлены на диске. Перезагрузка вашего сюжета."
   }
 }
