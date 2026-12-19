@@ -17,6 +17,7 @@
 //!   KB+M sensitivity/deadzone/invert, auto-sprint, auto-drive, rapid-fire,
 //!   and controller rumble control).
 
+pub mod skin_match;
 pub mod config;
 #[cfg(feature = "coop")]
 pub mod coop;

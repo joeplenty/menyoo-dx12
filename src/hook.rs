@@ -48595,6 +48595,31 @@ fn is_ped_native_protag(base: u64, rvas: &RvaTable, ped: u64) -> bool {
     false
 }
 
+/// Model whose look the local player wears through Wear Appearance; the ped below it stays Jason or Lucia.
+fn worn_appearance_model(base: u64, rvas: &RvaTable, ped: u64) -> Option<u64> {
+    (APPEARANCE_SWAP_ARMED.load(Ordering::Acquire) && read_local_ped(base, rvas) == Some(ped))
+        .then(|| APPEARANCE_DONOR_HASH64.load(Ordering::Acquire))
+}
+
+/// Model that `ped` looks like, or `0` when it is not known.
+fn shown_ped_model(base: u64, rvas: &RvaTable, ped: u64) -> u64 {
+    worn_appearance_model(base, rvas, ped).unwrap_or_else(|| read_ped_model_hash64(ped).unwrap_or(0))
+}
+
+/// Whether Strip gives this character the pieces of an NPC: everyone but Jason and Lucia, who have their
+/// own, whether the player is them, became them or only wears their look.
+pub(crate) fn gets_npc_pieces(native_protag: bool, worn_look: Option<u64>, protags: [u64; 2]) -> bool {
+    !native_protag && worn_look.is_none_or(|look| look != 0 && !protags.contains(&look))
+}
+
+fn strips_like_npc(base: u64, rvas: &RvaTable, ped: u64) -> bool {
+    gets_npc_pieces(
+        is_ped_native_protag(base, rvas, ped),
+        worn_appearance_model(base, rvas, ped),
+        [rvas.protag_model_hash_0, rvas.protag_model_hash_1],
+    )
+}
+
 /// Pure protagonist slot resolver (`0` = Protag A / Male `protag_model_hash_1`,
 /// `1` = Protag B / Female `protag_model_hash_0`).
 #[inline]
@@ -49401,6 +49426,24 @@ struct QueuedComposedOutfit {
 static COMPOSED_OUTFIT_QUEUE: Mutex<VecDeque<QueuedComposedOutfit>> = Mutex::new(VecDeque::new());
 /// Tracked active `kind = 3` composed outfit states per live `CPed*`: `(ped, state, is_stripped)`.
 static COMPOSED_STRIP_STATES: Mutex<Vec<(u64, u32, bool)>> = Mutex::new(Vec::new());
+/// `(state, entity id, model)` of whoever put on each composed state. The game reuses the memory of
+/// a despawned ped for the next one, so the address alone does not tell that its wearer is gone.
+static COMPOSED_STATE_WEARERS: Mutex<Vec<(u32, u32, u64)>> = Mutex::new(Vec::new());
+
+fn read_wearer(rvas: &RvaTable, ped: u64) -> (u32, u64) {
+    (
+        trainer::safe_read::<u32>((ped + rvas.ped_entity_id) as usize).unwrap_or(0),
+        read_ped_model_hash64(ped).unwrap_or(0),
+    )
+}
+
+/// `true` when the composed `state` was put on somebody who no longer is the ped at that address.
+fn is_wearer_gone(wearers: &[(u32, u32, u64)], state: u32, now: (u32, u64)) -> bool {
+    wearers
+        .iter()
+        .find(|w| w.0 == state)
+        .is_some_and(|&(_, entity, model)| (entity, model) != now)
+}
 /// `#75` (`justheretomakecoolcharacters`) cache of each ped's original catalog-resolvable named
 /// `MetaPedOutfit` hashes `(ped, model_hash64, orig_hashes)` so repeated 2nd/3rd/Nth `kind = 3`
 /// composed outfit applies on custom NPCs NEVER lose eye color, eyebrows, facial morphs, or moles
@@ -49531,6 +49574,829 @@ pub(crate) const KNOWN_METAPED_SKIN_VARS: [u32; 6] = [
 #[inline]
 pub(crate) fn is_known_metaped_skin_var(vh: u32) -> bool {
     vh != 0 && KNOWN_METAPED_SKIN_VARS.contains(&vh)
+}
+
+/// Tone the game itself substitutes (`sc01`) when `get_ped_baseSkinTone` yields `0`: its only direct
+/// caller (`0x0099578b`, build 1.0.2.1) does `mov r8d, 0xbcd99747; test eax, eax; cmovne r8d, eax`.
+pub(crate) const ENGINE_FALLBACK_SKIN_VAR: u32 = KNOWN_METAPED_SKIN_VARS[1];
+
+/// Index of a skin tone variation (`sc00` = 0 ..= `sc05` = 5), or `None` for `"base"`/unknown.
+pub(crate) fn metaped_skin_tone_index(vh: u32) -> Option<usize> {
+    if vh == 0 {
+        return None;
+    }
+    KNOWN_METAPED_SKIN_VARS.iter().position(|&k| k == vh)
+}
+
+/// Picks the skin tone used for strip detail items. A recognised engine answer always wins; an
+/// unrecognised one (or `0` / `"base"`) is replaced by the tone most of the ped's own body pieces
+/// carry. `pieces` holds `(desired_var, asset_var)`; each piece votes once, asset first.
+/// The raw engine answer is kept when no piece carries a recognised tone.
+pub(crate) fn choose_strip_skin_var(native_var: u32, pieces: &[(u32, u32)]) -> u32 {
+    if metaped_skin_tone_index(native_var).is_some() {
+        return native_var;
+    }
+    let mut votes = [0u32; KNOWN_METAPED_SKIN_VARS.len()];
+    let mut best: Option<(u32, u32)> = None;
+    for &(desired_var, asset_var) in pieces {
+        let Some((idx, vh)) = [asset_var, desired_var]
+            .into_iter()
+            .find_map(|vh| metaped_skin_tone_index(vh).map(|idx| (idx, vh)))
+        else {
+            continue;
+        };
+        votes[idx] += 1;
+        if best.is_none_or(|(count, _)| votes[idx] > count) {
+            best = Some((votes[idx], vh));
+        }
+    }
+    best.map_or(native_var, |(_, vh)| vh)
+}
+
+/// Whether an anatomy item the NPC already wears should be switched to the NPC's own tone.
+/// Only `0`, `"base"` and other recognised tones are replaced; special variations are left alone.
+#[inline]
+pub(crate) fn should_retone_detail_var(cur_var: u32, skin_var: u32, def_var: u32) -> bool {
+    metaped_skin_tone_index(skin_var).is_some()
+        && cur_var != skin_var
+        && (cur_var == 0 || cur_var == def_var || metaped_skin_tone_index(cur_var).is_some())
+}
+
+/// Number of a stripped NPC. It picks the NPC's piece shape, halo and pubic hair in turn, so the
+/// looks are spread evenly over the NPCs around the player.
+struct StripNumber {
+    ped: u64,
+    model: u64,
+    number: u32,
+}
+
+static STRIP_NUMBERS: Mutex<Vec<StripNumber>> = Mutex::new(Vec::new());
+static STRIP_NUMBER_NEXT: AtomicU32 = AtomicU32::new(1);
+
+/// Returns the NPC's number, assigning the next one the first time it is stripped.
+fn strip_npc_number(ped: u64, model: u64) -> u32 {
+    let Ok(mut numbers) = STRIP_NUMBERS.lock() else {
+        return 0;
+    };
+    if let Some(found) = numbers.iter().find(|n| n.ped == ped && n.model == model) {
+        return found.number;
+    }
+    numbers.retain(|n| n.ped != ped);
+    if numbers.len() >= 256 {
+        numbers.remove(0);
+    }
+    let number = STRIP_NUMBER_NEXT.fetch_add(1, Ordering::Relaxed);
+    numbers.push(StripNumber { ped, model, number });
+    number
+}
+
+/// The four shapes of the female lower piece: `joaat("base")`, `joaat("v2")`, `"v3"`, `"v4"`.
+const LOWER_F_SHAPES: [(u32, &str); 4] = [
+    (0x44e2_1c90, "v1"),
+    (0x9d90_363b, "v2"),
+    (0x8f1d_1955, "v3"),
+    (0xc152_fdc0, "v4"),
+];
+
+const PUBIC_HAIR_CAT: u32 = 0x8c8f_5410;
+const BODY_HAIR_CAT: u32 = 0xa228_cc57;
+/// The only pubic hair seen on a male NPC; Jason's is `metaped_body_detail_m_1`.
+const PUBIC_HAIR_NPC_M: u32 = 0x5a0a_328b;
+
+/// One wearable piece: item, variation and a short code (`G:f0b4v2`) whose end names its shape.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PieceOption {
+    item: u32,
+    var: u32,
+    code: String,
+}
+
+/// Builds the options of one category from `(item, parent)` rows: `first` leads, templates (parents
+/// of other rows) are skipped, the rest follow by hash. `vars` lists `(variation, shape number)`.
+fn build_piece_options(
+    letter: char,
+    first: u32,
+    rows: &[(u32, u32)],
+    vars: impl Fn(u32) -> Vec<(u32, u32)>,
+) -> Vec<PieceOption> {
+    let mut items: Vec<u32> = rows
+        .iter()
+        .map(|&(item, _)| item)
+        .filter(|&item| item != first && !rows.iter().any(|&(_, parent)| parent == item))
+        .collect();
+    items.sort_unstable();
+    items.dedup();
+    if rows.iter().any(|&(item, _)| item == first) {
+        items.insert(0, first);
+    }
+    items
+        .iter()
+        .flat_map(|&item| {
+            vars(item).into_iter().map(move |(var, shape)| PieceOption {
+                item,
+                var,
+                code: format!("{letter}:{:04x}v{shape}", item >> 16),
+            })
+        })
+        .collect()
+}
+
+/// `(item, parent)` of every loaded piece of `cat`.
+fn loaded_piece_rows(base: u64, rvas: &RvaTable, cat: u32) -> Vec<(u32, u32)> {
+    if cat == 0 || rvas.fn_metaped_lookup_item == 0 {
+        return Vec::new();
+    }
+    let lookup: extern "system" fn(u8, u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_lookup_item) as usize) };
+    let Ok(catalog) = METAPED_DETAIL_CATALOG.lock() else {
+        return Vec::new();
+    };
+    catalog
+        .iter()
+        .filter(|&&(_, item, c, _)| c == cat && item != 0)
+        .filter_map(|&(_, item, _, _)| {
+            let info = lookup(0, item);
+            let parent = trainer::safe_read::<u32>((info + 4) as usize)?;
+            (info > 0x10000).then_some((item, parent))
+        })
+        .collect()
+}
+
+/// Every lower piece in its usual shape, then (with `all_shapes`) also in the other three.
+fn female_lower_options(base: u64, rvas: &RvaTable, all_shapes: bool) -> Vec<PieceOption> {
+    let first = rvas.metaped_body_detail_f_0;
+    build_piece_options(
+        'L',
+        first,
+        &loaded_piece_rows(base, rvas, rvas.metaped_cat_body_lower_f_detail),
+        |item| {
+            let count = if all_shapes || item == first { 4 } else { 1 };
+            LOWER_F_SHAPES[..count]
+                .iter()
+                .zip(1..)
+                .map(|(&(var, _), n)| (var, n))
+                .filter(|&(var, _)| metaped_item_supports_var_cat0(base, rvas, item, var))
+                .collect()
+        },
+    )
+}
+
+fn male_piece_options(base: u64, rvas: &RvaTable, skin_var: u32) -> Vec<PieceOption> {
+    build_piece_options(
+        'G',
+        rvas.metaped_body_detail_m_0,
+        &loaded_piece_rows(base, rvas, rvas.metaped_cat_bodygenitals),
+        |item| {
+            [(skin_var, 1), (0x44e2_1c90, 2), (0x339e_bdba, 3)]
+                .into_iter()
+                // The toned piece would otherwise inherit the untextured shapes of its root.
+                .filter(|&(_, shape)| (item == METAPED_MALE_TONED_PIECE) == (shape == 1))
+                .filter(|&(var, _)| metaped_item_supports_var_cat0(base, rvas, item, var))
+                .collect()
+        },
+    )
+}
+
+/// Keeps only the options of the leading item, unless it is not loaded.
+fn only_item(options: Vec<PieceOption>, item: u32) -> Vec<PieceOption> {
+    if options.iter().any(|o| o.item == item) {
+        options.into_iter().filter(|o| o.item == item).collect()
+    } else {
+        options
+    }
+}
+
+/// The three male shapes, each once. NPC pieces only: Jason's own does not count as one of theirs.
+/// Where several items hold a shape, `0xf0b420a0` leads because it was seen on an NPC.
+fn male_npc_shapes(options: &[PieceOption]) -> Vec<PieceOption> {
+    const LEAD: u32 = 0xf0b4_20a0;
+    let mut out: Vec<PieceOption> = Vec::with_capacity(3);
+    for shape in ["v1", "v2", "v3"] {
+        let of_shape = || options.iter().filter(|o| o.code.ends_with(shape));
+        if let Some(o) = of_shape().find(|o| o.item == LEAD).or_else(|| of_shape().next()) {
+            out.push(o.clone());
+        }
+    }
+    out
+}
+
+/// Gives an NPC the next shape by its number. Every NPC piece of a sex shares
+/// the same shapes and differs only in skin, which `give_pieces_own_skin` replaces.
+fn give_next_piece_shape(
+    base: u64,
+    rvas: &RvaTable,
+    is_female: bool,
+    skin_var: u32,
+    number: u32,
+    build: &str,
+    is_old: bool,
+    added: &mut [(u32, u32)],
+) {
+    let (cat, options) = if is_female {
+        let first = rvas.metaped_body_detail_f_0;
+        (
+            rvas.metaped_cat_body_lower_f_detail,
+            only_item(female_lower_options(base, rvas, true), first)
+                .into_iter()
+                // NPC women get the other three shapes of Lucia's piece, not her own.
+                .filter(|o| o.var != 0x44e2_1c90)
+                .collect(),
+        )
+    } else {
+        let mut options = male_piece_options(base, rvas, skin_var);
+        options.retain(|o| o.item != rvas.metaped_body_detail_m_0);
+        (rvas.metaped_cat_bodygenitals, male_npc_shapes(&options))
+    };
+    let slot = added
+        .iter()
+        .position(|&(item, _)| read_metaped_item_cat(base, rvas, item) == cat);
+    let (Some(slot), false) = (slot, options.is_empty()) else {
+        return;
+    };
+    let by_build = lower_shape_for_build(build, is_old)
+        .filter(|_| is_female)
+        .and_then(|shape| options.iter().find(|o| o.code.ends_with(shape)));
+    let pick = by_build.unwrap_or(&options[number as usize % options.len()]);
+    added[slot] = (pick.item, pick.var);
+}
+
+/// Skin layer that draws the darker area around the nipples. Lucia always wears one, and so do the
+/// club dancers who are topless; no other NPC has it.
+const HALO_CAT: u32 = 0x0458_b227;
+/// Lucia's own comes first.
+const HALO_ITEMS: [u32; 11] = [
+    0x9df0_6b83, 0xba21_6314, 0xb3ac_d627, 0x7998_a2d4, 0xb333_9615, 0x8cce_c940, 0x5b0d_65be,
+    0xb6eb_5ca8, 0xa914_aebe, 0xc66b_fba5, 0x7cd8_9ab1,
+];
+
+/// These two suit every skin and stay loaded. The others belong to the club: the game may unload
+/// them right after they were given out, and the halo is gone.
+const HALOS_FOR_ANY_TONE: [u32; 2] = [0x9df0_6b83, 0x7998_a2d4];
+
+/// The men whose piece gets the twins of their lower-body colour layers.
+static PIECE_TWIN_PEDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+fn remember_piece_twins(ped: u64, wanted: bool) {
+    if let Ok(mut peds) = PIECE_TWIN_PEDS.lock() {
+        peds.retain(|&p| p != ped);
+        if wanted {
+            if peds.len() >= 512 {
+                peds.remove(0);
+            }
+            peds.push(ped);
+        }
+    }
+}
+
+fn has_piece_twins(ped: u64) -> bool {
+    PIECE_TWIN_PEDS.lock().is_ok_and(|peds| peds.contains(&ped))
+}
+
+fn loaded_halos(base: u64, rvas: &RvaTable) -> Vec<PieceOption> {
+    HALO_ITEMS
+        .into_iter()
+        .filter(|&item| {
+            read_metaped_item_cat(base, rvas, item) == HALO_CAT
+                && metaped_item_supports_var_cat0(base, rvas, item, 0x44e2_1c90)
+        })
+        .map(|item| PieceOption {
+            item,
+            var: 0x44e2_1c90,
+            code: format!("R:{:04x}", item >> 16),
+        })
+        .collect()
+}
+
+/// The layer for a woman who has none, in turn by her number.
+fn pick_halo(halos: &[PieceOption], number: u32) -> Option<&PieceOption> {
+    let usual: Vec<&PieceOption> = halos.iter().filter(|h| HALOS_FOR_ANY_TONE.contains(&h.item)).collect();
+    // Half the number, so that the lower shape (by number too) does not always get the same halo.
+    usual.get((number / 2) as usize % usual.len().max(1)).copied()
+}
+
+fn read_metaped_item_cat(base: u64, rvas: &RvaTable, item: u32) -> u32 {
+    if item == 0 || rvas.fn_metaped_lookup_item == 0 {
+        return 0;
+    }
+    let lookup: extern "system" fn(u8, u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_lookup_item) as usize) };
+    let info = lookup(0, item);
+    if info <= 0x10000 {
+        return 0;
+    }
+    trainer::safe_read::<u32>((info + 0x18) as usize).unwrap_or(0)
+}
+
+/// Pubic hair for every other group of four NPCs, where they have none, so that NPCs vary.
+fn pubic_hair_for_npc(
+    base: u64,
+    rvas: &RvaTable,
+    is_female: bool,
+    number: u32,
+    kept_cats: &[u32],
+) -> Option<u32> {
+    // Groups of four, so that every lower shape comes both with and without hair.
+    if number / 4 % 2 == 1 {
+        return None;
+    }
+    let (item, cat) = if is_female {
+        (rvas.metaped_body_detail_f_1, BODY_HAIR_CAT)
+    } else if number % 2 == 0 {
+        (PUBIC_HAIR_NPC_M, PUBIC_HAIR_CAT)
+    } else {
+        (rvas.metaped_body_detail_m_1, PUBIC_HAIR_CAT)
+    };
+    (item != 0
+        && !kept_cats.contains(&cat)
+        && read_metaped_item_cat(base, rvas, item) == cat
+        && metaped_item_supports_var_cat0(base, rvas, item, 0x44e2_1c90))
+    .then_some(item)
+}
+
+/// The male piece that exists in all six general tones.
+const METAPED_MALE_TONED_PIECE: u32 = 0x91a0_aa3b;
+
+/// Points each added piece at a version with the skin of the NPC's own body part. Returns `false`
+/// when a piece had to keep its usual version.
+fn give_pieces_own_skin(
+    base: u64,
+    rvas: &RvaTable,
+    kept_items: &[(u32, u32)],
+    kept_item_cats: &[u32],
+    skin_var: u32,
+    added: &mut [(u32, u32)],
+) -> bool {
+    use crate::skin_match::{FromBody, SkinMatch};
+    let engine = crate::skin_match::engine(base, rvas.fn_metaped_lookup_item);
+    let mut all_own = true;
+    for pair in added.iter_mut() {
+        let piece_cat = read_metaped_item_cat(base, rvas, pair.0);
+        let body_cat = if piece_cat == 0 {
+            continue;
+        } else if piece_cat == rvas.metaped_cat_bodynipples {
+            rvas.metaped_cat_bodyuppers
+        } else if piece_cat == rvas.metaped_cat_body_lower_f_detail {
+            rvas.metaped_cat_bodylowers
+        } else if piece_cat == rvas.metaped_cat_bodygenitals {
+            all_own &= give_man_piece_tone(base, rvas, engine.as_ref(), skin_var, pair);
+            continue;
+        } else {
+            continue;
+        };
+        let body = kept_items
+            .iter()
+            .zip(kept_item_cats)
+            .find(|&(_, &cat)| cat == body_cat)
+            .map(|(&body, _)| body);
+        let (Some(engine), Some(body)) = (&engine, body) else {
+            all_own = false;
+            continue;
+        };
+        let result = match crate::skin_match::own_skin_variation(engine, *pair, body, FromBody::All, true) {
+            SkinMatch::Same if piece_cat == rvas.metaped_cat_bodynipples => {
+                crate::skin_match::same_skin_variation(engine, *pair)
+            }
+            result => result,
+        };
+        match result {
+            SkinMatch::Own(var) if metaped_item_supports_var_cat0(base, rvas, pair.0, var) => pair.1 = var,
+            SkinMatch::Same => {}
+            _ => all_own = false,
+        }
+    }
+    all_own
+}
+
+/// Gives a man's piece the texture that the game drew for this piece in his tone. The textures of his
+/// body are laid out for the body: on the piece they leave a seam in two colours.
+fn give_man_piece_tone(
+    base: u64,
+    rvas: &RvaTable,
+    engine: Option<&crate::skin_match::Engine>,
+    skin_var: u32,
+    pair: &mut (u32, u32),
+) -> bool {
+    use crate::skin_match::SkinMatch;
+    let Some(engine) = engine else {
+        return false;
+    };
+    if !KNOWN_METAPED_SKIN_VARS.contains(&skin_var) {
+        return false;
+    }
+    let result = if pair.0 == METAPED_MALE_TONED_PIECE {
+        SkinMatch::Own(skin_var)
+    } else {
+        match crate::skin_match::colour_asset(engine, (METAPED_MALE_TONED_PIECE, skin_var)) {
+            Some(colour) => crate::skin_match::coloured_variation(engine, *pair, colour),
+            None => return false,
+        }
+    };
+    match result {
+        SkinMatch::Own(var) if metaped_item_supports_var_cat0(base, rvas, pair.0, var) => {
+            pair.1 = var;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Puts the piece categories on the body zones they sit on, so that the engine draws the skin layers
+/// of that zone on them too.
+fn link_strip_piece_layers(base: u64, rvas: &RvaTable) {
+    let Some(engine) = crate::skin_match::engine(base, rvas.fn_metaped_lookup_item) else {
+        return;
+    };
+    let mut links = vec![
+        (rvas.metaped_cat_bodynipples, rvas.metaped_cat_bodyuppers),
+        (rvas.metaped_cat_body_lower_f_detail, rvas.metaped_cat_bodylowers),
+    ];
+    links.retain(|&(piece, body)| piece != 0 && body != 0);
+    let _ = crate::skin_match::link_piece_zones(&engine, &links);
+}
+
+// ============================================================================
+// A fifth halo slot, only for the two halos Menyoo adds.
+//
+// The engine keeps the skin layers of groups 15-18 of one body zone in a list of 4 entries
+// (`composite + 0x7d0`, 0x80 each, count at `+0x9d0`); a fifth one is dropped (`0x051ee6a0`).
+// When that list is full and Menyoo's halo comes, its entry is kept aside here and only added to
+// the data that goes to the graphics card: the size step (`0x00ad0dd0`) moves the halo section
+// to the end of that data with one more entry, and the writer (`0x00ad25d0`) writes it there.
+// The game's own list and every other layer stay as they are.
+// ============================================================================
+
+/// Skin layers of Lucia's halo (`9df0`) and of the other one for every skin (`7998`).
+const SLOT5_HALO_LAYERS: [u32; 2] = [0x961f_56bd, 0x38f9_1c72];
+const SLOT5_ADD_RVA: u64 = 0x051e_e630;
+const SLOT5_SIZE_RVA: u64 = 0x00ad_0dd0;
+const SLOT5_WRITE_RVA: u64 = 0x00ad_25d0;
+const SLOT5_ADD_PROLOGUE: [u8; 17] = [
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0xc5, 0xf8, 0x29, 0x74, 0x24, 0x20, 0xc5, 0xf8, 0x28, 0xf3,
+];
+const SLOT5_SIZE_PROLOGUE: [u8; 15] =
+    [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xd6, 0x48, 0x89, 0xcf];
+const SLOT5_WRITE_PROLOGUE: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0xe8, 0x00,
+    0x00, 0x00,
+];
+/// Code inside the game that this relies on, checked before anything is hooked.
+const SLOT5_FINGERPRINTS: [(u64, &[u8]); 8] = [
+    // The add: count at `list + 0x200`, at most 4.
+    (0x051e_e6d6, &[0x4c, 0x63, 0x81, 0x00, 0x02, 0x00, 0x00, 0x49, 0x83, 0xf8, 0x04, 0x74, 0xcc]),
+    (0x051e_e6a0, &[0x45, 0x0f, 0xb6, 0xc8, 0x4e, 0x0f, 0xbe, 0x44, 0x0a, 0x18]),
+    // Groups 15-18 go to `composite + 0x7d0`.
+    (0x0033_3ed6, &[0x48, 0x8d, 0x8f, 0xd0, 0x07, 0x00, 0x00, 0x48, 0x89, 0xf2, 0x41, 0xb0, 0x0f]),
+    // Size: the halo section is the third one, 0x5c per entry, its place at `layout + 0x10`.
+    (0x00ad_0e2a, &[
+        0x48, 0x89, 0xf9, 0xe8, 0x3e, 0x03, 0x00, 0x00, 0x4c, 0x89, 0xf1, 0x89, 0xc2, 0x49, 0x89, 0xf0, 0xe8,
+        0xc1, 0x00, 0x00, 0x00,
+    ]),
+    (0x00ad_0f00, &[
+        0x0f, 0xb7, 0x01, 0x44, 0x6b, 0xca, 0x5c, 0xc1, 0xe2, 0x1c, 0x8d, 0x84, 0x10, 0x00, 0x00, 0x5c, 0x00,
+        0x41, 0x89, 0x40, 0x10,
+    ]),
+    // Fill: the writer gets `layout + 0x10`.
+    (0x00ad_0c77, &[0x44, 0x8b, 0x47, 0x10, 0x4c, 0x89, 0xf1, 0x48, 0x89, 0xf2, 0x49, 0x89, 0xd9, 0xe8, 0x47, 0x19]),
+    // Writer: count at `composite + 0x9d0`, 0x5c per entry.
+    (0x00ad_2631, &[0x4c, 0x63, 0xa9, 0xd0, 0x09, 0x00, 0x00, 0x4d, 0x85, 0xed]),
+    (0x00ad_26e5, &[0x48, 0x6b, 0xe8, 0x5c]),
+];
+
+const SLOT5_LIST: u64 = 0x7d0;
+const SLOT5_COUNT: u64 = 0x9d0;
+const SLOT5_ENTRY: usize = 0x80;
+const SLOT5_OUT_ENTRY: u32 = 0x5c;
+
+static SLOT5_ADD_HOOK: Mutex<Option<ActiveInlineHookN<17>>> = Mutex::new(None);
+static SLOT5_ADD_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SLOT5_SIZE_HOOK: Mutex<Option<ActiveInlineHookN<15>>> = Mutex::new(None);
+static SLOT5_SIZE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SLOT5_WRITE_HOOK: Mutex<Option<ActiveInlineHookN<19>>> = Mutex::new(None);
+static SLOT5_WRITE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static SLOT5_TRIED: AtomicBool = AtomicBool::new(false);
+
+#[repr(C, align(16))]
+struct Slot5Scratch([u8; 0xa00]);
+
+struct Slot5Kept {
+    thread: u32,
+    composite: u64,
+    /// `+0x60` of the four entries already in the list, so that a later list at the same place
+    /// is not taken for this one.
+    shown: [u64; 4],
+    entry: [u8; SLOT5_ENTRY],
+    at: Instant,
+    /// `(offset, entries before it)` once the size step made room.
+    room: Option<(u32, u32)>,
+}
+
+static SLOT5_KEPT: Mutex<Vec<Slot5Kept>> = Mutex::new(Vec::new());
+
+fn slot5_thread() -> u32 {
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+fn slot5_shown(composite: u64) -> Option<[u64; 4]> {
+    let mut shown = [0u64; 4];
+    for (i, slot) in shown.iter_mut().enumerate() {
+        *slot = trainer::safe_read::<u64>((composite + SLOT5_LIST + i as u64 * 0x80 + 0x60) as usize)?;
+    }
+    Some(shown)
+}
+
+/// Entries of the halo list that the engine writes out (same test as `0x00ad1170`).
+fn slot5_written(composite: u64) -> Option<u32> {
+    let count = trainer::safe_read::<i32>((composite + SLOT5_COUNT) as usize)?;
+    if !(0..=4).contains(&count) {
+        return None;
+    }
+    let mut n = 0;
+    for i in 0..count as u64 {
+        let entry = composite + SLOT5_LIST + i * 0x80;
+        let used = trainer::safe_read::<u8>((entry + 0x75) as usize)? == 1;
+        let data = trainer::safe_read::<u64>((entry + 0x60) as usize)?;
+        if used && data > 0x10000 && trainer::safe_read::<u64>((data + 0x40) as usize).unwrap_or(0) != 0 {
+            n += 1;
+        }
+    }
+    Some(n)
+}
+
+extern "system" fn slot5_add_detour(list: u64, layer: u64, group: u32, strength: f32) {
+    let tramp = SLOT5_ADD_TRAMP.load(Ordering::Acquire);
+    if tramp == 0 {
+        return;
+    }
+    let orig: extern "system" fn(u64, u64, u32, f32) = unsafe { std::mem::transmute(tramp) };
+    let id = if group & 0xff == 0x0f { trainer::safe_read::<u32>((layer + 0x48) as usize) } else { None };
+    let full = id.is_some_and(|id| SLOT5_HALO_LAYERS.contains(&id))
+        && trainer::safe_read::<i32>((list + 0x200) as usize) == Some(4);
+    if !full {
+        orig(list, layer, group, strength);
+        return;
+    }
+    // The real list has no room: let the engine build the entry in an empty list of our own.
+    let mut scratch = Box::new(Slot5Scratch([0; 0xa00]));
+    let mine = scratch.0.as_mut_ptr() as u64;
+    orig(mine, layer, group, strength);
+    let composite = list - SLOT5_LIST;
+    let built = i32::from_le_bytes([scratch.0[0x200], scratch.0[0x201], scratch.0[0x202], scratch.0[0x203]]);
+    let Some(shown) = slot5_shown(composite) else {
+        return;
+    };
+    if built != 1 {
+        return;
+    }
+    let mut entry = [0u8; SLOT5_ENTRY];
+    entry.copy_from_slice(&scratch.0[..SLOT5_ENTRY]);
+    let thread = slot5_thread();
+    if let Ok(mut kept) = SLOT5_KEPT.lock() {
+        kept.retain(|k| k.at.elapsed() < Duration::from_secs(2) && !(k.thread == thread && k.composite == composite));
+        if kept.len() < 32 {
+            kept.push(Slot5Kept {
+                thread,
+                composite,
+                shown,
+                entry,
+                at: Instant::now(),
+                room: None,
+            });
+        }
+    }
+}
+
+extern "system" fn slot5_size_detour(composite: u64, layout: u64) -> u32 {
+    let tramp = SLOT5_SIZE_TRAMP.load(Ordering::Acquire);
+    if tramp == 0 {
+        return 0;
+    }
+    let orig: extern "system" fn(u64, u64) -> u32 = unsafe { std::mem::transmute(tramp) };
+    let total = orig(composite, layout);
+    let thread = slot5_thread();
+    let Ok(mut kept) = SLOT5_KEPT.lock() else {
+        return total;
+    };
+    let Some(k) = kept.iter_mut().find(|k| k.thread == thread && k.composite == composite) else {
+        return total;
+    };
+    let fresh = k.at.elapsed() < Duration::from_secs(2) && slot5_shown(composite) == Some(k.shown);
+    let place = trainer::safe_read::<u32>((layout + 0x10) as usize);
+    let written = slot5_written(composite);
+    let (Some(place), Some(written), true) = (place, written, fresh) else {
+        k.room = None;
+        return total;
+    };
+    let entries = place >> 28;
+    let new_total = total + (entries + 1) * SLOT5_OUT_ENTRY;
+    if (place >> 16) & 0xfff != SLOT5_OUT_ENTRY || entries != written || entries >= 15 || new_total >= 0xfff0 {
+        k.room = None;
+        return total;
+    }
+    // The halo section moves to the end, one entry longer; the old place stays empty.
+    let moved = (total & 0xffff) | (SLOT5_OUT_ENTRY << 16) | ((entries + 1) << 28);
+    if !trainer::safe_write::<u32>((layout + 0x10) as usize, moved) {
+        k.room = None;
+        return total;
+    }
+    k.room = Some((total, entries));
+    new_total
+}
+
+extern "system" fn slot5_write_detour(composite: u64, out: u64, place: u32, context: u64) {
+    let tramp = SLOT5_WRITE_TRAMP.load(Ordering::Acquire);
+    if tramp == 0 {
+        return;
+    }
+    let orig: extern "system" fn(u64, u64, u32, u64) = unsafe { std::mem::transmute(tramp) };
+    orig(composite, out, place, context);
+    let thread = slot5_thread();
+    let taken = SLOT5_KEPT.lock().ok().and_then(|mut kept| {
+        let i = kept.iter().position(|k| k.thread == thread && k.composite == composite)?;
+        Some(kept.swap_remove(i))
+    });
+    let Some(k) = taken else {
+        return;
+    };
+    let Some((offset, before)) = k.room else {
+        return;
+    };
+    if place & 0xffff != offset & 0xffff {
+        return;
+    }
+    // A list of our own with only the kept entry, written right after the four.
+    let mut scratch = Box::new(Slot5Scratch([0; 0xa00]));
+    scratch.0[SLOT5_LIST as usize..SLOT5_LIST as usize + SLOT5_ENTRY].copy_from_slice(&k.entry);
+    scratch.0[SLOT5_COUNT as usize..SLOT5_COUNT as usize + 4].copy_from_slice(&1i32.to_le_bytes());
+    let mine = scratch.0.as_mut_ptr() as u64;
+    orig(mine, out, offset + before * SLOT5_OUT_ENTRY, context);
+}
+
+/// Puts the three hooks in place once, after checking that the game's code is the one expected.
+fn install_halo_slot5_hooks(base: u64) {
+    if SLOT5_TRIED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mismatch = SLOT5_FINGERPRINTS.iter().find(|(rva, bytes)| {
+        let mut cur = vec![0u8; bytes.len()];
+        !trainer::safe_read_bytes((base + rva) as usize, &mut cur) || cur.as_slice() != *bytes
+    });
+    if mismatch.is_some() {
+        return;
+    }
+    let size = SLOT5_SIZE_HOOK.lock().ok().map(|mut slot| {
+        install_inline_hook_n(
+            (base + SLOT5_SIZE_RVA) as usize,
+            &SLOT5_SIZE_PROLOGUE,
+            slot5_size_detour as *const () as usize,
+            &mut slot,
+            &SLOT5_SIZE_TRAMP,
+        )
+    });
+    let write = SLOT5_WRITE_HOOK.lock().ok().map(|mut slot| {
+        install_inline_hook_n(
+            (base + SLOT5_WRITE_RVA) as usize,
+            &SLOT5_WRITE_PROLOGUE,
+            slot5_write_detour as *const () as usize,
+            &mut slot,
+            &SLOT5_WRITE_TRAMP,
+        )
+    });
+    // The add goes last: with it alone nothing would be written.
+    if matches!(size, Some(Ok(()))) && matches!(write, Some(Ok(())))
+        && let Ok(mut slot) = SLOT5_ADD_HOOK.lock()
+    {
+        let _ = install_inline_hook_n(
+            (base + SLOT5_ADD_RVA) as usize,
+            &SLOT5_ADD_PROLOGUE,
+            slot5_add_detour as *const () as usize,
+            &mut slot,
+            &SLOT5_ADD_TRAMP,
+        );
+    }
+}
+
+/// Static body expression value of `ped` (`fat`, `belly`, `muscle`), read from the engine's map:
+/// `{ +0x28 size, +0x30 entries { key, where }, +0x48 values }`.
+fn read_ped_body_morph(map: u64, key: u64) -> Option<f32> {
+    let size = trainer::safe_read::<u32>((map + 0x28) as usize)?;
+    let entries = trainer::safe_read::<u64>((map + 0x30) as usize)?;
+    let values = trainer::safe_read::<u64>((map + 0x48) as usize)?;
+    if size == 0 || size > 0x4000 || entries <= 0x10000 || values <= 0x10000 {
+        return None;
+    }
+    let mut reader = trainer::FastSafeReader::new();
+    (0..u64::from(size)).find_map(|i| {
+        let entry = entries + i * 0x10;
+        if reader.read::<u64>(entry as usize)? != key {
+            return None;
+        }
+        let at = reader.read::<u64>((entry + 8) as usize)?;
+        let is_float = at & 0x3c00_0000_0000_0000 == 0x1400_0000_0000_0000;
+        let value = reader.read::<f32>((values + (at & 0x03ff_ffff)) as usize)?;
+        (is_float && value.is_finite() && value.abs() <= 4.0).then_some(value)
+    })
+}
+
+/// Build of an NPC from its average `fat`, `belly` and `muscle` values, after the steps of the game's
+/// own body presets (thin -0.55, half thin -0.30, regular 0, half heavy 0.35, heavy 0.65).
+pub(crate) fn strip_build_label(fat: f32, belly: f32, muscle: f32) -> &'static str {
+    if muscle >= 0.40 && fat < 0.30 {
+        return "MUSC";
+    }
+    // A flat belly says nothing about the rest of the body.
+    match if belly >= 0.15 { fat.max(belly - 0.10) } else { fat } {
+        f if f <= -0.42 => "THIN",
+        f if f <= -0.15 => "SLIM",
+        f if f < 0.18 => "MID",
+        f if f < 0.50 => "CHUB",
+        _ => "FAT",
+    }
+}
+
+/// `age` tag of the outfits (`young`, `mature`, `old`).
+const OUTFIT_TAG_AGE: u32 = 0xdf6c_82e6;
+const AGE_OLD: u32 = 0xfb1b_7217;
+
+fn has_outfit_age(base: u64, rvas: &RvaTable, mp_type: u8, mp_data: u64, age: u32) -> bool {
+    if rvas.fn_metaped_lookup_outfit_meta == 0 {
+        return false;
+    }
+    let lookup_meta: extern "system" fn(u8, u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_lookup_outfit_meta) as usize) };
+    read_active_outfit_hashes_from_mp_data(mp_data)
+        .into_iter()
+        .any(|outfit| read_outfit_tag_list(lookup_meta, mp_type, outfit, OUTFIT_TAG_AGE, 0x10).contains(&age))
+}
+
+/// Lower shape that goes with a woman's build, or `None` when the build is not known. Old women get
+/// `v4` when very large and `v3` otherwise.
+pub(crate) fn lower_shape_for_build(build: &str, is_old: bool) -> Option<&'static str> {
+    Some(match build {
+        _ if is_old && !matches!(build, "FAT" | "XXL") => "v3",
+        "THIN" | "SLIM" | "MID" | "MUSC" => "v2",
+        "CHUB" => "v3",
+        "FAT" | "XXL" => "v4",
+        _ => return None,
+    })
+}
+
+/// Build that the body model itself stands for: the game has separate very large and bodybuilder
+/// bodies, named in the `pedtype` tag of the body's item.
+fn strip_build_from_body_model(base: u64, rvas: &RvaTable, body_item: u32) -> Option<&'static str> {
+    if body_item == 0 || rvas.fn_metaped_lookup_item == 0 {
+        return None;
+    }
+    let lookup: extern "system" fn(u8, u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_lookup_item) as usize) };
+    let info = lookup(0, body_item);
+    let mut reader = trainer::FastSafeReader::new();
+    let data = reader.read::<u64>((info + 0x30) as usize)?;
+    let count = reader.read::<u16>((info + 0x38) as usize)?.min(64);
+    (0..u64::from(count)).find_map(|i| {
+        let entry = data + i * 0x18;
+        if reader.read::<u32>(entry as usize)? != 0x3a57_a0fc || reader.read::<u32>((entry + 0x0c) as usize)? != 1 {
+            return None;
+        }
+        let list = reader.read::<u64>((entry + 0x10) as usize)?;
+        match reader.read::<u32>(list as usize)? {
+            0x69bf_94f9 | 0x5c0b_dd1f => Some("XXL"),  // male_xxl, female_xxl
+            0xec84_26cf | 0x5810_34ce => Some("MUSC"), // male_bodybuilder, female_bodybuilder
+            _ => None,
+        }
+    })
+}
+
+/// Build of an NPC: the one its body model stands for, else the one its body morph values give,
+/// else `""` when neither is known.
+fn strip_build(base: u64, rvas: &RvaTable, ped: u64, body_item: u32) -> &'static str {
+    if let Some(build) = strip_build_from_body_model(base, rvas, body_item) {
+        return build;
+    }
+    let map = resolve_ped_expr_map_ptr(base, rvas, ped);
+    let ns = metaped_expr_ns(rvas);
+    if map <= 0x10000 || ns == 0 {
+        return "";
+    }
+    let axes = ensure_body_axes(base, rvas);
+    let read = |ids: &[u32]| -> Vec<f32> {
+        ids.iter().filter_map(|&id| read_ped_body_morph(map, ns | u64::from(id))).collect()
+    };
+    let (fat, belly, muscle) = (read(&axes.fat_ids), read(&axes.belly_ids), read(&axes.muscle_ids));
+    if fat.is_empty() && belly.is_empty() && muscle.is_empty() {
+        return "";
+    }
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len().max(1) as f32;
+    strip_build_label(mean(&fat), mean(&belly), mean(&muscle))
+}
+
+/// Validates `(item_hash, var_hash)` in catalog `0`, the only catalog `add_item` accepts.
+fn metaped_item_supports_var_cat0(base: u64, rvas: &RvaTable, item_hash: u32, var_hash: u32) -> bool {
+    if rvas.fn_metaped_validate_item_var == 0 || item_hash == 0 || var_hash == 0 {
+        return false;
+    }
+    let validate: extern "system" fn(u8, u32, u32) -> u8 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_validate_item_var) as usize) };
+    validate(0, item_hash, var_hash) != 0
 }
 
 /// Pure secondary fallback skin-tone variation hint from equipped `bodyuppers`/`bodylowers` asset vars.
@@ -50199,6 +51065,87 @@ fn read_ped_live_hair_color_presets(base: u64, rvas: &RvaTable, ped: u64) -> (u3
     (0, 0)
 }
 
+/// `(category, primary preset)` of each coloured hair piece that `ped` shows right now.
+fn read_ped_live_hair_presets_by_cat(base: u64, rvas: &RvaTable, ped: u64) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    if ped <= 0x10000 {
+        return out;
+    }
+    if rvas.fn_resolve_metaped_draw_comp == 0 || rvas.entity_draw_handler == 0 {
+        return out;
+    }
+    let mut reader = trainer::FastSafeReader::new();
+    let Some(draw_handler) = reader.read::<u64>((ped + rvas.entity_draw_handler) as usize) else {
+        return out;
+    };
+    if draw_handler <= 0x10000 {
+        return out;
+    }
+    let Some(vt) = reader.read::<u64>(draw_handler as usize) else {
+        return out;
+    };
+    if vt <= 0x10000 {
+        return out;
+    }
+    let Some(get_rdi_fn) = reader.read::<u64>((vt + 0x118) as usize) else {
+        return out;
+    };
+    if get_rdi_fn <= 0x10000 {
+        return out;
+    }
+    let get_rdi: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(get_rdi_fn as usize) };
+    let rdi = get_rdi(draw_handler);
+    if rdi <= 0x10000 {
+        return out;
+    }
+    let count = reader.read::<u32>((rdi + 0x1c) as usize).unwrap_or(0).min(128);
+    let entries = reader.read::<u64>((rdi + 0x20) as usize).unwrap_or(0);
+    let handles_arr = reader.read::<u64>((rdi + 0xe0) as usize).unwrap_or(0);
+    if count == 0 || entries <= 0x10000 || handles_arr <= 0x10000 {
+        return out;
+    }
+    let resolve_dc: extern "system" fn(u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_resolve_metaped_draw_comp) as usize) };
+    for idx in 0..count {
+        let bit_byte = reader
+            .read::<u8>((rdi + 0x384 + u64::from(idx >> 3)) as usize)
+            .unwrap_or(0);
+        if (bit_byte & (1u8 << (idx & 7))) == 0 {
+            continue;
+        }
+        let cat = reader
+            .read::<u32>((entries + u64::from(idx) * 0x110 + 0x1c) as usize)
+            .unwrap_or(0);
+        if !HAIR_COLOR_TARGET_CATS.contains(&cat) {
+            continue;
+        }
+        let h_slot = handles_arr + u64::from(idx) * 0x10;
+        let h_ptr = reader.read::<u64>(h_slot as usize).unwrap_or(0);
+        let h_cnt = reader.read::<u16>((h_slot + 0x08) as usize).unwrap_or(0).min(16);
+        if h_ptr <= 0x10000 || h_cnt == 0 {
+            continue;
+        }
+        for j in 0..u64::from(h_cnt) {
+            let Some(handle) = reader.read::<u32>((h_ptr + j * 4) as usize) else {
+                break;
+            };
+            if handle == u32::MAX {
+                continue;
+            }
+            let draw_comp = resolve_dc(handle);
+            if draw_comp <= 0x10000 {
+                continue;
+            }
+            let pri = reader.read::<u32>((draw_comp + 0x1f0) as usize).unwrap_or(0);
+            if pri != 0 {
+                out.push((cat, pri));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Collects all currently worn concrete `(item_hash, var_hash)` pairs on `ped` (excluding
 /// meshless `haircolor` category records) for persistent `OutfitComposer` re-composition.
 fn collect_all_worn_items_for_compose(
@@ -50366,6 +51313,155 @@ fn is_hair_color_wardrobe_item(base: u64, rvas: &RvaTable, mp_type: u8, item_has
     false
 }
 
+/// Outfit tag pairs that list skin layers and their opacities in percent.
+const SKIN_LAYER_TAG_KEYS: [(u32, u32); 2] = [(0x3719_2355, 0xae94_7435), (0x1c3b_36d9, 0x5738_5565)];
+
+/// Values of `key` in one of an outfit's tag maps (`0x10` hashes, `0x28` ints), from the nearest
+/// outfit in the parent chain that has it.
+fn read_outfit_tag_list(
+    lookup_meta: extern "system" fn(u8, u32) -> u64,
+    mp_type: u8,
+    outfit: u32,
+    key: u32,
+    map_offset: u64,
+) -> Vec<u32> {
+    let mut reader = trainer::FastSafeReader::new();
+    let mut cur = outfit;
+    for _ in 0..8 {
+        if cur == 0 {
+            break;
+        }
+        let mut meta = lookup_meta(mp_type, cur);
+        if meta <= 0x10000 && mp_type != 0 {
+            meta = lookup_meta(0, cur);
+        }
+        if meta <= 0x10000 {
+            break;
+        }
+        let data = reader.read::<u64>((meta + map_offset) as usize).unwrap_or(0);
+        let count = reader.read::<u16>((meta + map_offset + 8) as usize).unwrap_or(0).min(256);
+        for i in 0..u64::from(count) {
+            let entry = data + i * 0x18;
+            if data <= 0x10000 || reader.read::<u32>(entry as usize) != Some(key) {
+                continue;
+            }
+            let cap = reader.read::<u32>((entry + 0x08) as usize).unwrap_or(0);
+            let len = reader.read::<u32>((entry + 0x0c) as usize).unwrap_or(0);
+            let ptr = reader.read::<u64>((entry + 0x10) as usize).unwrap_or(0);
+            if !validate_atarray_header_16b(cap, len, ptr) || len > 128 {
+                return Vec::new();
+            }
+            return (0..u64::from(len))
+                .filter_map(|k| reader.read::<u32>((ptr + k * 4) as usize))
+                .collect();
+        }
+        let parent = reader.read::<u32>((meta + 4) as usize).unwrap_or(0);
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    Vec::new()
+}
+
+fn read_outfit_layer_lists(
+    lookup_meta: extern "system" fn(u8, u32) -> u64,
+    mp_type: u8,
+    outfit: u32,
+    ids_key: u32,
+    opacity_key: u32,
+) -> (Vec<u32>, Vec<u32>) {
+    (
+        read_outfit_tag_list(lookup_meta, mp_type, outfit, ids_key, 0x10),
+        read_outfit_tag_list(lookup_meta, mp_type, outfit, opacity_key, 0x28),
+    )
+}
+
+/// One `(ids, opacities)` list from those of several outfits, or `None` when there is nothing to
+/// merge. A list without matching opacities counts as fully opaque, as it does for the engine.
+pub(crate) fn merge_skin_layer_lists(lists: &[(Vec<u32>, Vec<u32>)]) -> Option<(Vec<u32>, Vec<u32>)> {
+    if lists.len() < 2 {
+        return None;
+    }
+    let mut ids = Vec::new();
+    let mut opacities = Vec::new();
+    for (list, opacity) in lists {
+        for (i, &id) in list.iter().enumerate() {
+            if ids.len() < 128 && !ids.contains(&id) {
+                ids.push(id);
+                opacities.push(if opacity.len() == list.len() { opacity[i] } else { 100 });
+            }
+        }
+    }
+    Some((ids, opacities))
+}
+
+/// Very dark brown, the colour that the game's own female piece falls back to.
+const PUBIC_HAIR_DEFAULT_PRESET: u32 = 0xcbd4_7bdb;
+
+/// Hair colour for the pubic hair of an NPC, which has none of its own: that of his body hair, else
+/// of his stubble, moustache, beard or hair.
+fn pubic_hair_preset_for_ped(base: u64, rvas: &RvaTable, ped: u64) -> u32 {
+    const ORDER: [u32; 5] = [0xA228_CC57, 0x83A6_64E7, 0x7C50_AD43, 0x44D2_709F, 0x864B_03AE];
+    let worn = read_ped_live_hair_presets_by_cat(base, rvas, ped);
+    ORDER
+        .iter()
+        .find_map(|cat| worn.iter().find(|(c, _)| c == cat).map(|&(_, preset)| preset))
+        .unwrap_or(PUBIC_HAIR_DEFAULT_PRESET)
+}
+
+/// The twins (see `skin_match::piece_twins`) of the man's own lower-body colour layers, in the
+/// order of his body, each at his own opacity times the layer's strength where the piece joins the
+/// body. Where his lower body has the form layer, the piece also gets its own version of it at the
+/// same opacity. Layers come from the plain list and from the layer sets the outfits name.
+fn piece_twin_layers(
+    base: u64,
+    rvas: &RvaTable,
+    read_lists: &dyn Fn(u32, u32) -> Vec<(Vec<u32>, Vec<u32>)>,
+) -> Vec<(u32, u32)> {
+    let Some(engine) = crate::skin_match::engine(base, rvas.fn_metaped_lookup_item) else {
+        return Vec::new();
+    };
+    let Ok(twins) = crate::skin_match::piece_twins(&engine) else {
+        return Vec::new();
+    };
+    // `(layer, opacity in percent)` of everything the outfits colour the body with.
+    let mut worn: Vec<(u32, u32)> = Vec::new();
+    for (ids, opacities) in read_lists(SKIN_LAYER_TAG_KEYS[0].0, SKIN_LAYER_TAG_KEYS[0].1) {
+        for (i, &id) in ids.iter().enumerate() {
+            let opacity = if opacities.len() == ids.len() { opacities[i].min(100) } else { 100 };
+            worn.push((id, opacity));
+        }
+    }
+    for (ids, opacities) in read_lists(SKIN_LAYER_TAG_KEYS[1].0, SKIN_LAYER_TAG_KEYS[1].1) {
+        for (i, &set) in ids.iter().enumerate() {
+            let opacity = if opacities.len() == ids.len() { opacities[i].min(100) } else { 100 };
+            for (layer, weight) in crate::skin_match::layer_set_members(&engine, set).unwrap_or_default() {
+                worn.push((layer, ((opacity as f32) * weight.clamp(0.0, 1.0)).round() as u32));
+            }
+        }
+    }
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    let add = |id: u32, opacity: u32, out: &mut Vec<(u32, u32)>| {
+        if opacity == 0 {
+            return;
+        }
+        match out.iter_mut().find(|e| e.0 == id) {
+            Some(e) => e.1 = e.1.max(opacity),
+            None => out.push((id, opacity)),
+        }
+    };
+    for &(layer, opacity) in &worn {
+        if let Some(&(_, twin)) = twins.iter().find(|t| t.0 == layer) {
+            add(twin, crate::skin_match::piece_join_opacity(layer, opacity), &mut out);
+        }
+        if layer == crate::skin_match::BODY_FORM_LAYER {
+            add(crate::skin_match::PIECE_FORM_LAYER, opacity, &mut out);
+        }
+    }
+    out
+}
+
 /// Copies a ped's active outfit hash-tag (`[outfit_meta + 0x08]`) & int-tag (`[outfit_meta + 0x20]`)
 /// maps into the active `OutfitComposer` `state` (caller MUST hold `g_metaped_composer_lock`, after
 /// `Clear` and before `Finalize`). Walks each outfit's parent chain (`+0x04`, max 8 hops, cycle-
@@ -50379,6 +51475,9 @@ fn copy_ped_outfit_tags_into_composer(
     active_outfit_hashes: &[u32],
     state: u32,
     hair_color_override: Option<(u32, u32)>,
+    pubic_hair_preset: Option<u32>,
+    merge_skin_layers: bool,
+    piece_twins: bool,
 ) -> (usize, usize) {
     if (active_outfit_hashes.is_empty() && hair_color_override.is_none())
         || (rvas.fn_metaped_composer_add_hash_tag == 0
@@ -50405,6 +51504,72 @@ fn copy_ped_outfit_tags_into_composer(
     let mut seen_meta_ptrs: Vec<u64> = Vec::with_capacity(16);
     let mut hash_copied = 0usize;
     let mut int_copied = 0usize;
+
+    if let (Some(lookup_meta), Some(add_hash), Some(add_int)) =
+        (lookup_meta_opt, add_hash_opt, add_int_opt)
+        && merge_skin_layers
+    {
+        // Each key is copied once below, so where several outfits bring skin layers of their own,
+        // only the first one's would survive.
+        let read_lists = |ids_key: u32, opacity_key: u32| -> Vec<(Vec<u32>, Vec<u32>)> {
+            active_outfit_hashes
+                .iter()
+                .map(|&outfit| read_outfit_layer_lists(lookup_meta, mp_type, outfit, ids_key, opacity_key))
+                .filter(|(ids, _)| !ids.is_empty())
+                .collect()
+        };
+        let piece_extra = if piece_twins { piece_twin_layers(base, rvas, &read_lists) } else { Vec::new() };
+        for (ids_key, opacity_key) in SKIN_LAYER_TAG_KEYS {
+            let lists = read_lists(ids_key, opacity_key);
+            let merged = merge_skin_layer_lists(&lists);
+            let with_twins = ids_key == SKIN_LAYER_TAG_KEYS[0].0 && !piece_extra.is_empty();
+            let Some((mut ids, mut opacities)) = (if with_twins {
+                let (mut ids, mut opacities) =
+                    merged.or_else(|| lists.first().cloned()).unwrap_or_default();
+                // A list without matching opacities counts as fully opaque.
+                if opacities.len() != ids.len() {
+                    opacities = vec![100; ids.len()];
+                }
+                for &(twin, opacity) in &piece_extra {
+                    if ids.len() < 128 && !ids.contains(&twin) {
+                        ids.push(twin);
+                        opacities.push(opacity);
+                    }
+                }
+                Some((ids, opacities))
+            } else {
+                merged
+            }) else {
+                continue;
+            };
+            let len = ids.len() as u32;
+            let ids_arr = AtArray16Mut { cap: len, len, ptr: ids.as_mut_ptr() };
+            let opacity_arr = AtArray16Mut { cap: len, len, ptr: opacities.as_mut_ptr() };
+            add_hash(ids_key, (&ids_arr as *const AtArray16Mut) as u64, state);
+            add_int(opacity_key, (&opacity_arr as *const AtArray16Mut) as u64, state);
+            seen_hash_keys.push(ids_key);
+            seen_int_keys.push(opacity_key);
+            hash_copied += 1;
+            int_copied += 1;
+        }
+    }
+    if let (Some(preset), Some(add_hash), None) = (pubic_hair_preset, add_hash_opt, hair_color_override) {
+        // The engine adds these pairs to the ones of the hair colour piece the NPC wears. No outfit
+        // was seen with this map; if one has it, its own pairs matter more.
+        let mut pair = [PUBIC_HAIR_CAT, preset];
+        let arr = AtArray16Mut { cap: 2, len: 2, ptr: pair.as_mut_ptr() };
+        let taken = lookup_meta_opt.is_some_and(|lookup_meta| {
+            active_outfit_hashes.iter().any(|&outfit| {
+                !read_outfit_tag_list(lookup_meta, mp_type, outfit, METAPED_TAG_HAIR_COLOR_MAP, 0x10)
+                    .is_empty()
+            })
+        });
+        if !taken {
+            add_hash(METAPED_TAG_HAIR_COLOR_MAP, (&arr as *const AtArray16Mut) as u64, state);
+            seen_hash_keys.push(METAPED_TAG_HAIR_COLOR_MAP);
+            hash_copied += 1;
+        }
+    }
 
     if let Some(lookup_meta) = lookup_meta_opt {
         for &root_oh in active_outfit_hashes {
@@ -50554,11 +51719,11 @@ fn copy_ped_outfit_tags_into_composer(
 }
 
 /// Computes the safe `COMPOSED_STRIP_STATES` cache capacity from the live engine composer pool
-/// cap (`[base + g_metaped_composer_pool_cap]`), bounded safely to `24..=48` (`#38` Pt 2).
+/// cap (`[base + g_metaped_composer_pool_cap]`), bounded safely to `24..=96` (`#38` Pt 2).
 #[inline]
 pub(crate) fn compute_composed_strip_cache_cap(pool_cap: u32) -> usize {
     if (16..=4096).contains(&pool_cap) {
-        ((pool_cap / 2) as usize).clamp(24, 48)
+        ((pool_cap / 2) as usize).clamp(24, 96)
     } else {
         48
     }
@@ -50575,6 +51740,42 @@ pub(crate) fn composed_lod_step_down(ticks_left: u8, cur_lod_mask: u8) -> Option
         40 if cur_lod_mask > 0x01 => Some(0x01),
         _ => None,
     }
+}
+
+/// Engine function that drops the stream request held for a 12-byte handle, at the LOD mask in its
+/// byte `0x0a`, and the code it starts with in the game build it was taken from.
+const RELEASE_HANDLE_STREAM_RVA: u64 = 0x00c3_c670;
+const RELEASE_HANDLE_STREAM_CODE: [u8; 16] = [
+    0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x83, 0x39, 0x00, 0x0f, 0x84, 0x4b, 0x01, 0x00, 0x00,
+];
+
+/// Drops `item`'s current stream request and stores `next_lod` in its slot, so the request about to
+/// be made is the only one and is released at the right mask. Returns `false` (keep the current
+/// request, do not step down) when that is not possible.
+fn release_composed_stream_for_lod_change(
+    base: u64,
+    rvas: &RvaTable,
+    item: &QueuedComposedOutfit,
+    next_lod: u8,
+) -> bool {
+    let release = base + RELEASE_HANDLE_STREAM_RVA;
+    if rvas.fn_metaped_composer_lookup == 0
+        || trainer::safe_read::<[u8; 16]>(release as usize) != Some(RELEASE_HANDLE_STREAM_CODE)
+    {
+        return false;
+    }
+    let lookup_state: extern "system" fn(u32) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_metaped_composer_lookup) as usize) };
+    let release_stream: extern "system" fn(*const [u8; 12]) =
+        unsafe { std::mem::transmute(release as usize) };
+    let entry = lookup_state(item.state);
+    if entry <= 0x10000
+        || trainer::safe_read::<u8>((entry + 0x0a) as usize) != Some(item.handle12b[0x0a])
+    {
+        return false;
+    }
+    release_stream(&item.handle12b);
+    trainer::safe_write::<u8>((entry + 0x0a) as usize, next_lod)
 }
 
 /// Returns `true` when `ped` currently holds or has a queued `OutfitComposer` `kind = 3` state.
@@ -51103,23 +52304,32 @@ fn collect_missing_pure_detail_items(
                 }
             }
         }
-        for cand in skin_cands {
-            let info = lookup(0, cand);
-            if info <= 0x10000 {
-                continue;
-            }
-            let cat = trainer::safe_read::<u32>((info + 0x18) as usize).unwrap_or(0);
-            if cat == 0
-                || covered_cats.contains(&cat)
-                || !is_pure_detail_cat_for_gender(rvas, cat, is_female)
-            {
-                continue;
-            }
-            let skin_ok = validate(0, cand, skin_var) != 0
-                || (mp_type != 0 && validate(mp_type, cand, skin_var) != 0);
-            if skin_ok && metaped_item_has_concrete_12b_handle(base, rvas, mp_type, cand, skin_var) {
-                covered_cats.push(cat);
-                out.push((cand, skin_var));
+        // `add_item` only accepts catalog `0` variations, so an exact tone that validates there must
+        // win over one that exists only in `mp_type` (`add_item` would turn that one into "base").
+        let mut attempts: Vec<(u8, u32)> = Vec::with_capacity(2);
+        attempts.push((0, skin_var));
+        if mp_type != 0 {
+            attempts.push((mp_type, skin_var));
+        }
+        for (catalog, try_var) in attempts {
+            for &cand in &skin_cands {
+                let info = lookup(0, cand);
+                if info <= 0x10000 {
+                    continue;
+                }
+                let cat = trainer::safe_read::<u32>((info + 0x18) as usize).unwrap_or(0);
+                if cat == 0
+                    || covered_cats.contains(&cat)
+                    || !is_pure_detail_cat_for_gender(rvas, cat, is_female)
+                {
+                    continue;
+                }
+                if validate(catalog, cand, try_var) != 0
+                    && metaped_item_has_concrete_12b_handle(base, rvas, mp_type, cand, try_var)
+                {
+                    covered_cats.push(cat);
+                    out.push((cand, try_var));
+                }
             }
         }
     }
@@ -51356,8 +52566,13 @@ fn compose_and_queue_bare_outfit_for_ped_ex(
         .flatten();
     let mut prev_state_for_ped: Option<(u32, bool)> = None;
     let mut evicted_states: Vec<u32> = Vec::new();
+    let wearers = COMPOSED_STATE_WEARERS.lock().map(|w| w.clone()).unwrap_or_default();
     if let Ok(mut states) = COMPOSED_STRIP_STATES.try_lock() {
         states.retain(|&(p, st, was_stripped)| {
+            if p != local_ped_now && is_wearer_gone(&wearers, st, read_wearer(rvas, p)) {
+                evicted_states.push(st);
+                return false;
+            }
             if p == ped {
                 if let Some((older, _)) = prev_state_for_ped.replace((st, was_stripped)) {
                     evicted_states.push(older);
@@ -51370,6 +52585,9 @@ fn compose_and_queue_bare_outfit_for_ped_ex(
                 true
             }
         });
+        if let Ok(mut wearers) = COMPOSED_STATE_WEARERS.lock() {
+            wearers.retain(|w| states.iter().any(|s| s.1 == w.0) || prev_state_for_ped.is_some_and(|p| p.0 == w.0));
+        }
         while states.len() >= strip_cache_cap {
             let evict_idx = if let Some(lp) = local_pos {
                 let mut best_i = None;
@@ -51428,6 +52646,14 @@ fn compose_and_queue_bare_outfit_for_ped_ex(
     // `0x0e56e910`) AND body tattoo/overlay opacity tables (`0x37192355`+`0xae947435`,
     // `0x1c3b36d9`+`0x57385565`) stay 100% intact instead of falling back to 100% muddy grime!
     let hair_override = lookup_ped_hair_color_override(ped);
+    let is_npc = strips_like_npc(base, rvas, ped);
+    let pubic_hair_preset = (is_stripped
+        && is_npc
+        && all_items.iter().any(|&(item, _)| {
+            item != 0 && (item == PUBIC_HAIR_NPC_M || item == rvas.metaped_body_detail_m_1)
+        }))
+    .then(|| pubic_hair_preset_for_ped(base, rvas, ped));
+    let piece_twins = is_stripped && is_npc && has_piece_twins(ped);
     let _ = copy_ped_outfit_tags_into_composer(
         base,
         rvas,
@@ -51435,6 +52661,9 @@ fn compose_and_queue_bare_outfit_for_ped_ex(
         &active_outfit_hashes,
         state,
         hair_override,
+        pubic_hair_preset,
+        is_stripped && is_npc,
+        piece_twins,
     );
 
     // Temporarily whitelist every `0x92f4b557` anatomy token needed by any item in this outfit so
@@ -51496,6 +52725,10 @@ fn compose_and_queue_bare_outfit_for_ped_ex(
             // `#38` Pt 2: Start at full native `0x0f` (`LOD0..3`) matching `metaped_set_handle_lod_mask`
             // (`0x03997e50`) so walking/distant NPCs never lose stripped meshes at LOD2/3!
             composed_h12[0x0a] = 0x0f;
+            // The engine drops a slot's stream request at the LOD mask stored in the slot itself.
+            // Requesting another mask than the stored one leaves the request held forever, and the
+            // slot is never reused: the pool then runs dry and every later strip fails.
+            let _ = trainer::safe_write::<u8>((entry + 0x0a) as usize, 0x0f);
             let mut req_out = [0u8; 32];
             let zero16 = [0u8; 16];
             let zero32 = [0u8; 32];
@@ -51665,6 +52898,11 @@ fn step_composed_outfit_queue(base: u64, rvas: &RvaTable) -> bool {
                 if let Ok(mut states) = COMPOSED_STRIP_STATES.try_lock() {
                     states.push((item.ped, item.state, item.is_stripped));
                 }
+                if let Ok(mut wearers) = COMPOSED_STATE_WEARERS.lock() {
+                    let (entity, model) = read_wearer(rvas, item.ped);
+                    wearers.retain(|w| w.0 != item.state);
+                    wearers.push((item.state, entity, model));
+                }
                 applied_one_this_tick = true;
             } else if item.ticks_left > 1 {
                 item.ticks_left -= 1;
@@ -51685,6 +52923,7 @@ fn step_composed_outfit_queue(base: u64, rvas: &RvaTable) -> bool {
             item.ticks_left -= 1;
             if let Some(next_lod) = composed_lod_step_down(item.ticks_left, item.handle12b[0x0a])
                 && rvas.fn_request_metaped_handle_stream != 0
+                && release_composed_stream_for_lod_change(base, rvas, &item, next_lod)
             {
                 item.handle12b[0x0a] = next_lod;
                 let req_stream: extern "system" fn(
@@ -51887,24 +53126,22 @@ fn strip_ped_clothes_dynamic_internal(
     } else {
         0x44e2_1c90
     };
-    let mut skin_var = read_ped_base_skin_tone_var(base, rvas, mp_data, body_asset_vars);
-    // `#38` 3rd fallback: if `baseSkinTone` and `bodyuppers`/`bodylowers` both returned 0 or `"Base"`,
-    // scan all kept non-clothing pieces (head/face/arms/legs) for any known MetaPed skin tone hash!
-    if skin_var == 0 || skin_var == def_var_skin {
-        if let Some(found_skin) = kept_raw.iter().find_map(|&(_, _, dv, av)| {
-            if is_known_metaped_skin_var(av) {
-                Some(av)
-            } else if is_known_metaped_skin_var(dv) {
-                Some(dv)
-            } else {
-                None
-            }
-        }) {
-            skin_var = found_skin;
-        }
-    }
+    let native_skin_var = read_ped_base_skin_tone_var(base, rvas, mp_data, body_asset_vars);
+    // Unless the engine answered with a recognised tone, take the tone most of the ped's own body
+    // pieces carry. Anatomy overlays do not vote: they are what may be wearing the wrong tone.
+    let tone_pieces: Vec<(u32, u32)> = kept_raw
+        .iter()
+        .filter(|&&(_, cat_hash, _, _)| !is_pure_detail_overlay_cat(rvas, cat_hash))
+        .map(|&(_, _, dv, av)| (dv, av))
+        .collect();
+    let native_protag = is_ped_native_protag(base, rvas, ped);
+    let skin_var = match choose_strip_skin_var(native_skin_var, &tone_pieces) {
+        0 if !native_protag => ENGINE_FALLBACK_SKIN_VAR,
+        chosen => chosen,
+    };
     let mut kept_items = Vec::<(u32, u32)>::with_capacity(kept_raw.len());
     let mut kept_item_cats = Vec::<u32>::with_capacity(kept_raw.len());
+    let mut retoned_detail = false;
     for (item_hash, cat_hash, desired_var, asset_var) in kept_raw {
         let is_core_body = (rvas.metaped_cat_bodyuppers != 0 && cat_hash == rvas.metaped_cat_bodyuppers)
             || (rvas.metaped_cat_bodylowers != 0 && cat_hash == rvas.metaped_cat_bodylowers);
@@ -51942,14 +53179,23 @@ fn strip_ped_clothes_dynamic_internal(
                 }
                 continue;
             }
-            kept_items.push((item_hash, valid_var));
+            let mut final_var = valid_var;
+            if !native_protag
+                && is_pure_detail_overlay_cat(rvas, cat_hash)
+                && should_retone_detail_var(valid_var, skin_var, def_var_skin)
+                && metaped_item_supports_var_cat0(base, rvas, item_hash, skin_var)
+                && metaped_item_has_concrete_12b_handle(base, rvas, mp_type, item_hash, skin_var)
+            {
+                final_var = skin_var;
+                retoned_detail = true;
+            }
+            kept_items.push((item_hash, final_var));
             kept_item_cats.push(cat_hash);
             if !kept_cats.contains(&cat_hash) {
                 kept_cats.push(cat_hash);
             }
         }
     }
-    let native_protag = is_ped_native_protag(base, rvas, ped);
     let base_cats_configured = rvas.metaped_cat_bodyuppers != 0 && rvas.metaped_cat_bodylowers != 0;
     if !metaped_strip_safe_for_ped(
         native_protag,
@@ -52115,7 +53361,7 @@ fn strip_ped_clothes_dynamic_internal(
         }
     }
 
-    let added_details = collect_missing_pure_detail_items(
+    let mut added_details = collect_missing_pure_detail_items(
         base,
         rvas,
         mp_type,
@@ -52124,6 +53370,40 @@ fn strip_ped_clothes_dynamic_internal(
         skin_var,
         &kept_cats,
     );
+    let like_npc = strips_like_npc(base, rvas, ped);
+    if like_npc {
+        let model = shown_ped_model(base, rvas, ped);
+        let number = strip_npc_number(ped, model);
+        let usual_pieces = added_details.clone();
+        link_strip_piece_layers(base, rvas);
+        if is_female {
+            install_halo_slot5_hooks(base);
+        }
+        let is_old = is_female && has_outfit_age(base, rvas, mp_type, mp_data, AGE_OLD);
+        let build = strip_build(base, rvas, ped, body_item_hashes[1]);
+        give_next_piece_shape(base, rvas, is_female, skin_var, number, build, is_old, &mut added_details);
+        let own_skin = give_pieces_own_skin(base, rvas, &kept_items, &kept_item_cats, skin_var, &mut added_details);
+        if !is_female && !added_details.is_empty() {
+            // The piece gets the twins of his lower-body colour layers (see `piece_twin_layers`).
+            let ready = crate::skin_match::engine(base, rvas.fn_metaped_lookup_item)
+                .is_some_and(|e| crate::skin_match::piece_twins(&e).is_ok());
+            remember_piece_twins(ped, ready);
+        }
+        if !is_female && !own_skin && added_details != usual_pieces {
+            // This shape comes in one tone only, so without his own skin the toned piece fits better.
+            added_details = usual_pieces;
+            give_pieces_own_skin(base, rvas, &kept_items, &kept_item_cats, skin_var, &mut added_details);
+        }
+        if is_female && !kept_item_cats.contains(&HALO_CAT) {
+            let halos = loaded_halos(base, rvas);
+            if let Some(halo) = pick_halo(&halos, number) {
+                added_details.push((halo.item, halo.var));
+            }
+        }
+        if let Some(hair) = pubic_hair_for_npc(base, rvas, is_female, number, &kept_item_cats) {
+            added_details.push((hair, 0x44e2_1c90));
+        }
+    }
     let first_added_detail = added_details.first().map(|&(ih, _)| ih).unwrap_or(0);
 
     // Primary path (`v3.3.8` #38): Compose a fresh native `kind = 3` bare outfit containing ALL
@@ -52139,6 +53419,7 @@ fn strip_ped_clothes_dynamic_internal(
         && (!cats.is_empty()
             || !added_details.is_empty()
             || has_hidden_detail_wear
+            || retoned_detail
             || forced_protag_detail)
     {
         let mut all_items = kept_items;
@@ -52167,8 +53448,18 @@ fn strip_ped_clothes_dynamic_internal(
             } else if first_added_detail != 0 {
                 DIAG_STRIP_NPC_DETAIL_QUEUED.fetch_add(1, Ordering::Relaxed);
             }
-            return (cats.len().max(usize::from(has_hidden_detail_wear)), eff_detail);
+            return (
+                cats.len()
+                    .max(usize::from(has_hidden_detail_wear || retoned_detail)),
+                eff_detail,
+            );
         }
+    }
+
+    // With a working composer a failure here is temporary. The fallback below would undress the NPC
+    // and leave holes, because the engine ignores its detail overlays, so keep the NPC as it is.
+    if like_npc && has_metaped_composer_rvas(rvas) {
+        return (0, 0);
     }
 
     // Legacy fallback when composer RVAs are unavailable (custom/older `rvas.json`).
@@ -52223,6 +53514,9 @@ pub fn metaped_detail_scan_snapshot() -> Vec<(u32, u32, u32, u32)> {
         .map(|g| g.clone())
         .unwrap_or_default()
 }
+
+/// Most detail items kept from the catalogs: the game has well over the 128 once kept here.
+const MAX_DETAIL_CATALOG_ITEMS: usize = 4096;
 
 /// Dynamically refreshed scan of `g_metaped_item_catalogs` (`stride 0x30`, `+0x0c` count `<= 65536`,
 /// `+0x10` items_ptr `stride 0x58`: `+0x00=item_hash`, `+0x04=parent`, `+0x10=vars_ptr`, `+0x18=cat_hash`).
@@ -52300,7 +53594,7 @@ fn scan_metaped_detail_catalog_once(base: u64, rvas: &RvaTable) -> usize {
                     "[METAPED_DETAIL_SCAN] mp_type={mp_type} item=0x{item_hash:08x} cat=0x{cat_hash:08x} parent=0x{parent_hash:08x} var0=0x{var0:08x}"
                 ));
             }
-            if found.len() >= 128 {
+            if found.len() >= MAX_DETAIL_CATALOG_ITEMS {
                 break;
             }
         }
@@ -121482,6 +122776,161 @@ mod tests {
     }
 
     #[test]
+    fn strip_piece_options_skip_templates() {
+        let rows = [(0x30aa_0000, 0x1), (0x5ba5_864b, 0x2), (0x1, 0x2), (0x20bb_0000, 0x1), (0x2, 0)];
+        let lowers = build_piece_options('L', 0x5ba5_864b, &rows, |item| {
+            if item == 0x5ba5_864b { vec![(7, 1), (8, 2)] } else { vec![(7, 1)] }
+        });
+        let codes: Vec<&str> = lowers.iter().map(|o| o.code.as_str()).collect();
+        assert_eq!(codes, ["L:5ba5v1", "L:5ba5v2", "L:20bbv1", "L:30aav1"], "templates are skipped");
+        assert_eq!(only_item(lowers.clone(), 0x5ba5_864b).len(), 2);
+        assert_eq!(only_item(lowers.clone(), 0x77).len(), 4, "falls back to what is loaded");
+    }
+
+    #[test]
+    fn strip_male_npc_shapes_come_once_each() {
+        let rows = [0x0e67_5c06, 0x91a0_aa3b, 0xf0b4_20a0, 0x1d30_f999].map(|item| (item, 0x1));
+        let options = build_piece_options('G', 0x7d49_e472, &rows, |item| {
+            if item == METAPED_MALE_TONED_PIECE { vec![(5, 1)] } else { vec![(7, 2), (8, 3)] }
+        });
+        let codes = |o: &[PieceOption]| o.iter().map(|o| o.code.clone()).collect::<Vec<_>>();
+        assert_eq!(codes(&male_npc_shapes(&options)), ["G:91a0v1", "G:f0b4v2", "G:f0b4v3"]);
+        let no_lead: Vec<PieceOption> =
+            options.into_iter().filter(|o| o.item != 0xf0b4_20a0).collect();
+        assert_eq!(codes(&male_npc_shapes(&no_lead)), ["G:91a0v1", "G:0e67v2", "G:0e67v3"]);
+    }
+
+    #[test]
+    fn strip_skin_layer_lists_are_joined_once_each() {
+        let l = |ids: &[u32], op: &[u32]| (ids.to_vec(), op.to_vec());
+        assert_eq!(merge_skin_layer_lists(&[l(&[1, 2], &[10, 20])]), None, "one list is copied as it is");
+        assert_eq!(
+            merge_skin_layer_lists(&[l(&[1, 2], &[10, 20]), l(&[2, 3], &[30, 40]), l(&[4], &[])]),
+            Some((vec![1, 2, 3, 4], vec![10, 20, 40, 100]))
+        );
+        let many: Vec<u32> = (1..=100).collect();
+        let more: Vec<u32> = (101..=200).collect();
+        let (ids, op) = merge_skin_layer_lists(&[l(&many, &many), l(&more, &more)]).unwrap();
+        assert_eq!((ids.len(), op.len()), (128, 128));
+    }
+
+    #[test]
+    fn strip_detail_state_of_a_replaced_ped_counts_as_gone() {
+        let wearers = [(7u32, 0x100u32, 0xabcu64)];
+        assert!(!is_wearer_gone(&wearers, 7, (0x100, 0xabc)));
+        assert!(is_wearer_gone(&wearers, 7, (0x101, 0xabc)), "another ped of the same model");
+        assert!(is_wearer_gone(&wearers, 7, (0x100, 0xabd)));
+        assert!(!is_wearer_gone(&wearers, 8, (0, 0)), "nothing is known about this state");
+    }
+
+    #[test]
+    fn strip_treats_the_player_like_an_npc_unless_jason_or_lucia() {
+        let protags = [0x6b13, 0xfbf1];
+        assert!(gets_npc_pieces(false, None, protags), "NPC, or the player turned into one");
+        assert!(!gets_npc_pieces(true, None, protags), "Jason or Lucia");
+        assert!(gets_npc_pieces(false, Some(0x9546), protags), "wears the look of an NPC");
+        for look in [0, 0x6b13, 0xfbf1] {
+            assert!(!gets_npc_pieces(false, Some(look), protags), "wears {look:x}");
+        }
+    }
+
+    #[test]
+    fn strip_build_follows_the_presets() {
+        for (fat, belly, muscle, name) in [
+            (-0.55, 0.0, 0.0, "THIN"), (-0.30, 0.0, 0.0, "SLIM"), (0.0, 0.0, 0.0, "MID"),
+            (0.35, 0.18, 0.0, "CHUB"), (0.65, 0.25, 0.0, "FAT"), (0.0, 0.0, 0.8, "MUSC"),
+            (0.15, 0.50, 0.0, "CHUB"), (0.80, 0.70, 0.0, "FAT"),
+        ] {
+            assert_eq!(strip_build_label(fat, belly, muscle), name, "{fat} {belly} {muscle}");
+        }
+        let shapes = ["THIN", "SLIM", "MID", "CHUB", "FAT", "XXL", "MUSC", ""];
+        assert_eq!(
+            shapes.map(|b| lower_shape_for_build(b, false)),
+            [Some("v2"), Some("v2"), Some("v2"), Some("v3"), Some("v4"), Some("v4"), Some("v2"), None]
+        );
+        assert_eq!(
+            shapes.map(|b| lower_shape_for_build(b, true)),
+            ["v3", "v3", "v3", "v3", "v4", "v4", "v3", "v3"].map(Some)
+        );
+    }
+
+    #[test]
+    fn strip_skin_halo_takes_turns_and_leaves_the_club_its_own() {
+        let halo = |item: u32| PieceOption { item, var: 7, code: format!("R:{:04x}", item >> 16) };
+        let all: Vec<PieceOption> = HALO_ITEMS.into_iter().map(halo).collect();
+        let pick = |halos: &[PieceOption], n| pick_halo(halos, n).map(|h| h.code.clone());
+        let turns: Vec<String> = (0..6).filter_map(|n| pick(&all, n)).collect();
+        assert_eq!(turns, ["R:9df0", "R:9df0", "R:7998", "R:7998", "R:9df0", "R:9df0"]);
+        assert_eq!(pick(&all[..1], 3).as_deref(), Some("R:9df0"));
+        assert_eq!(pick(&all[1..3], 2), None, "only club halos");
+        assert_eq!(pick(&[], 5), None);
+    }
+
+    #[test]
+    fn strip_skin_tone_selection_and_retone_rules() {
+        let base_var = joaat_lower_const(b"base");
+        for (i, &vh) in KNOWN_METAPED_SKIN_VARS.iter().enumerate() {
+            assert_eq!(vh, joaat_lower_const(format!("sc{i:02}").as_bytes()));
+            assert_eq!(metaped_skin_tone_index(vh), Some(i));
+        }
+        let sc = KNOWN_METAPED_SKIN_VARS;
+        assert_eq!(metaped_skin_tone_index(0), None);
+        assert_eq!(metaped_skin_tone_index(base_var), None);
+
+        // A recognised engine answer wins; otherwise the majority of the body pieces decides.
+        assert_eq!(choose_strip_skin_var(sc[1], &[(0, sc[4]), (0, sc[4])]), sc[1]);
+        let pieces = [(0, sc[2]), (sc[4], 0), (base_var, sc[4]), (0, base_var)];
+        for native in [0, base_var, 0x1234_5678] {
+            assert_eq!(choose_strip_skin_var(native, &pieces), sc[4]);
+            assert_eq!(choose_strip_skin_var(native, &[(0, base_var)]), native);
+        }
+
+        assert!(should_retone_detail_var(base_var, sc[4], base_var));
+        assert!(should_retone_detail_var(0, sc[4], base_var));
+        assert!(should_retone_detail_var(sc[0], sc[4], base_var));
+        assert!(!should_retone_detail_var(sc[4], sc[4], base_var));
+        assert!(!should_retone_detail_var(0x1234_5678, sc[4], base_var));
+        assert!(!should_retone_detail_var(sc[0], base_var, base_var));
+        assert_eq!(ENGINE_FALLBACK_SKIN_VAR, sc[1]);
+    }
+
+    /// Runs the real detail picker against stand-in catalog functions: `ITEM_A` carries `sc04` only
+    /// in catalog `1` (which `add_item` refuses), `ITEM_B` carries `sc04` in catalog `0`, and
+    /// `ITEM_C` has `sc03` and `"base"` but no `sc04`.
+    #[test]
+    fn strip_detail_picker_prefers_usable_exact_tone() {
+        const CAT: u32 = 0x0000_0c01;
+        const ITEM_A: u32 = 0x0000_00a1;
+        const ITEM_B: u32 = 0x0000_00b1;
+        const ITEM_C: u32 = 0x0000_00c1;
+        const SC03: u32 = KNOWN_METAPED_SKIN_VARS[3];
+        const SC04: u32 = KNOWN_METAPED_SKIN_VARS[4];
+        const BASE_VAR: u32 = 0x44e2_1c90;
+        static INFO: [u32; 8] = [0, 0, 0, 0, 0, 0, CAT, 0];
+        extern "system" fn lookup(_catalog: u8, _item: u32) -> u64 {
+            INFO.as_ptr() as u64
+        }
+        extern "system" fn validate(catalog: u8, item: u32, var: u32) -> u8 {
+            u8::from(matches!(
+                (catalog, item, var),
+                (1, ITEM_A, SC04) | (0, ITEM_A, BASE_VAR) | (0, ITEM_B, SC04) | (0, ITEM_C, SC03 | BASE_VAR)
+            ))
+        }
+        let pick = |npc_root: u32, nipples_f: u32| {
+            let mut r = RvaTable::default();
+            r.metaped_cat_bodynipples = CAT;
+            r.metaped_default_var_hash = BASE_VAR;
+            r.metaped_body_nipples_npc_root = npc_root;
+            r.metaped_body_nipples_f = nipples_f;
+            r.fn_metaped_lookup_item = lookup as *const () as u64;
+            r.fn_metaped_validate_item_var = validate as *const () as u64;
+            collect_missing_pure_detail_items(0, &r, 1, true, false, SC04, &[])
+        };
+        assert_eq!(pick(ITEM_A, ITEM_B), vec![(ITEM_B, SC04)]);
+        assert_eq!(pick(0, ITEM_C), vec![(ITEM_C, BASE_VAR)]);
+    }
+
+    #[test]
     fn v339_schema_v51_issue38_skin_tone_outfit_tags_and_restore_snap() {
         // 1. Skin-tone var classification & body-asset fallback priority (`#882` Root Cause B):
         assert!(is_known_metaped_skin_var(0xe9f4_717c));
@@ -121586,7 +123035,8 @@ mod tests {
         assert_eq!(composed_lod_step_down(40, 0x01), None);
         assert_eq!(compute_composed_strip_cache_cap(0), 48);
         assert_eq!(compute_composed_strip_cache_cap(64), 32);
-        assert_eq!(compute_composed_strip_cache_cap(256), 48);
+        assert_eq!(compute_composed_strip_cache_cap(192), 96);
+        assert_eq!(compute_composed_strip_cache_cap(256), 96);
 
         // 3. `#44` head-bone anti-shrink floor: preserves `0.0` FP head-hide & dismemberment and `>= 0.98`,
         //    floors `(0.05..0.98)` counter-shrink back to `1.0`!
