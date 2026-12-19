@@ -1003,6 +1003,9 @@ struct TextRasterizer {
     /// While a right-to-left region is being drawn (see [`MenyooRenderer::begin_rtl_mirror`]), text is
     /// held here and drawn mirrored once the region's shapes are flipped.
     mirror_deferred: Option<Vec<DeferredText>>,
+    /// Rows that really hold ink for a string (see [`TextRasterizer::ink_rows`]), keyed by text,
+    /// style, physical size, weight and custom-font generation.
+    ink_cache: HashMap<(String, u8, i32, bool, u64), (i32, i32)>,
     #[cfg(test)]
     glyph_cache_hits: u64,
     #[cfg(test)]
@@ -1118,6 +1121,7 @@ impl TextRasterizer {
             custom_font_face: None,
             custom_font_supported_scripts: 0,
             mirror_deferred: None,
+            ink_cache: HashMap::new(),
             #[cfg(test)]
             glyph_cache_hits: 0,
             #[cfg(test)]
@@ -1697,6 +1701,78 @@ impl TextRasterizer {
         outline: Option<(Rgba, i32)>,
     ) -> i32 {
         self.draw_inner(canvas, text, x, y, style, px_h, bold, color, outline, false)
+    }
+
+    /// The first and last rows that hold ink when `text` is drawn at `y`, as `(top, bottom)` logical
+    /// pixels from `y` (`bottom` is one past the last row). The line height that `measure` gives is
+    /// the main font's; letters that Windows takes from another font (Persian and Arabic in a
+    /// title font that lacks them) can reach above and below it, and only the drawn ink shows that.
+    fn ink_rows(&mut self, text: &str, style: MenuFont, px_h: i32, bold: bool) -> Option<(i32, i32)> {
+        if self.hdc.is_invalid() || self.bits.is_null() || text.trim().is_empty() {
+            return None;
+        }
+        let s = self.dpi_scale;
+        let phys_px_h = if (s - 1.0).abs() < 0.001 {
+            px_h
+        } else {
+            ((px_h as f32) * s).round().max(1.0) as i32
+        };
+        let key = (text.to_owned(), style as u8, phys_px_h, bold, self.custom_font_gen);
+        if let Some(&hit) = self.ink_cache.get(&key) {
+            return Some(hit);
+        }
+        let f = self.font_for_scripts(style, phys_px_h, bold, required_script_mask(text));
+        let mut wide: Vec<u16> = if matches!(style, MenuFont::Caps) {
+            crate::i18n::to_ui_uppercase(text).encode_utf16().collect()
+        } else {
+            text.encode_utf16().collect()
+        };
+        let mut sz = SIZE::default();
+        // SAFETY: private offscreen DC and DIB section sized `TEXT_SCRATCH_W x TEXT_SCRATCH_H`;
+        // every row read below lies inside the cleared `bw x bh` corner.
+        let (first, last, extra) = unsafe {
+            let old = SelectObject(self.hdc, f.into());
+            let _ = GetTextExtentPoint32W(self.hdc, &wide, &mut sz);
+            // Room above and below the line box for letters that reach past it.
+            let extra = (sz.cy / 2).max(4);
+            let bw = ((sz.cx + 16).max(1) as usize).min(TEXT_SCRATCH_W);
+            let bh = ((sz.cy + extra * 2 + 8).max(1) as usize).min(TEXT_SCRATCH_H);
+            for row in 0..bh {
+                std::ptr::write_bytes(self.bits.add(row * TEXT_SCRATCH_W), 0, bw);
+            }
+            let mut rc = RECT {
+                left: 4,
+                top: extra,
+                right: bw as i32,
+                bottom: bh as i32,
+            };
+            SetTextColor(self.hdc, COLORREF(0x00FF_FFFF));
+            let reading = if crate::i18n::starts_rtl(text) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
+            DrawTextW(
+                self.hdc,
+                &mut wide,
+                &mut rc,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | reading,
+            );
+            SelectObject(self.hdc, old);
+            let mut first: Option<usize> = None;
+            let mut last = 0usize;
+            for row in 0..bh {
+                let off = row * TEXT_SCRATCH_W;
+                if (0..bw).any(|col| *self.bits.add(off + col) & 0x00FF_FFFF != 0) {
+                    first.get_or_insert(row);
+                    last = row;
+                }
+            }
+            (first?, last, extra)
+        };
+        let to_logical = |v: i32| if (s - 1.0).abs() < 0.001 { v } else { ((v as f32) / s).round() as i32 };
+        let rows = (to_logical(first as i32 - extra), to_logical(last as i32 + 1 - extra));
+        if self.ink_cache.len() >= 128 {
+            self.ink_cache.clear();
+        }
+        self.ink_cache.insert(key, rows);
+        Some(rows)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2776,8 +2852,15 @@ impl Canvas {
 
     /// Crisp checkmark (`TICKOL::TICK`) drawn with thick anti-aliased segments.
     pub fn draw_tick(&mut self, cx: f32, cy: f32, size: f32, c: Rgba) {
-        self.draw_line(cx - size * 0.55, cy + size * 0.05, cx - size * 0.12, cy + size * 0.48, 2.5, c);
-        self.draw_line(cx - size * 0.12, cy + size * 0.48, cx + size * 0.60, cy - size * 0.42, 2.5, c);
+        self.draw_tick_facing(cx, cy, size, c, false);
+    }
+
+    /// [`Self::draw_tick`], drawn the other way round when `pre_mirrored`: inside a right-to-left
+    /// region the shapes are flipped afterwards, so a tick drawn reversed ends up the right way.
+    pub fn draw_tick_facing(&mut self, cx: f32, cy: f32, size: f32, c: Rgba, pre_mirrored: bool) {
+        let d = if pre_mirrored { -1.0 } else { 1.0 };
+        self.draw_line(cx - d * size * 0.55, cy + size * 0.05, cx - d * size * 0.12, cy + size * 0.48, 2.5, c);
+        self.draw_line(cx - d * size * 0.12, cy + size * 0.48, cx + d * size * 0.60, cy - size * 0.42, 2.5, c);
     }
 
     pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, c: Rgba) {
@@ -5170,7 +5253,10 @@ impl MenyooRenderer {
                 cfg.titlebox,
                 cfg.gradients,
             );
-            let (search_bx, _, _, _) = state.header_search_button_rect_for(visible_rows);
+            // Layout below works in left-to-right header coordinates; in a right-to-left language
+            // the search button sits mirrored on the left, so its place is mirrored back here.
+            let (search_bx, _, search_bw, _) = state.header_search_button_rect_for(visible_rows);
+            let search_bx = rtl_panel_x(menu_x, menu_w, search_bx, search_bw);
             let breadcrumb_opt = state.breadcrumb_trail();
             if let Some(img) = self
                 .custom_header
@@ -5196,18 +5282,48 @@ impl MenyooRenderer {
                     self.canvas
                         .draw_titlebox_glare(menu_x, hy, menu_w, banner_h, phase);
                 }
-                let title_lay = layout_header_title_scaled(
-                    &mut self.text,
-                    &title,
-                    cfg.font_title,
-                    menu_x,
-                    menu_w,
-                    cfg.centre_title,
-                    search_bx,
-                    false,
-                    cfg.menu_scale,
-                );
-                let ty = hy + (banner_h - title_lay.th) / 2 + if breadcrumb_opt.is_some() { -5 } else { 3 };
+                let (title_lay, ty) = if crate::i18n::starts_rtl(&title) {
+                    // Room between the top of the banner and the breadcrumb line below the title.
+                    let area_top = hy + 4;
+                    let area_bottom = match breadcrumb_opt {
+                        Some(ref crumb) => {
+                            let (_, ch) = self.text.measure(crumb, MenuFont::Arial, 11, true);
+                            hy + banner_h - ch - 5 - 3
+                        }
+                        None => hy + banner_h - 4,
+                    };
+                    // Leave room for the 2 px outline on each side.
+                    let room = (area_bottom - area_top - 4).max(12);
+                    let (mut lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                        &mut self.text,
+                        &title,
+                        cfg.font_title,
+                        menu_x,
+                        menu_w,
+                        cfg.centre_title,
+                        search_bx,
+                        false,
+                        cfg.menu_scale,
+                        room,
+                    );
+                    lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
+                    let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
+                    (lay, ty)
+                } else {
+                    let lay = layout_header_title_scaled(
+                        &mut self.text,
+                        &title,
+                        cfg.font_title,
+                        menu_x,
+                        menu_w,
+                        cfg.centre_title,
+                        search_bx,
+                        false,
+                        cfg.menu_scale,
+                    );
+                    let ty = hy + (banner_h - lay.th) / 2 + if breadcrumb_opt.is_some() { -5 } else { 3 };
+                    (lay, ty)
+                };
                 let outline = if cfg.titletext.r > 240 && cfg.titletext.g > 240 && cfg.titletext.b > 240 {
                     Some((Rgba::new(0, 0, 0, 235), if title_lay.px >= 34 { 2 } else { 1 }))
                 } else {
@@ -5246,6 +5362,7 @@ impl MenyooRenderer {
                 } else {
                     menu_x + 10
                 };
+                let cx = rtl_panel_x(menu_x, menu_w, cx, cw);
                 if has_custom_header {
                     let pill_w = cw + 16;
                     let pill_h = (ch + 4).max(16);
@@ -5509,7 +5626,8 @@ impl MenyooRenderer {
                 }
                 ItemRight::Tick(active) => {
                     if *active {
-                        self.canvas.draw_tick(
+                        let pre_mirrored = self.text.mirror_deferred.is_some();
+                        self.canvas.draw_tick_facing(
                             (right_edge - 12) as f32,
                             cy,
                             9.5,
@@ -5518,6 +5636,7 @@ impl MenyooRenderer {
                             } else {
                                 cfg.optiontext
                             },
+                            pre_mirrored,
                         );
                     }
                 }
@@ -5594,11 +5713,11 @@ impl MenyooRenderer {
         if has_custom_header {
             let credit = "MENYOO DX12";
             let credit_px = (m.font_footer_px - 1).clamp(11, 15);
-            let (_, ch) = self.text.measure(credit, MenuFont::Arial, credit_px, true);
+            let (crw, ch) = self.text.measure(credit, MenuFont::Arial, credit_px, true);
             self.text.draw(
                 &mut self.canvas,
                 credit,
-                menu_x + 12,
+                rtl_panel_x(menu_x, menu_w, menu_x + 12, crw),
                 footer_y + (footer_h - ch) / 2,
                 MenuFont::Arial,
                 credit_px,
@@ -5625,7 +5744,7 @@ impl MenyooRenderer {
         self.text.draw(
             &mut self.canvas,
             &count_str,
-            menu_x + menu_w - cw - 8,
+            rtl_panel_x(menu_x, menu_w, menu_x + menu_w - cw - 8, cw),
             footer_y + (footer_h - ch) / 2,
             MenuFont::Arial,
             m.font_footer_px,
@@ -5952,7 +6071,10 @@ impl MenyooRenderer {
             }
         });
 
-        let (search_bx, _, _, _) = state.header_search_button_rect_for(visible_rows);
+        // Left-to-right header coordinates (the search button is mirrored to the left in a
+        // right-to-left language, so its place is mirrored back for the layout below).
+        let (search_bx, _, search_bw, _) = state.header_search_button_rect_for(visible_rows);
+        let search_bx = rtl_panel_x(menu_x, menu_w, search_bx, search_bw);
         let title_right_limit = search_bx - 10;
 
         if !has_custom_header {
@@ -5965,19 +6087,50 @@ impl MenyooRenderer {
             // so long titles NEVER collide with the top-right Magnifying Glass Search Button).
             let raw_title = state.current_title();
             let title = crate::i18n::tr(&raw_title);
-            let title_lay = layout_header_title_scaled(
-                &mut self.text,
-                &title,
-                cfg.font_title,
-                menu_x,
-                menu_w,
-                cfg.centre_title,
-                search_bx,
-                true,
-                cfg.menu_scale,
-            );
-            let title_shift_y = if breadcrumb_line.is_some() { -6 } else { 2 };
-            let ty = header_y + (banner_h - title_lay.th) / 2 + title_shift_y;
+            let (title_lay, ty) = if crate::i18n::starts_rtl(&title) {
+                // Room between the top of the banner and the breadcrumb pill below the title.
+                let area_top = header_y + 4;
+                let area_bottom = match breadcrumb_line {
+                    Some(ref crumb) => {
+                        let (_, sh) = self.text.measure(crumb, MenuFont::Arial, 11, true);
+                        let pill_h = (sh + 4).max(16);
+                        header_y + banner_h - pill_h - 6 - 3
+                    }
+                    None => header_y + banner_h - 4,
+                };
+                // Leave room for the 2 px outline on each side.
+                let room = (area_bottom - area_top - 4).max(12);
+                let (mut lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                    &mut self.text,
+                    &title,
+                    cfg.font_title,
+                    menu_x,
+                    menu_w,
+                    cfg.centre_title,
+                    search_bx,
+                    true,
+                    cfg.menu_scale,
+                    room,
+                );
+                lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
+                let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
+                (lay, ty)
+            } else {
+                let lay = layout_header_title_scaled(
+                    &mut self.text,
+                    &title,
+                    cfg.font_title,
+                    menu_x,
+                    menu_w,
+                    cfg.centre_title,
+                    search_bx,
+                    true,
+                    cfg.menu_scale,
+                );
+                let title_shift_y = if breadcrumb_line.is_some() { -6 } else { 2 };
+                let ty = header_y + (banner_h - lay.th) / 2 + title_shift_y;
+                (lay, ty)
+            };
             let head_luma = 0.5 * (color_luma(pal.head_top) + color_luma(pal.head_bot));
             let title_outline = if color_luma(cfg.titletext) > 160.0 {
                 Some((Rgba::new(4, 14, 26, 235), if title_lay.px >= 34 { 2 } else { 1 }))
@@ -6019,6 +6172,7 @@ impl MenyooRenderer {
                     .min(title_right_limit - pill_w)
                     .max(menu_x + 14)
             };
+            let px = rtl_panel_x(menu_x, menu_w, px, pill_w);
             let py = header_y + banner_h - pill_h - 6;
             let pill_alpha = if has_custom_header { 200 } else { 155 };
             self.canvas.fill_rounded_rect(
@@ -6338,7 +6492,8 @@ impl MenyooRenderer {
                         } else {
                             Rgba::new(16, 208, 128, 255)
                         };
-                        self.canvas.draw_tick((right_edge - 10) as f32, cy, 8.5, tick_col);
+                        let pre_mirrored = self.text.mirror_deferred.is_some();
+                        self.canvas.draw_tick_facing((right_edge - 10) as f32, cy, 8.5, tick_col, pre_mirrored);
                     }
                 }
                 ItemRight::Slider { text, adjustable } => {
@@ -7573,6 +7728,8 @@ impl MenyooRenderer {
                 .fill_rect(bar_x, bar_y, total_w, bar_h, Rgba::new(0, 0, 0, 108));
         }
 
+        // Right-to-left languages read the bar from the right: each label, then its button.
+        let rtl_bar = self.begin_rtl_mirror();
         let mut cx = bar_x + 12;
         for (lbl, badge) in pairs {
             let tr_lbl = crate::i18n::tr(lbl);
@@ -7649,6 +7806,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_bar, bar_x, bar_y, total_w, bar_h);
     }
 
     /// Cheeky Session Status Counter HUD badge (opt-in inside Misc -> Studio Presets!).
@@ -11068,6 +11226,9 @@ impl MenyooRenderer {
                 CANVAS_H as i32,
                 Rgba::new(2, 5, 12, 135),
             );
+            // Right-to-left languages mirror the box: title and icon on the right, typing from
+            // the right edge of the input field.
+            let rtl_box = self.begin_rtl_mirror();
             self.canvas
                 .draw_soft_shadow(mx, my, mw, mh, r, 0, 14, 24.0, 190);
             self.canvas
@@ -11202,12 +11363,14 @@ impl MenyooRenderer {
 
             self.canvas
                 .stroke_rounded_rect(mx, my, mw, mh, r, r, r, r, 1.5, pal.border);
+            self.end_rtl_mirror(rtl_box, mx, my, mw, mh);
             return;
         }
 
         // Soft fullscreen scrim so modal pops clearly
         self.canvas.fill_rect(0, 0, cw, CANVAS_H as i32, Rgba::new(0, 0, 0, 110));
         self.canvas.fill_rect(mx - 4, my - 4, mw + 8, mh + 8, Rgba::new(0, 0, 0, 200));
+        let rtl_box = self.begin_rtl_mirror();
         self.canvas.fill_rect(mx, my, mw, mh, Rgba::new(12, 14, 22, 246));
         self.canvas.fill_gradient_nav(mx, my, mw, 42, cfg.titlebox, cfg.gradients);
         self.canvas.fill_rect(mx, my, mw, 3, cfg.accent);
@@ -11279,6 +11442,7 @@ impl MenyooRenderer {
             cfg.accent,
             None,
         );
+        self.end_rtl_mirror(rtl_box, mx, my, mw, mh);
     }
 
     fn draw_crosshair(&mut self, style: usize, accent: Rgba) {
@@ -11568,6 +11732,17 @@ fn compute_modern_footer_layout(
     } else {
         None
     };
+
+    // Right-to-left languages mirror the footer: the counter on the left, the key badge on the right.
+    let badge_x = rtl_panel_x(menu_x, menu_w, badge_x, badge_w);
+    let count_x = rtl_panel_x(menu_x, menu_w, count_x, count_w);
+    let scroll_arrows_cx = scroll_arrows_cx.map(|cx| {
+        if crate::i18n::is_rtl() {
+            (menu_x + menu_x + menu_w) as f32 - cx
+        } else {
+            cx
+        }
+    });
 
     ModernFooterLayout {
         badge_text,
@@ -12087,6 +12262,94 @@ fn layout_header_title_scaled(
     }
 }
 
+/// Lays out a header title written right to left (Persian, Arabic...). Such a title is drawn with
+/// the letters Windows takes from another font, which reach well above and below the Latin title
+/// font, so its size comes from the room it really has: the largest size, one step at a time from
+/// the size of a short title, whose drawn letters fit `max_ink_h` rows and the free width. Short
+/// and long titles so get one size, and none touches the breadcrumb below it. Returns the layout,
+/// in left-to-right header coordinates, and the rows of ink as `(top, bottom)` from the draw `y`.
+#[allow(clippy::too_many_arguments)]
+fn layout_rtl_header_title(
+    text_rast: &mut TextRasterizer,
+    title: &str,
+    font: MenuFont,
+    menu_x: i32,
+    menu_w: i32,
+    centre: bool,
+    search_btn_x: i32,
+    is_modern: bool,
+    menu_scale: f32,
+    max_ink_h: i32,
+) -> (HeaderTitleLayout, (i32, i32)) {
+    let scale = if menu_scale.is_finite() {
+        menu_scale.clamp(0.75, 1.40)
+    } else {
+        1.0
+    };
+    let left_pad = if is_modern {
+        if centre { 14 } else { 16 }
+    } else {
+        12
+    };
+    let title_right_limit = (search_btn_x - 10).min(menu_x + menu_w - 54);
+    let max_title_w = (title_right_limit - (menu_x + left_pad)).max(80);
+    let start_px = if is_modern { 42 } else { 41 };
+    let mut title_px = (((start_px as f32) * scale).round() as i32).clamp(16, 56);
+    let fits = |text_rast: &mut TextRasterizer, px: i32| -> (bool, i32, i32, (i32, i32)) {
+        let (w, h) = text_rast.measure(title, font, px, true);
+        let ink = text_rast.ink_rows(title, font, px, true).unwrap_or((0, h));
+        (w <= max_title_w && ink.1 - ink.0 <= max_ink_h, w, h, ink)
+    };
+    let (mut ok, mut tw, mut th, mut ink) = fits(text_rast, title_px);
+    while !ok && title_px > 14 {
+        title_px -= 1;
+        (ok, tw, th, ink) = fits(text_rast, title_px);
+    }
+    let text = if tw > max_title_w {
+        let fitted = fit_text_ellipsis(text_rast, title, font, title_px, true, max_title_w);
+        let (nw, nh) = text_rast.measure(&fitted, font, title_px, true);
+        tw = nw;
+        th = nh;
+        ink = text_rast.ink_rows(&fitted, font, title_px, true).unwrap_or((0, nh));
+        fitted
+    } else {
+        title.to_owned()
+    };
+    let tx = if centre {
+        let full_cx = menu_x + (menu_w - tw) / 2;
+        if full_cx >= menu_x + left_pad && full_cx + tw <= search_btn_x - 18 {
+            full_cx
+        } else {
+            let usable_w = (title_right_limit - (menu_x + left_pad)).max(tw);
+            (menu_x + left_pad + (usable_w - tw) / 2)
+                .min(title_right_limit - tw)
+                .max(menu_x + left_pad)
+        }
+    } else {
+        menu_x + if is_modern { 16 } else { 12 }
+    };
+    (
+        HeaderTitleLayout {
+            tx,
+            tw,
+            th,
+            px: title_px,
+            text,
+        },
+        ink,
+    )
+}
+
+/// `x` of a `w`-wide piece of the menu panel `menu_x..menu_x + menu_w`, moved to the mirrored
+/// place while a right-to-left language is active (the search button, the footer counter...).
+fn rtl_panel_x(menu_x: i32, menu_w: i32, x: i32, w: i32) -> i32 {
+    if crate::i18n::is_rtl() {
+        menu_x + menu_x + menu_w - x - w
+    } else {
+        x
+    }
+}
+
 /// Computes the hover `"Ctrl+F"` pill rect clamped strictly inside the header banner bounds.
 fn compute_search_hover_pill_rect(
     bx: i32,
@@ -12197,7 +12460,46 @@ fn wrap_text_max_lines(
             *line = fit_text_ellipsis(text_rast, line, style, px_h, false, max_w);
         }
     }
+    if lines.len() > 1 {
+        balance_bidi_lines(&mut lines, crate::i18n::starts_rtl(text));
+    }
     lines
+}
+
+/// Each wrapped line is drawn on its own, so direction marks that a break cut in two are closed
+/// at the end of the line and opened again at the start of the next: an English or number run
+/// wrapped as `<LRE>SDR / HDR10` + `/ scRGB<PDF>` keeps its order on both lines. A line of a text that
+/// starts right to left, but now starts with English or a number, is kept right to left too.
+fn balance_bidi_lines(lines: &mut [String], text_starts_rtl: bool) {
+    const EMBEDS: [char; 4] = ['\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}'];
+    const ISOLATES: [char; 3] = ['\u{2066}', '\u{2067}', '\u{2068}'];
+    let mut carry: Vec<char> = Vec::new();
+    for line in lines.iter_mut() {
+        let mut stack = carry.clone();
+        for ch in line.chars() {
+            if EMBEDS.contains(&ch) || ISOLATES.contains(&ch) {
+                stack.push(ch);
+            } else if ch == '\u{202C}' {
+                if let Some(at) = stack.iter().rposition(|c| EMBEDS.contains(c)) {
+                    stack.truncate(at);
+                }
+            } else if ch == '\u{2069}'
+                && let Some(at) = stack.iter().rposition(|c| ISOLATES.contains(c))
+            {
+                stack.truncate(at);
+            }
+        }
+        let mut out: String = carry.iter().collect();
+        out.push_str(line);
+        for c in stack.iter().rev() {
+            out.push(if ISOLATES.contains(c) { '\u{2069}' } else { '\u{202C}' });
+        }
+        if text_starts_rtl && !crate::i18n::starts_rtl(&out) {
+            out = format!("\u{202B}{out}\u{202C}");
+        }
+        *line = out;
+        carry = stack;
+    }
 }
 
 /// Word-wraps `text` into at most 2 clean lines fitting within `max_w` pixels,
@@ -12292,6 +12594,23 @@ pub fn write_preview_bmp(canvas: &Canvas, path: &std::path::Path) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_direction_runs_are_closed_and_reopened() {
+        let mut lines = vec![
+            "\u{202B}\u{0631}\u{0632} \u{202A}SDR / HDR10".to_string(),
+            "/ scRGB\u{202C}!\u{202C}".to_string(),
+        ];
+        balance_bidi_lines(&mut lines, true);
+        assert_eq!(lines[0], "\u{202B}\u{0631}\u{0632} \u{202A}SDR / HDR10\u{202C}\u{202C}");
+        assert_eq!(lines[1], "\u{202B}\u{202A}/ scRGB\u{202C}!\u{202C}");
+        let mut lines = vec!["\u{0633}\u{0644}\u{0627}\u{0645}".to_string(), "1080 px".to_string()];
+        balance_bidi_lines(&mut lines, true);
+        assert_eq!(lines[1], "\u{202B}1080 px\u{202C}");
+        let mut lines = vec!["Hello world".to_string(), "again".to_string()];
+        balance_bidi_lines(&mut lines, false);
+        assert_eq!(lines, vec!["Hello world".to_string(), "again".to_string()]);
+    }
 
     #[test]
     fn font_chain_detects_installed_faces_and_falls_back() {

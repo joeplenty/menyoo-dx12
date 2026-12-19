@@ -8142,8 +8142,11 @@ impl MenyooState {
                     | SubmenuId::VehicleTechSystems
                     | SubmenuId::VehicleSpawner
             );
-        crate::render::menu_panel_metrics_ex(&self.cfg, visible_rows, has_shop_banner)
-            .search_button_rect()
+        let m = crate::render::menu_panel_metrics_ex(&self.cfg, visible_rows, has_shop_banner);
+        let (x, y, w, h) = m.search_button_rect();
+        // Right-to-left languages mirror the header: the search button sits on the left.
+        let x = if crate::i18n::is_rtl() { m.menu_x + m.menu_x + m.menu_w - x - w } else { x };
+        (x, y, w, h)
     }
 
     /// Exact header search button rect `(x, y, w, h)` using standard visible-row clamping.
@@ -11380,8 +11383,9 @@ impl MenyooState {
         if self.current_sub == SubmenuId::MainMenu {
             return if self.global_search_active {
                 Some(format!(
-                    "{} > {}",
+                    "{}{}{}",
                     crate::i18n::tr("HOME").to_uppercase(),
+                    breadcrumb_separator(),
                     crate::i18n::tr("SEARCH").to_uppercase()
                 ))
             } else {
@@ -11427,7 +11431,7 @@ impl MenyooState {
         if let Some(fld) = active_folder {
             parts.push(crate::i18n::tr(fld).to_uppercase());
         }
-        Some(parts.join(" > "))
+        Some(parts.join(breadcrumb_separator()))
     }
 
     /// Builds the full item list for the active submenu (1:1 MAFINS MenyooSP structure!).
@@ -33766,4 +33770,11 @@ mod tests {
         assert!(buckme_row.description.chars().count() <= 88);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The arrow between breadcrumb steps. It points from a menu to the one opened inside it: to the
+/// right in left-to-right languages and to the left in right-to-left ones, whose trail starts at
+/// the right (`HOME` on the right, the open menu on the left).
+fn breadcrumb_separator() -> &'static str {
+    if crate::i18n::is_rtl() { " < " } else { " > " }
 }
