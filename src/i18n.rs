@@ -68,6 +68,25 @@ pub fn starts_rtl(text: &str) -> bool {
     false
 }
 
+/// Whether `text` is a left-to-right paragraph by its own first strong character (UAX #9 P2/P3):
+/// a Latin (or other left-to-right) letter or `LRM` comes before any right-to-left one. A text with
+/// no strong character (only numbers or signs) is neither, and follows the menu's direction.
+pub fn starts_ltr(text: &str) -> bool {
+    let mut isolates = 0usize;
+    for c in text.chars() {
+        match c {
+            '\u{2066}' | '\u{2067}' | '\u{2068}' => isolates += 1,
+            '\u{2069}' => isolates = isolates.saturating_sub(1),
+            _ if isolates > 0 => {}
+            c if is_strong_rtl(c) => return false,
+            '\u{200E}' => return true,
+            c if c.is_alphabetic() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Characters of Unicode bidirectional class R or AL (Unicode 15.1): Hebrew, Arabic, Persian,
 /// Syriac, Thaana, N'Ko... letters, `RLM` and `ALM`; and the right-to-left scripts outside the
 /// Basic Multilingual Plane. Digits, signs and combining marks of these scripts are not strong.
@@ -1233,6 +1252,17 @@ pub(crate) fn test_lock() -> I18nTestGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paragraph_direction_by_first_strong_character() {
+        assert!(starts_rtl("سرعت 2x") && !starts_ltr("سرعت 2x"));
+        assert!(starts_ltr("Rainbomizer") && !starts_rtl("Rainbomizer"));
+        assert!(starts_rtl("\u{200F}FOV عمودی") && starts_ltr("\u{200E}٬ abc"));
+        // Numbers and signs alone are neither: they follow the menu's direction.
+        assert!(!starts_ltr("1,000 / 25") && !starts_rtl("1,000 / 25"));
+        // The Arabic comma is not a letter of either direction.
+        assert!(starts_ltr("\u{060C} Xbox"));
+    }
 
     fn make_temp_stuff(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(

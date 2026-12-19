@@ -1003,6 +1003,9 @@ struct TextRasterizer {
     /// While a right-to-left region is being drawn (see [`MenyooRenderer::begin_rtl_mirror`]), text is
     /// held here and drawn mirrored once the region's shapes are flipped.
     mirror_deferred: Option<Vec<DeferredText>>,
+    /// The box `(x, width)` a text held for mirroring is aligned in when it is a left-to-right
+    /// paragraph (see [`DeferredText::ltr_box`]); set around the draw calls that use it.
+    mirror_ltr_box: Option<(i32, i32)>,
     /// Where a string really holds ink (see [`TextRasterizer::ink_box`]), keyed by text, style,
     /// physical size, weight and custom-font generation.
     ink_cache: HashMap<(String, u8, i32, bool, u64), (i32, i32, i32, i32)>,
@@ -1030,6 +1033,10 @@ struct DeferredText {
     color: Rgba,
     outline: Option<(Rgba, i32)>,
     cache_glyph: bool,
+    /// For a left-to-right paragraph (an English label in a right-to-left menu): the box
+    /// `(x, width)` it sits in. Once mirrored it starts at the box's left edge, as a left-to-right
+    /// paragraph does, instead of at its right edge.
+    ltr_box: Option<(i32, i32)>,
 }
 
 // SAFETY: accessed only under the renderer's single mutex.
@@ -1121,6 +1128,7 @@ impl TextRasterizer {
             custom_font_face: None,
             custom_font_supported_scripts: 0,
             mirror_deferred: None,
+            mirror_ltr_box: None,
             ink_cache: HashMap::new(),
             #[cfg(test)]
             glyph_cache_hits: 0,
@@ -1824,6 +1832,7 @@ impl TextRasterizer {
                     color,
                     outline,
                     cache_glyph,
+                    ltr_box: self.mirror_ltr_box,
                 });
             }
             return width;
@@ -4781,7 +4790,10 @@ impl MenyooRenderer {
         let held = self.text.mirror_deferred.take().unwrap_or_default();
         self.canvas.flip_horizontal(x, y, w, h);
         for t in held {
-            let mx = x + x + w - t.x - t.width;
+            let mx = match t.ltr_box {
+                Some((bx, bw)) => x + x + w - (bx + bw),
+                None => x + x + w - t.x - t.width,
+            };
             self.text.draw_inner(
                 &mut self.canvas,
                 &t.text,
@@ -5601,6 +5613,10 @@ impl MenyooRenderer {
             let (lw, lh) = self.text.measure(&label_shown, row_font, opt_px, false);
             let lx = compute_row_text_x(span_left, span_right, lw, cfg.centre_options);
             let ly = ry + (row_h - lh) / 2;
+            // Right-to-left menus: an English label starts at the left of its space (centred labels
+            // stay centred).
+            self.text.mirror_ltr_box = (rtl_rows && !cfg.centre_options && crate::i18n::starts_ltr(&label_shown))
+                .then_some((span_left, span_right - span_left));
             self.text.draw(
                 &mut self.canvas,
                 &label_shown,
@@ -5612,6 +5628,7 @@ impl MenyooRenderer {
                 text_col,
                 None,
             );
+            self.text.mirror_ltr_box = None;
 
             // Right-side indicator (Submenu `"  ~b~>"`, `rankglobe_21x21_colour`, Tick, `< Value >`, Tag).
             let cy = ry as f32 + row_h as f32 * 0.5;
@@ -5795,6 +5812,8 @@ impl MenyooRenderer {
                 .fill_rect(menu_x, desc_y, menu_w, 2, cfg.titlebox);
             // Right-to-left languages: the box is mirrored and its lines right-aligned.
             let rtl_desc = self.begin_rtl_mirror();
+            // An English description starts at the left of the box.
+            self.text.mirror_ltr_box = crate::i18n::starts_ltr(&desc_tr).then_some((menu_x + 10, max_desc_w));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -5808,6 +5827,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
             self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
@@ -6477,6 +6497,10 @@ impl MenyooRenderer {
                     .blit_alpha_mask(icon_cx, ry + row_h / 2, phys_icon_sz, mask, icon_col);
             }
 
+            // Right-to-left menus: an English label starts at the left of its space (centred labels
+            // stay centred).
+            self.text.mirror_ltr_box = (rtl_rows && !cfg.centre_options && crate::i18n::starts_ltr(&label_shown))
+                .then_some((span_left, span_right - span_left));
             self.text.draw(
                 &mut self.canvas,
                 &label_shown,
@@ -6488,6 +6512,7 @@ impl MenyooRenderer {
                 text_col,
                 None,
             );
+            self.text.mirror_ltr_box = None;
 
             // Right-side indicator (modern right-aligned `▸` chevron, glowing emerald toggle, clean slider/tag).
             match &item.right {
@@ -6677,6 +6702,8 @@ impl MenyooRenderer {
             );
             // Right-to-left languages: the box is mirrored and its lines right-aligned.
             let rtl_desc = self.begin_rtl_mirror();
+            // An English description starts at the left of the box.
+            self.text.mirror_ltr_box = crate::i18n::starts_ltr(&desc_tr).then_some((menu_x + 18, menu_w - 36));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -6690,6 +6717,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
             self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
@@ -7530,6 +7558,9 @@ impl MenyooRenderer {
                 top_y + 8
             };
 
+            // An English message starts at the left of the card.
+            self.text.mirror_ltr_box =
+                crate::i18n::starts_ltr(&tr_body).then_some((base_x + text_pad_x, card_w - 2 * text_pad_x));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -7543,6 +7574,7 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
             self.end_rtl_mirror(rtl_card, base_x, top_y, card_w, card_h);
             if !state.is_open {
                 drew_bottom_left = true;
