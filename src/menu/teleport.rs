@@ -229,7 +229,7 @@ impl MenyooState {
                                     "Open this location folder (press Back to return).",
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                         items.push(
@@ -239,7 +239,7 @@ impl MenyooState {
                                 "Browse all world landmarks in one list.",
                                 true,
                             )
-                            .with_tag(format!("{} >", self.atlas_locations.len())),
+                            .with_tag(super::folder_count_tag(self.atlas_locations.len())),
                         );
                     }
                 } else {

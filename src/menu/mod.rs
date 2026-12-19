@@ -33778,3 +33778,9 @@ mod tests {
 fn breadcrumb_separator() -> &'static str {
     if crate::i18n::is_rtl() { " < " } else { " > " }
 }
+
+/// The count tag of a folder row (`12 >`): its arrow points the way the folder opens, to the right
+/// in left-to-right languages and to the left (`< 12`) in right-to-left ones.
+pub(crate) fn folder_count_tag(cnt: impl std::fmt::Display) -> String {
+    if crate::i18n::is_rtl() { format!("< {cnt}") } else { format!("{cnt} >") }
+}

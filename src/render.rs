@@ -5310,7 +5310,7 @@ impl MenyooRenderer {
                     let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
                     (lay, ty)
                 } else {
-                    let lay = layout_header_title_scaled(
+                    let mut lay = layout_header_title_scaled(
                         &mut self.text,
                         &title,
                         cfg.font_title,
@@ -5322,6 +5322,9 @@ impl MenyooRenderer {
                         cfg.menu_scale,
                     );
                     let ty = hy + (banner_h - lay.th) / 2 + if breadcrumb_opt.is_some() { -5 } else { 3 };
+                    // An English title in a right-to-left language keeps clear of the search
+                    // button, which then sits on the left.
+                    lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
                     (lay, ty)
                 };
                 let outline = if cfg.titletext.r > 240 && cfg.titletext.g > 240 && cfg.titletext.b > 240 {
@@ -5351,6 +5354,7 @@ impl MenyooRenderer {
                     true,
                     crumb_max_w,
                 );
+                let crumb_lbl = tidy_crumb_ellipsis(crumb_lbl);
                 let (cw, ch) = self.text.measure(&crumb_lbl, MenuFont::Arial, 11, true);
                 let cx = if cfg.centre_title {
                     let ideal = menu_x + (menu_w - cw) / 2;
@@ -6116,7 +6120,7 @@ impl MenyooRenderer {
                 let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
                 (lay, ty)
             } else {
-                let lay = layout_header_title_scaled(
+                let mut lay = layout_header_title_scaled(
                     &mut self.text,
                     &title,
                     cfg.font_title,
@@ -6129,6 +6133,9 @@ impl MenyooRenderer {
                 );
                 let title_shift_y = if breadcrumb_line.is_some() { -6 } else { 2 };
                 let ty = header_y + (banner_h - lay.th) / 2 + title_shift_y;
+                // An English title in a right-to-left language keeps clear of the search
+                // button, which then sits on the left.
+                lay.tx = rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw);
                 (lay, ty)
             };
             let head_luma = 0.5 * (color_luma(pal.head_top) + color_luma(pal.head_bot));
@@ -6160,6 +6167,7 @@ impl MenyooRenderer {
                 true,
                 (title_right_limit - (menu_x + 14) - 24).max(80),
             );
+            let sub_lbl = tidy_crumb_ellipsis(sub_lbl);
             let (sw, sh) = self.text.measure(&sub_lbl, MenuFont::Arial, 11, true);
             let pill_w = sw + 18;
             let pill_h = (sh + 4).max(16);
@@ -12286,15 +12294,23 @@ fn layout_rtl_header_title(
     } else {
         1.0
     };
+    // Persian letters and the outline reach past the measured width, so the edge of the panel
+    // (on the right once mirrored) gets a wider margin than an English title has.
     let left_pad = if is_modern {
-        if centre { 14 } else { 16 }
+        if centre { 22 } else { 24 }
     } else {
-        12
+        20
     };
     let title_right_limit = (search_btn_x - 10).min(menu_x + menu_w - 54);
     let max_title_w = (title_right_limit - (menu_x + left_pad)).max(80);
     let start_px = if is_modern { 42 } else { 41 };
     let mut title_px = (((start_px as f32) * scale).round() as i32).clamp(16, 56);
+    // Same visual size as other languages: an English title's capitals at the normal title size
+    // set the height, with a fifth more for the letters that reach below the line.
+    let latin_ink = text_rast
+        .ink_rows("MENYOO", font, title_px, true)
+        .map_or(max_ink_h, |(top, bottom)| bottom - top);
+    let max_ink_h = max_ink_h.min(latin_ink * 6 / 5).max(12);
     let fits = |text_rast: &mut TextRasterizer, px: i32| -> (bool, i32, i32, (i32, i32)) {
         let (w, h) = text_rast.measure(title, font, px, true);
         let ink = text_rast.ink_rows(title, font, px, true).unwrap_or((0, h));
@@ -12338,6 +12354,18 @@ fn layout_rtl_header_title(
         },
         ink,
     )
+}
+
+/// A breadcrumb cut short ends `... > SETTINGS > ...`, not with a lone arrow before the dots
+/// (which a right-to-left line would show turned round at its end).
+fn tidy_crumb_ellipsis(label: String) -> String {
+    match label.strip_suffix("...") {
+        Some(core) => {
+            let core = core.trim_end().trim_end_matches(['<', '>']).trim_end();
+            format!("{core}...")
+        }
+        None => label,
+    }
 }
 
 /// `x` of a `w`-wide piece of the menu panel `menu_x..menu_x + menu_w`, moved to the mirrored
@@ -12395,7 +12423,8 @@ fn wrap_text_max_lines(
     let mut lines = Vec::with_capacity(max_lines);
     let mut cur = String::new();
     let mut overflowed = false;
-    'words: for word in text.split_whitespace() {
+    let units = wrap_units(text_rast, text, style, px_h, max_w);
+    'words: for word in units.iter().map(String::as_str) {
         let mut rem = word;
         while !rem.is_empty() {
             let candidate = if cur.is_empty() {
@@ -12464,6 +12493,49 @@ fn wrap_text_max_lines(
         balance_bidi_lines(&mut lines, crate::i18n::starts_rtl(text));
     }
     lines
+}
+
+/// The pieces `text` may be wrapped between: its words, except that in a line written right to left
+/// a run of English words, numbers and signs (`SDR / HDR10 / scRGB`, `1,458 tattoos`) stays in one
+/// piece whenever it fits a line, so a break never cuts through it and turns its order round.
+fn wrap_units(
+    text_rast: &mut TextRasterizer,
+    text: &str,
+    style: MenuFont,
+    px_h: i32,
+    max_w: i32,
+) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if !crate::i18n::starts_rtl(text) {
+        return words.into_iter().map(str::to_owned).collect();
+    }
+    let has_rtl_letter = |w: &str| {
+        w.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
+    };
+    let mut units: Vec<String> = Vec::with_capacity(words.len());
+    let mut run: Vec<&str> = Vec::new();
+    let flush = |run: &mut Vec<&str>, units: &mut Vec<String>, text_rast: &mut TextRasterizer| {
+        if run.is_empty() {
+            return;
+        }
+        let joined = run.join(" ");
+        if run.len() > 1 && text_rast.measure(&joined, style, px_h, false).0 <= max_w {
+            units.push(joined);
+        } else {
+            units.extend(run.iter().map(|w| (*w).to_owned()));
+        }
+        run.clear();
+    };
+    for w in words {
+        if has_rtl_letter(w) {
+            flush(&mut run, &mut units, text_rast);
+            units.push(w.to_owned());
+        } else {
+            run.push(w);
+        }
+    }
+    flush(&mut run, &mut units, text_rast);
+    units
 }
 
 /// Each wrapped line is drawn on its own, so direction marks that a break cut in two are closed

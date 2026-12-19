@@ -479,7 +479,7 @@ impl MenyooState {
                                         "Open this vehicle class folder (press Back to return).",
                                         true,
                                     )
-                                    .with_tag(format!("{cnt} >")),
+                                    .with_tag(super::folder_count_tag(cnt)),
                                 );
                             }
                         } else {
@@ -498,7 +498,7 @@ impl MenyooState {
                                         "Open this vehicle class folder (press Back to return).",
                                         true,
                                     )
-                                    .with_tag(format!("{cnt} >")),
+                                    .with_tag(super::folder_count_tag(cnt)),
                                 );
                             }
                         }

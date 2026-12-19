@@ -1390,7 +1390,7 @@ impl MenyooState {
                                     "Open this wardrobe slot folder (press Back to return).",
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                     } else {
@@ -1900,7 +1900,7 @@ impl MenyooState {
                                     "Open this character folder (press Back to return).",
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                     } else if !self.live_peds.is_empty() {
@@ -2142,7 +2142,7 @@ impl MenyooState {
                                     "Open this animal species folder (press Back to return).",
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                     } else if !self.filtered_animal_indices.is_empty() {

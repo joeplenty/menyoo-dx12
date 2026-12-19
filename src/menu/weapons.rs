@@ -204,7 +204,7 @@ impl MenyooState {
                                     desc,
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                     } else if !self.live_weapons.is_empty() {

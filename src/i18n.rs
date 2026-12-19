@@ -732,6 +732,11 @@ fn translate_phrase(pack: &LanguagePack, key: &str, depth: u8) -> Option<String>
         {
             let rest_tr = translate_phrase(pack, rest, depth + 1);
             let final_rest = rest_tr.as_deref().unwrap_or(rest);
+            if sep == " #" && is_rtl_code(&pack.code) {
+                // A number after `#` inside a right-to-left line is kept left to right as one
+                // piece (`#2`), which Windows would otherwise show as `2#`.
+                return Some(format!("{hit} \u{202A}#{final_rest}\u{202C}"));
+            }
             return Some(format!("{hit}{sep}{final_rest}"));
         }
     }
@@ -1677,6 +1682,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn rtl_hash_numbers_stay_one_piece() {
+        let raw = r#"{"code":"fa-IR","name":"Test","strings":{"Preset":"\u202bپریست","Vehicle Extra":"اکسترا"}}"#;
+        let pack = parse_language_pack(raw, "fa-IR").expect("test pack");
+        assert_eq!(
+            translate_phrase(&pack, "Preset #3", 0).as_deref(),
+            Some("\u{202B}پریست \u{202A}#3\u{202C}")
+        );
+        assert_eq!(
+            translate_phrase(&pack, "Vehicle Extra #12", 0).as_deref(),
+            Some("اکسترا \u{202A}#12\u{202C}")
+        );
+        let raw = r#"{"code":"de-DE","name":"Test","strings":{"Preset":"Vorlage"}}"#;
+        let pack = parse_language_pack(raw, "de-DE").expect("test pack");
+        assert_eq!(translate_phrase(&pack, "Preset #3", 0).as_deref(), Some("Vorlage #3"));
     }
 
     #[test]
