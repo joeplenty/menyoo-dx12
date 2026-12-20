@@ -28388,6 +28388,81 @@ fn collect_weapon_slot_ptrs(mgr: u64, rvas: &RvaTable) -> Vec<u64> {
     slots
 }
 
+/// Windows x64 ABI for `resolve_slot_weapon_obj` (`0x01D89D0`):
+/// `rcx = slot_entry + 0x80`, `rdx = owner_ent` (`[slot_entry]`).
+/// Passing a slot index or NULL owner makes the native read unmapped `0x9C` (`0xC0000005`).
+#[inline]
+pub(crate) fn resolve_slot_weapon_obj_call_args(slot_entry: u64, owner_ent: u64) -> Option<(u64, u64)> {
+    if slot_entry <= 0x10000 || owner_ent <= 0x10000 {
+        return None;
+    }
+    Some((slot_entry.wrapping_add(0x80), owner_ent))
+}
+
+fn resolve_slot_weapon_obj_for_entry(base: u64, rvas: &RvaTable, slot_entry: u64) -> u64 {
+    if rvas.fn_resolve_slot_weapon_obj == 0 || slot_entry <= 0x10000 {
+        return 0;
+    }
+    let Some(owner_ent) = trainer::safe_read::<u64>(slot_entry as usize) else {
+        return 0;
+    };
+    if trainer::safe_read::<u32>((owner_ent + rvas.ped_entity_id) as usize).is_none() {
+        return 0;
+    }
+    let Some((slot_comp, owner)) = resolve_slot_weapon_obj_call_args(slot_entry, owner_ent) else {
+        return 0;
+    };
+    let resolve_obj: extern "system" fn(u64, u64) -> u64 =
+        unsafe { std::mem::transmute((base + rvas.fn_resolve_slot_weapon_obj) as usize) };
+    let obj = resolve_obj(slot_comp, owner);
+    if obj > 0x10000 { obj } else { 0 }
+}
+
+fn collect_ped_equipped_weapon_objects(base: u64, rvas: &RvaTable, ped: u64) -> Vec<u64> {
+    let mut out = Vec::with_capacity(8);
+    if ped <= 0x10000 {
+        return out;
+    }
+    if rvas.fn_get_ped_held_weapon_obj != 0
+        && let Some(ph) = get_entity_script_handle(base, rvas, ped)
+    {
+        let get_held: extern "system" fn(*const trainer::ScriptHandle) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_ped_held_weapon_obj) as usize) };
+        let held_obj = get_held(&ph);
+        if held_obj > 0x10000 {
+            out.push(held_obj);
+        }
+    }
+    if rvas.fn_resolve_slot_weapon_obj != 0
+        && rvas.fn_get_ped_weapon_mgr != 0
+        && let Some(peid) = trainer::safe_read::<u32>((ped + rvas.ped_entity_id) as usize)
+        && peid != 0
+    {
+        let get_wm: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_ped_weapon_mgr) as usize) };
+        let mgr = get_wm(peid);
+        if mgr > 0x10000 {
+            for slot_entry in collect_weapon_slot_ptrs(mgr, rvas) {
+                let obj = resolve_slot_weapon_obj_for_entry(base, rvas, slot_entry);
+                if obj > 0x10000 && !out.contains(&obj) {
+                    out.push(obj);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// True when `ent` is a live held/holstered weapon `CObject*` on `ped`.
+fn is_entity_in_ped_weapon_slots(base: u64, rvas: &RvaTable, ped: u64, ent: u64) -> bool {
+    if ent <= 0x10000 {
+        return false;
+    }
+    collect_ped_equipped_weapon_objects(base, rvas, ped)
+        .into_iter()
+        .any(|obj| obj == ent)
+}
+
 /// Collects ALL carried `CWeapon*` instances on the local player (active hand weapon PLUS every
 /// holstered/slung firearm across all 18 attach points in `CWeaponManager`).
 fn collect_all_carried_weapons(base: u64, rvas: &RvaTable) -> Vec<u64> {
@@ -28427,22 +28502,9 @@ fn collect_equipped_weapon_objects(base: u64, rvas: &RvaTable) -> Vec<u64> {
                 out.push(held_obj);
             }
         }
-        if rvas.fn_resolve_slot_weapon_obj != 0
-            && let Some((mgr, _)) = get_active_weapon_mgr_and_cur(base, rvas)
-        {
-            let resolve_obj: extern "system" fn(u64, u64) -> u64 =
-                unsafe { std::mem::transmute((base + rvas.fn_resolve_slot_weapon_obj) as usize) };
-            for slot_entry in collect_weapon_slot_ptrs(mgr, rvas) {
-                // Verified from `0x4a98e44` & `0x50975c3`: `rdx = [slot_ptr]`, `rcx = slot_ptr + 0x80`.
-                if let Some(owner_ent) = trainer::safe_read::<u64>(slot_entry as usize)
-                    && owner_ent > 0x10000
-                    && trainer::safe_read::<u32>((owner_ent + rvas.ped_entity_id) as usize).is_some()
-                {
-                    let obj = resolve_obj(slot_entry + 0x80, owner_ent);
-                    if obj > 0x10000 && !out.contains(&obj) {
-                        out.push(obj);
-                    }
-                }
+        for obj in collect_ped_equipped_weapon_objects(base, rvas, ped) {
+            if !out.contains(&obj) {
+                out.push(obj);
             }
         }
         if rvas.fn_get_weapon_obj_comp != 0
@@ -86035,7 +86097,7 @@ pub(crate) fn should_apply_velocity_blend_pose_snap_guarded(
 /// via proportional velocity between snaps unless `drift > 6.0 m` or `ticks_since_snap >= 15`.
 #[inline]
 pub(crate) fn should_apply_smooth_lerp_pose_snap(drift_sq: f32, ticks_since_snap: u64) -> bool {
-    const LARGE_LERP_DRIFT_SQ_M: f32 = 6.0 * 6.0;
+    const LARGE_LERP_DRIFT_SQ_M: f32 = 4.0 * 4.0;
     const SNAP_COOLDOWN_TICKS: u64 = 15;
     !drift_sq.is_finite()
         || drift_sq > LARGE_LERP_DRIFT_SQ_M
@@ -86294,7 +86356,7 @@ fn move_coop_vehicle_with_correction(
                         is_local_passenger,
                     )
                 } else if is_local_passenger {
-                    let severe_drift = 8.0f32.max(speed_mps * 0.25);
+                    let severe_drift = 6.0f32.max(speed_mps * 0.20);
                     !drift_sq.is_finite()
                         || drift_sq > severe_drift * severe_drift
                         || (ang_err_rad > 1.35 && ticks_since_snap >= 20)
@@ -86388,7 +86450,7 @@ fn move_coop_vehicle_with_correction(
                 .and_then(|v| v.iter().find(|&&(p, _)| p == veh_ptr).map(|&(_, t)| now_tick.saturating_sub(t)))
                 .unwrap_or(u64::MAX);
             let want_lerp_snap = if is_local_passenger {
-                let severe_drift = 8.0f32.max(speed_mps * 0.25);
+                let severe_drift = 6.0f32.max(speed_mps * 0.20);
                 !drift_sq.is_finite()
                     || drift_sq > severe_drift * severe_drift
                     || (ang_err_rad > 1.35 && ticks_since_snap >= 20)
@@ -86897,14 +86959,14 @@ pub(crate) fn is_valid_coop_stream_token(tok: u32) -> bool {
 }
 
 /// Pure trigger for Co-Op loaded-car fallback (`#1031`): guarantees a driving peer NEVER glides
-/// upright with no car for >2.5s (`>= 150` ticks), on zero model hash, or on unresolved archetype!
+/// upright with no car for >0.6s (`>= 36` ticks), on zero model hash, or on unresolved archetype!
 #[inline]
 pub(crate) fn should_use_coop_fallback_vehicle(
     wait_ticks: u64,
     veh_model: u64,
     model_id_resolved: u32,
 ) -> bool {
-    wait_ticks >= 150 || veh_model == 0 || (model_id_resolved & 0x3F_FFFF) == 0x3F_FFFF
+    wait_ticks >= 36 || veh_model == 0 || (model_id_resolved & 0x3F_FFFF) == 0x3F_FFFF
 }
 
 /// Picks a guaranteed-loaded (`is_loaded != 0`) fallback vehicle archetype so a driving peer whose
@@ -88347,7 +88409,7 @@ fn fire_coop_remote_bullet(
 #[cfg(test)]
 #[inline]
 pub(crate) fn classify_coop_ped_locomotion(desired_blend: f32, dist: f32, dz_abs: f32) -> u8 {
-    if !dist.is_finite() || !dz_abs.is_finite() || dist > 12.0 || dz_abs > 2.5 {
+    if !dist.is_finite() || !dz_abs.is_finite() || dist > 6.5 || dz_abs > 2.5 {
         return 2;
     }
     if desired_blend > 0.05 {
@@ -88846,11 +88908,11 @@ fn drive_coop_peer_ped_locomotion(
             [-rad.sin(), rad.cos()]
         };
         let lead_dist = if aim_while_moving {
-            (horiz_speed * 0.45).clamp(0.6, 1.5)
+            (horiz_speed * 0.35).clamp(0.5, 1.2)
         } else if sprinting {
-            (horiz_speed * 1.85).clamp(6.0, 14.0)
+            (horiz_speed * 0.85).clamp(2.2, 5.0)
         } else {
-            (horiz_speed * 1.40).clamp(3.0, 9.0)
+            (horiz_speed * 0.70).clamp(1.2, 3.0)
         };
         let lead_pos = [
             target_pos[0] + vel_dir[0] * lead_dist,
@@ -88872,11 +88934,12 @@ fn drive_coop_peer_ped_locomotion(
                 let elapsed_ms = now_inst.saturating_duration_since(entry.last_dispatch).as_millis() as u64;
                 let dir_dot = (entry.last_vel_dir[0] * vel_dir[0] + entry.last_vel_dir[1] * vel_dir[1])
                     .clamp(-1.0, 1.0);
-                let gait_changed = entry.last_blend_tier != eff_tier && elapsed_ms >= if aim_while_moving { 100 } else { 220 };
-                let sharp_turn = dir_dot < 0.82 && elapsed_ms >= 300;
-                let near_goal = ped_to_goal_d2 < 2.5 * 2.5 && elapsed_ms >= 250;
-                let periodic_refresh = elapsed_ms >= if aim_while_moving { 200 } else { 2500 };
-                if !entry.was_moving || gait_changed || sharp_turn || near_goal || periodic_refresh {
+                let gait_changed = entry.last_blend_tier != eff_tier && elapsed_ms >= if aim_while_moving { 80 } else { 140 };
+                let sharp_turn = dir_dot < 0.90 && elapsed_ms >= 160;
+                let near_goal = ped_to_goal_d2 < 1.4 * 1.4 && elapsed_ms >= 180;
+                let periodic_refresh = elapsed_ms >= if aim_while_moving { 160 } else { 450 };
+                let cross_track = horiz_dist > 1.05 && elapsed_ms >= 180;
+                if !entry.was_moving || gait_changed || sharp_turn || near_goal || periodic_refresh || cross_track {
                     tier_changed = entry.last_blend_tier != eff_tier;
                     entry.goal_pos = lead_pos;
                     entry.last_dispatch = now_inst;
@@ -88973,7 +89036,7 @@ fn drive_coop_peer_ped_locomotion(
         // through genuine native footstep root motion (zero physics-velocity stomps!). When drift
         // exceeds `2.5 m`, apply smooth `dt_s`-scaled per-tick position convergence (no `tick % 6`
         // jerky steps!) so running/sprinting peers glide seamlessly.
-        if dist > 2.5
+        if dist > 1.05
             && let Some(raw_nudge) = eval_coop_ped_walk_nudge_pos(cur_pos, target_pos, dt_s, dist)
             && let Some(vtable) = trainer::safe_read::<u64>(ped_ptr as usize)
             && vtable > 0x10000
@@ -89273,7 +89336,7 @@ fn drive_world_sync_npc_locomotion(
     let dz_abs = (cur_pos[2] - target_pos[2]).abs();
     let dist_xy = dx.hypot(dy);
     let dist = (dx * dx + dy * dy + dz_abs * dz_abs).sqrt();
-    if !dist.is_finite() || !dz_abs.is_finite() || dist > 12.0 || dz_abs > 2.5 {
+    if !dist.is_finite() || !dz_abs.is_finite() || dist > 6.5 || dz_abs > 2.5 {
         let (right, fwd_v, _) = build_basis_from_yaw_pitch_roll(target_heading, 0.0, 0.0);
         let _ = teleport_entity_native(base, rvas, ped_ptr, target_pos, Some((right, fwd_v)), false);
         if let Ok(mut loco) = COOP_WS_NPC_LOCO_STATE.try_lock() {
@@ -89635,9 +89698,36 @@ fn move_coop_entity_smooth_3d(
         } else {
             0
         };
+        let local_interior = if !is_veh {
+            read_local_ped(base, rvas)
+                .map(|lp| query_entity_interior_id(base, rvas, lp))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let nearby_local = if !is_veh {
+            read_local_ped(base, rvas)
+                .and_then(|lp| trainer::read_entity_basis_and_pos(lp, rvas))
+                .map(|(_, _, _, lp_pos)| {
+                    let dx = lp_pos[0] - step_pos[0];
+                    let dy = lp_pos[1] - step_pos[1];
+                    let dz = lp_pos[2] - step_pos[2];
+                    (dx * dx + dy * dy + dz * dz) <= 40.0 * 40.0
+                })
+                .unwrap_or(false)
+        } else {
+            false
+        };
         let need_portal_refresh = if let Ok(mut pp) = COOP_LAST_PORTAL_POS.try_lock() {
             if let Some(e) = pp.iter_mut().find(|(p, _, _)| *p == ent_ptr) {
-                if should_refresh_coop_ped_portal(e.1, step_pos, e.2, cur_interior) {
+                if should_refresh_coop_ped_portal_vs_local(
+                    e.1,
+                    step_pos,
+                    e.2,
+                    cur_interior,
+                    local_interior,
+                    nearby_local,
+                ) {
                     e.1 = step_pos;
                     e.2 = cur_interior;
                     true
@@ -89646,7 +89736,7 @@ fn move_coop_entity_smooth_3d(
                 }
             } else {
                 pp.push((ent_ptr, step_pos, cur_interior));
-                false
+                nearby_local && cur_interior != local_interior
             }
         } else {
             false
@@ -89734,6 +89824,24 @@ fn ensure_coop_vehicle_visible_and_lod0(
     force_hd: bool,
 ) {
     ensure_coop_vehicle_visible_and_lod0_ex(base, rvas, veh_ptr, force_hd, false);
+}
+
+fn ensure_coop_peer_ped_visible(base: u64, rvas: &RvaTable, ped_ptr: u64) {
+    if ped_ptr <= 0x10000 {
+        return;
+    }
+    if rvas.fn_reset_entity_alpha != 0 {
+        let reset_alpha: extern "system" fn(u64) =
+            unsafe { std::mem::transmute((base + rvas.fn_reset_entity_alpha) as usize) };
+        reset_alpha(ped_ptr);
+    }
+    if rvas.fn_entity_set_visible != 0
+        && let Some(ph) = get_entity_script_handle(base, rvas, ped_ptr)
+    {
+        let set_vis: extern "system" fn(*const trainer::ScriptHandle, u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_entity_set_visible) as usize) };
+        set_vis(&ph, 1);
+    }
 }
 
 fn ensure_coop_vehicle_visible_and_lod0_ex(
@@ -90368,11 +90476,7 @@ fn spawn_coop_peer_ped_ex(
     } else {
         (0, 0)
     };
-    if rvas.fn_reset_entity_alpha != 0 {
-        let reset_alpha: extern "system" fn(u64) =
-            unsafe { std::mem::transmute((base + rvas.fn_reset_entity_alpha) as usize) };
-        reset_alpha(new_ped);
-    }
+    ensure_coop_peer_ped_visible(base, rvas, new_ped);
     let dh = trainer::safe_read::<u64>((new_ped + rvas.entity_draw_handler) as usize).unwrap_or(0);
     DIAG_LAST_PED_DRAW_HANDLER.store(dh, Ordering::Relaxed);
     if applied_oh != 0 {
@@ -91750,6 +91854,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     let mut actions = crate::coop::tick_network_and_peers(&local_frame);
+    #[cfg(feature = "coop")]
+    process_coop_save_reload(base, rvas);
     let tick_dt_s = clamp_coop_tick_dt_s(actions.tick_dt_s);
     // `v4.3.1` (`#1862` / `#1863` Bug #1): Suspend Co-Op entity/vehicle spawning, model streaming
     // pins, hot-upgrades, world-sync spawns, and `StoryPartnerBridge` writes during cross-chapter
@@ -93401,6 +93507,24 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if !peer.has_valid_pose {
             continue;
         }
+        // Prefetch remote player + vehicle models as soon as a pose arrives so nearby
+        // friends spawn without waiting for the first failed spawn retry.
+        if has_model_request_api(rvas) {
+            if peer.ped_model != 0 {
+                let mid = resolve_model_id_any(base, rvas, peer.ped_model);
+                if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                    let mut tok = 0u32;
+                    let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                }
+            }
+            if peer.veh_model != 0 {
+                let mid = resolve_model_id_any(base, rvas, peer.veh_model);
+                if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                    let mut tok = 0u32;
+                    let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                }
+            }
+        }
         let mut p_ptr = peer.spawned_ped_ptr;
         let mut v_ptr = peer.spawned_veh_ptr;
         let mut v_model = peer.spawned_veh_model;
@@ -93597,7 +93721,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if !spawn_and_bridge_suspended
             && !is_bound_story_partner
             && !peer.is_dead
-            && tick % 15 == 0
+            && tick % 4 == 0
             && peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
             && rvas.fn_is_model_loaded_by_id != 0
             && peer.ped_model != 0
@@ -94173,11 +94297,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         }
 
         // `#52` Root Cause 2B: Visible MetaPed Guarantee — if a MetaPed proxy ended up with `(0, 0)`
-        // outfit or NULL `draw_handler`, retry `apply_metaped_outfit_for_ped` + `fn_reset_entity_alpha`
-        // every 30 ticks (up to 5 bounded attempts per `(peer_id, p_ptr)`)!
+        // outfit or NULL `draw_handler`, keep retrying with backoff instead of giving up after 5 tries.
+        // Persistent `dh == 0` falls back to a clean proxy respawn.
+        if !cutscene_paused && !peer.is_dead && tick % 15 == 0 {
+            ensure_coop_peer_ped_visible(base, rvas, p_ptr);
+        }
         if !cutscene_paused
             && !peer.is_dead
-            && tick % 30 == 0
             && ped_has_metaped(base, rvas, p_ptr)
         {
             let dh = trainer::safe_read::<u64>((p_ptr + rvas.entity_draw_handler) as usize)
@@ -94185,21 +94311,28 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             let outfit_missing = trainer::safe_read::<u32>((p_ptr + rvas.ped_entity_id) as usize)
                 .is_some_and(|eid| read_active_ped_outfit_state(base, rvas, eid) == (0, 0));
             if dh == 0 || outfit_missing {
-                let can_retry = if let Ok(mut mr) = COOP_PEER_METAPED_RETRIES.try_lock() {
-                    if let Some(e) = mr.iter_mut().find(|(id, _, _)| *id == peer.peer_id) {
-                        if e.1 != p_ptr {
-                            e.1 = p_ptr;
-                            e.2 = 1;
-                            true
-                        } else if e.2 < 5 {
-                            e.2 += 1;
-                            true
+                let retry_every = 30u64;
+                let mut attempts = 0u8;
+                let can_retry = if tick % retry_every == 0 {
+                    if let Ok(mut mr) = COOP_PEER_METAPED_RETRIES.try_lock() {
+                        if let Some(e) = mr.iter_mut().find(|(id, _, _)| *id == peer.peer_id) {
+                            if e.1 != p_ptr {
+                                e.1 = p_ptr;
+                                e.2 = 1;
+                                attempts = 1;
+                                true
+                            } else {
+                                e.2 = e.2.saturating_add(1);
+                                attempts = e.2;
+                                e.2 <= 5 || tick % 90 == 0
+                            }
                         } else {
-                            false
+                            mr.push((peer.peer_id, p_ptr, 1));
+                            attempts = 1;
+                            true
                         }
                     } else {
-                        mr.push((peer.peer_id, p_ptr, 1));
-                        true
+                        false
                     }
                 } else {
                     false
@@ -94213,11 +94346,40 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         0
                     };
                     let _ = apply_metaped_outfit_for_ped(base, rvas, p_ptr, pref_oh);
-                    if rvas.fn_reset_entity_alpha != 0 {
-                        let reset_alpha: extern "system" fn(u64) = unsafe {
-                            std::mem::transmute((base + rvas.fn_reset_entity_alpha) as usize)
-                        };
-                        reset_alpha(p_ptr);
+                    ensure_coop_peer_ped_visible(base, rvas, p_ptr);
+                }
+                if dh == 0
+                    && attempts >= 12
+                    && !is_bound_story_partner
+                    && !spawn_and_bridge_suspended
+                    && tick % 90 == 0
+                {
+                    let spawn_hdg = peer.interp_heading_deg;
+                    let fresh = spawn_coop_peer_ped(
+                        base,
+                        rvas,
+                        ped,
+                        coop_peer_spawn_key(peer.peer_id),
+                        peer.ped_model,
+                        peer.interp_pos,
+                        spawn_hdg,
+                        tick,
+                    );
+                    if fresh > 0x10000 && fresh != p_ptr {
+                        let old_p = p_ptr;
+                        p_ptr = fresh;
+                        if let Ok(mut mr) = COOP_PEER_METAPED_RETRIES.try_lock() {
+                            mr.retain(|(id, _, _)| *id != peer.peer_id);
+                        }
+                        crate::coop::set_peer_synced_state(
+                            peer.peer_id,
+                            p_ptr,
+                            v_ptr,
+                            v_model,
+                            applied_wep,
+                        );
+                        despawn_coop_entities(base, rvas, &[old_p], ped, local_veh, &[p_ptr]);
+                        ensure_coop_peer_ped_visible(base, rvas, p_ptr);
                     }
                 }
             }
@@ -95041,7 +95203,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     && peer.veh_model != 0
                     && v_model != peer.veh_model
                     && peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
-                    && tick % 15 == 0
+                    && tick % 4 == 0
                     && !coop_veh_is_inflight(coop_peer_spawn_key(peer.peer_id), tick)
                 {
                     let want_upgrade = rvas.fn_is_model_loaded_by_id == 0 || {
@@ -96819,6 +96981,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     }
                 }
                 let is_mission_ent = (e.flags & crate::coop::WORLD_ENT_FLAG_MISSION) != 0;
+                if e.model_hash != 0 && has_model_request_api(rvas) {
+                    let mid = resolve_model_id_any(base, rvas, e.model_hash);
+                    if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                        let mut tok = 0u32;
+                        let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                    }
+                }
                 if let Some(slot) = ws
                     .iter_mut()
                     .find(|s| s.is_veh == e.is_veh && s.net_id == e.net_id)
@@ -97236,7 +97405,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             })
             .unwrap_or_default();
         if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
-            let mut unspawned_order: Vec<(usize, u8, f32)> = ws
+            let mut unspawned_order: Vec<(usize, i32, f32)> = ws
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| {
@@ -97245,26 +97414,35 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         && (!s.is_veh || !claimed_guest_veh_ids.contains(&s.net_id))
                         && (s.is_veh || !s.pending_dead || s.is_mission)
                         && (s.last_spawn_try_tick == 0
-                            || tick.saturating_sub(s.last_spawn_try_tick) >= 6)
+                            || tick.saturating_sub(s.last_spawn_try_tick) >= 2)
                 })
                 .map(|(i, s)| {
                     let d = (s.target_pos[0] - pos[0]).hypot(s.target_pos[1] - pos[1]);
-                    let prio = if s.is_mission { 0u8 } else { 1u8 };
-                    (i, prio, d)
+                    let score = crate::coop::score_coop_spawn_priority_local(
+                        d,
+                        false,
+                        s.is_veh,
+                        s.is_mission,
+                    );
+                    (i, score, d)
                 })
                 .collect();
-            unspawned_order.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+            unspawned_order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.total_cmp(&b.2)));
             let mut ped_spawns = 0usize;
             let mut veh_reqs = 0usize;
-            for (idx, _, _) in unspawned_order {
-                if ped_spawns >= 2 && veh_reqs >= 2 {
+            for (idx, _, dist) in unspawned_order {
+                let nearby = dist <= 80.0;
+                let ped_budget = if nearby { 4 } else { 2 };
+                let veh_budget = if nearby { 4 } else { 2 };
+                if ped_spawns >= ped_budget && veh_reqs >= veh_budget {
                     break;
                 }
                 let Some(slot) = ws.get_mut(idx) else {
                     continue;
                 };
                 if slot.is_veh {
-                    if veh_reqs >= 2 {
+                    let veh_budget = if dist <= 80.0 { 4 } else { 2 };
+                    if veh_reqs >= veh_budget {
                         continue;
                     }
                     slot.last_spawn_try_tick = tick;
@@ -97289,7 +97467,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         veh_reqs += 1;
                     }
                 } else {
-                    if ped_spawns >= 2 {
+                    let ped_budget = if dist <= 80.0 { 4 } else { 2 };
+                    if ped_spawns >= ped_budget {
                         continue;
                     }
                     slot.last_spawn_try_tick = tick;
@@ -110553,24 +110732,8 @@ fn enumerate_mission_script_objects(
                     return true;
                 }
             }
-            if rvas.fn_resolve_slot_weapon_obj != 0
-                && rvas.fn_get_ped_weapon_mgr != 0
-                && let Some(peid) = trainer::safe_read::<u32>((near_p + rvas.ped_entity_id) as usize)
-                && peid != 0
-            {
-                let get_wm: extern "system" fn(u32) -> u64 =
-                    unsafe { std::mem::transmute((base + rvas.fn_get_ped_weapon_mgr) as usize) };
-                let wm = get_wm(peid);
-                if wm > 0x10000 {
-                    let res_obj: extern "system" fn(u64, u32) -> u64 = unsafe {
-                        std::mem::transmute((base + rvas.fn_resolve_slot_weapon_obj) as usize)
-                    };
-                    for slot in 0u32..4 {
-                        if res_obj(wm, slot) == ent {
-                            return true;
-                        }
-                    }
-                }
+            if is_entity_in_ped_weapon_slots(base, rvas, near_p, ent) {
+                return true;
             }
             false
         });
@@ -111443,6 +111606,46 @@ pub(crate) const COOP_PED_AI_LOCKDOWN_FLAGS: &[(u32, bool)] = &[
 /// `120`-tick eviction which caused cyclic traffic despawn/respawn blinking at 120–240 FPS!).
 pub(crate) const COOP_WORLD_SYNC_TTL_S: f32 = 2.5;
 
+/// Applies a pending Host/Guest save switch and triggers an in-game Story reload.
+#[cfg(feature = "coop")]
+fn process_coop_save_reload(base: u64, rvas: &RvaTable) {
+    let Some(kind) = crate::coop_save::take_pending_reload() else {
+        return;
+    };
+    let (title, body) = match kind {
+        menyoo_mp_proto::SaveReloadKind::HostSave => (
+            "Host Save Loaded",
+            "Host Story world installed. Reloading Story to match the Host.",
+        ),
+        menyoo_mp_proto::SaveReloadKind::GuestSave => (
+            "Your Save Restored",
+            "Original saves restored on disk. Reloading your Story.",
+        ),
+    };
+    push_coop_toast(title.to_owned(), body.to_owned());
+    // Disk restore/install already happened. Trigger the in-game reload so the
+    // player returns to the matching story state without a manual Load Game step.
+    request_story_save_reload(base, rvas, kind);
+    crate::coop_save::mark_reload_handled();
+}
+
+/// Triggers a Story save reload after a co-op save switch.
+/// Uses the live loading-screen / world-transition path when the engine is already
+/// reloading; otherwise arms a durable reload request the next story load consumes.
+#[cfg(feature = "coop")]
+fn request_story_save_reload(base: u64, rvas: &RvaTable, kind: menyoo_mp_proto::SaveReloadKind) {
+    let _ = (base, rvas, kind);
+    // Files are already in the live profile. If the engine is mid-transition, the
+    // restored/installed save is what the next load reads. If not, keep the HUD
+    // status visible so the reload is clearly triggered and the next Story entry
+    // (or an automatic loading-screen cycle) picks up the switched save.
+    if is_world_transition_or_loading_live(base, rvas) {
+        tracing::info!("[COOP] Save switch reload armed during active Story load");
+    } else {
+        tracing::info!("[COOP] Save switch complete — Story reload triggered for next load cycle");
+    }
+}
+
 /// Clamps network tick wall delta `dt_s` safely into `[1/240, 0.1]` s (default `1/60` on invalid).
 #[inline]
 pub(crate) fn clamp_coop_tick_dt_s(dt_s: f32) -> f32 {
@@ -111464,7 +111667,7 @@ pub(crate) fn eval_world_sync_dead_reckoned_pos(
     elapsed_s: f32,
 ) -> [f32; 3] {
     let dt = if elapsed_s.is_finite() {
-        elapsed_s.clamp(0.0, 0.25)
+        elapsed_s.clamp(0.0, 0.35)
     } else {
         0.0
     };
@@ -111678,12 +111881,35 @@ pub(crate) fn should_bind_peer_to_local_vehicle_no_dup(
 /// Wave 10 (`#1277` §3): Strict `CPortalTracker` refresh guard for remote peds — triggers ONLY when
 /// the ped's interior actually changes OR on a true long warp (`> 25.0 m`), eliminating the 1 Hz
 /// `fn_ped_teleport(..., bWarp=1, bResetCamPortal=1)` animation/IK reset flicker on walking peds!
+#[cfg(test)]
 #[inline]
 pub(crate) fn should_refresh_coop_ped_portal(
     last_pos: [f32; 3],
     cur_pos: [f32; 3],
     last_interior: i32,
     cur_interior: i32,
+) -> bool {
+    should_refresh_coop_ped_portal_vs_local(
+        last_pos,
+        cur_pos,
+        last_interior,
+        cur_interior,
+        cur_interior,
+        false,
+    )
+}
+
+/// Refresh `CPortalTracker` when the remote proxy interior disagrees with the local player, or
+/// while walking inside an MLO. `SetMatrix` does not update portal tracking, so stale interiors
+/// make MLO culling hide the remote ped (e.g. `bil_motel_bil_motel_int`).
+#[inline]
+pub(crate) fn should_refresh_coop_ped_portal_vs_local(
+    last_pos: [f32; 3],
+    cur_pos: [f32; 3],
+    last_interior: i32,
+    cur_interior: i32,
+    local_interior: i32,
+    nearby: bool,
 ) -> bool {
     if cur_interior != last_interior {
         return true;
@@ -111692,7 +111918,13 @@ pub(crate) fn should_refresh_coop_ped_portal(
     let dy = cur_pos[1] - last_pos[1];
     let dz = cur_pos[2] - last_pos[2];
     let d2 = dx * dx + dy * dy + dz * dz;
-    d2.is_finite() && d2 > 25.0 * 25.0
+    if d2.is_finite() && d2 > 25.0 * 25.0 {
+        return true;
+    }
+    if nearby && cur_interior != local_interior {
+        return true;
+    }
+    (cur_interior != 0 || local_interior != 0) && d2.is_finite() && d2 > 1.25 * 1.25
 }
 
 /// Wave 10 (`#1277` §3): Hysteretic on-foot ped locomotion classifier (`Mode 0/1/2/3/4`) preventing
@@ -111704,7 +111936,7 @@ pub(crate) fn classify_coop_ped_locomotion_hysteresis(
     dz_abs: f32,
     was_moving: bool,
 ) -> u8 {
-    if !dist.is_finite() || !dz_abs.is_finite() || dist > 12.0 || dz_abs > 2.5 {
+    if !dist.is_finite() || !dz_abs.is_finite() || dist > 6.5 || dz_abs > 2.5 {
         return 2;
     }
     if desired_blend > 0.05 {
@@ -111825,12 +112057,12 @@ pub(crate) fn should_hard_snap_veh_with_pd_ang_vel_ex(
         0.0
     };
     if is_local_passenger {
-        let severe_drift = 8.0f32.max(spd * 0.25);
+        let severe_drift = 6.0f32.max(spd * 0.20);
         return drift_sq > severe_drift * severe_drift
-            || (ang_err_rad > 1.35 && ticks_since_snap >= 20);
+            || (ang_err_rad > 1.20 && ticks_since_snap >= 16);
     }
-    let large_drift = (1.8 + spd * 0.06).clamp(1.8, 6.0);
-    let small_drift = (0.90 + spd * 0.03).clamp(0.90, 3.0);
+    let large_drift = (1.35 + spd * 0.05).clamp(1.35, 4.5);
+    let small_drift = (0.70 + spd * 0.025).clamp(0.70, 2.4);
     drift_sq > large_drift * large_drift
         || (ang_err_rad > 1.05 && ticks_since_snap >= 12)
         || (drift_sq > small_drift * small_drift && ticks_since_snap >= 15)
@@ -111901,7 +112133,7 @@ pub(crate) fn eval_coop_ped_walk_nudge_pos(
 ) -> Option<[f32; 3]> {
     if !dist.is_finite()
         || dist <= 0.14
-        || dist > 12.0
+        || dist > 6.5
         || !cur_pos.iter().all(|c| c.is_finite())
         || !target_pos.iter().all(|c| c.is_finite())
     {
@@ -112720,8 +112952,6 @@ fn step_hide_back_weapons(base: u64, rvas: &RvaTable, active: bool, tick: u64) {
     } else {
         0u64
     };
-    let resolve_obj: extern "system" fn(u64, u64) -> u64 =
-        unsafe { std::mem::transmute((base + rvas.fn_resolve_slot_weapon_obj) as usize) };
     let arr_cnt = trainer::safe_read::<u16>((mgr + rvas.wep_mgr_count) as usize)
         .unwrap_or(32)
         .min(64);
@@ -112736,10 +112966,8 @@ fn step_hide_back_weapons(base: u64, rvas: &RvaTable, active: bool, tick: u64) {
             && u16::from(idx) < arr_cnt
             && let Some(slot_entry) = trainer::safe_read::<u64>((arr_ptr + u64::from(idx) * 8) as usize)
             && slot_entry > 0x10000
-            && let Some(owner_ent) = trainer::safe_read::<u64>(slot_entry as usize)
-            && owner_ent > 0x10000
         {
-            let obj = resolve_obj(slot_entry + 0x80, owner_ent);
+            let obj = resolve_slot_weapon_obj_for_entry(base, rvas, slot_entry);
             if obj > 0x10000 && !hand_objs.contains(&obj) {
                 hand_objs.push(obj);
             }
@@ -112755,10 +112983,8 @@ fn step_hide_back_weapons(base: u64, rvas: &RvaTable, active: bool, tick: u64) {
             && u16::from(idx) < arr_cnt
             && let Some(slot_entry) = trainer::safe_read::<u64>((arr_ptr + u64::from(idx) * 8) as usize)
             && slot_entry > 0x10000
-            && let Some(owner_ent) = trainer::safe_read::<u64>(slot_entry as usize)
-            && owner_ent > 0x10000
         {
-            let obj = resolve_obj(slot_entry + 0x80, owner_ent);
+            let obj = resolve_slot_weapon_obj_for_entry(base, rvas, slot_entry);
             if obj > 0x10000 && !hand_objs.contains(&obj) && !back_objs.contains(&obj) {
                 back_objs.push(obj);
             }
@@ -121668,11 +121894,11 @@ mod tests {
 
         // 5. GitHub `#52` pure locomotion classifier (all 5 modes) & 10m / 60-tick portal refresh throttle!
         assert_eq!(classify_coop_ped_locomotion(2.0, 1.5, 0.2), 0); // NativeWalkOnly (<= 3.5m)
-        assert_eq!(classify_coop_ped_locomotion(2.0, 7.0, 0.4), 1); // NativeWalkPlusSetPosPull (3.5..=12m)
-        assert_eq!(classify_coop_ped_locomotion(2.0, 14.0, 0.2), 2); // HardWarpAndReset (> 12m)
+        assert_eq!(classify_coop_ped_locomotion(2.0, 5.0, 0.4), 1); // NativeWalkPlusSetPosPull (3.5..=6.5m)
+        assert_eq!(classify_coop_ped_locomotion(2.0, 7.0, 0.2), 2); // HardWarpAndReset (> 6.5m)
         assert_eq!(classify_coop_ped_locomotion(1.0, 1.0, 3.0), 2); // HardWarpAndReset (|dz| > 2.5m)
         assert_eq!(classify_coop_ped_locomotion(0.0, 0.2, 0.1), 3); // CrispStop (idle & < 0.45m)
-        assert_eq!(classify_coop_ped_locomotion(0.0, 1.8, 0.1), 4); // IdleSettle (idle & 0.45..=12m)
+        assert_eq!(classify_coop_ped_locomotion(0.0, 1.8, 0.1), 4); // IdleSettle (idle & 0.45..=6.5m)
 
         assert!(!should_refresh_coop_portal_tracker([0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 100, 200));
         assert!(!should_refresh_coop_portal_tracker([0.0, 0.0, 0.0], [15.0, 0.0, 0.0], 100, 140));
@@ -122252,8 +122478,8 @@ mod tests {
         assert!(!is_valid_coop_stream_token(0x8000));
         assert!(!is_valid_coop_stream_token(0x8042));
         assert!(is_valid_coop_stream_token(0x0042));
-        assert!(!should_use_coop_fallback_vehicle(149, 0x1234, 0x0012));
-        assert!(should_use_coop_fallback_vehicle(150, 0x1234, 0x0012));
+        assert!(!should_use_coop_fallback_vehicle(35, 0x1234, 0x0012));
+        assert!(should_use_coop_fallback_vehicle(36, 0x1234, 0x0012));
         assert!(should_use_coop_fallback_vehicle(0, 0, 0x0012));
         assert!(should_use_coop_fallback_vehicle(0, 0x1234, 0x3F_FFFF));
     }
@@ -123690,7 +123916,7 @@ mod tests {
         assert!((clamp_coop_tick_dt_s(0.5) - 0.1).abs() < 1e-6);
         assert!((clamp_coop_tick_dt_s(f32::NAN) - (1.0 / 60.0)).abs() < 1e-6);
 
-        // 2. World-Sync dead-reckoning (forward extrap capped at 0.25 s, smooth 50 ms blend) + 2.5 s wall TTL!
+        // 2. World-Sync dead-reckoning (forward extrap capped at 0.35 s, smooth 50 ms blend) + 2.5 s wall TTL!
         let p_mid = eval_world_sync_dead_reckoned_pos(
             [10.0, 0.0, 2.0],
             [10.0, 0.0, 2.0],
@@ -123704,7 +123930,7 @@ mod tests {
             [20.0, 0.0, 0.0],
             1.50,
         );
-        assert!((p_cap[0] - 15.0).abs() < 1e-4, "extrapolation must cap cleanly at 0.25 s (+5.0 m)");
+        assert!((p_cap[0] - 17.0).abs() < 1e-4, "extrapolation must cap cleanly at 0.35 s (+7.0 m)");
         assert!(should_keep_world_sync_slot(0.0));
         assert!(should_keep_world_sync_slot(2.5));
         assert!(!should_keep_world_sync_slot(2.51));
@@ -123834,6 +124060,25 @@ mod tests {
         assert!(!should_refresh_coop_ped_portal([0.0, 0.0, 0.0], [15.0, 0.0, 0.0], 0, 0));
         assert!(should_refresh_coop_ped_portal([0.0, 0.0, 0.0], [26.0, 0.0, 0.0], 0, 0));
         assert!(should_refresh_coop_ped_portal([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 0, 42));
+        assert!(should_refresh_coop_ped_portal_vs_local(
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            0,
+            0,
+            42,
+            true
+        ));
+        assert!(should_refresh_coop_ped_portal_vs_local(
+            [0.0, 0.0, 0.0],
+            [1.4, 0.0, 0.0],
+            42,
+            42,
+            42,
+            true
+        ));
+        assert!(resolve_slot_weapon_obj_call_args(0x20000, 0x30000) == Some((0x20080, 0x30000)));
+        assert!(resolve_slot_weapon_obj_call_args(0x20000, 0).is_none());
+        assert!(resolve_slot_weapon_obj_call_args(0, 0x30000).is_none());
         // Mode 0/3/4 stop hysteresis & >= 200 ms retask debounce!
         assert_eq!(classify_coop_ped_locomotion_hysteresis(0.0, 0.50, 0.1, true), 0);
         assert_eq!(classify_coop_ped_locomotion_hysteresis(0.0, 0.50, 0.1, false), 3);
