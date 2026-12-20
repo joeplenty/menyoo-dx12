@@ -22238,7 +22238,7 @@ impl MenyooState {
                 Err(_) => sound::play(MenuSound::Error),
             },
             Action::ResetMenuSettings => {
-                self.cfg = MenyooConfig::default();
+                let previous_cfg = std::mem::take(&mut self.cfg);
                 crate::render::bump_custom_font_reload();
                 crate::config::set_block_all_game_input_while_open(
                     self.cfg.block_all_game_input_while_open,
@@ -22300,6 +22300,47 @@ impl MenyooState {
                 if !hook::enqueue(MainThreadCmd::SetVehDensity(1.0)) && pop_base != 0 {
                     let _ = trainer::direct_set_veh_density(pop_base, &self.rvas, 1.0);
                 }
+                // GH #191 follow-up: every setting `apply_boot_persisted_config()` loads
+                // from menyooConfig.ini must also leave the live session on reset, or it
+                // keeps running while the file (and the next launch) says it is off.
+                // Each one is switched off the same way its own toggle does.
+                let had_no_hit_reactions = self.player_no_hit_reactions;
+                let had_veh_cam_autocenter_off = self.disable_veh_cam_autocenter;
+                let had_clone_key_off = self.disable_clone_key;
+                self.player_no_hit_reactions = self.cfg.no_hit_reactions;
+                self.disable_cinematic_slowmo = self.cfg.disable_cinematic_slowmo;
+                self.disable_veh_cam_autocenter = self.cfg.disable_veh_cam_autocenter;
+                self.wep_no_recoil_perfect_acc = self.cfg.no_recoil_perfect_acc;
+                self.veh_inf_fuel = self.cfg.infinite_fuel;
+                self.carry_dismembered_corpses = self.cfg.carry_dismembered_corpses;
+                self.disable_clone_key = self.cfg.disable_clone_key;
+                self.hold_crouch_prone = self.cfg.hold_crouch_prone;
+                if had_no_hit_reactions != self.player_no_hit_reactions {
+                    let _ = hook::enqueue(MainThreadCmd::SetNoHitReactions(
+                        self.player_no_hit_reactions,
+                    ));
+                }
+                if had_veh_cam_autocenter_off != self.disable_veh_cam_autocenter {
+                    let _ = hook::enqueue(MainThreadCmd::SetDisableVehCamAutoCenter(
+                        self.disable_veh_cam_autocenter,
+                    ));
+                }
+                if had_clone_key_off != self.disable_clone_key {
+                    let _ = hook::enqueue(MainThreadCmd::SetDisableCloneKey(self.disable_clone_key));
+                }
+                if previous_cfg.reveal_full_map != self.cfg.reveal_full_map {
+                    let _ = hook::enqueue(MainThreadCmd::SetRevealFullMap(self.cfg.reveal_full_map));
+                }
+                let dm_mode = self.cfg.dismember_filter_mode.min(2);
+                hook::set_dismember_filter_mode(dm_mode);
+                if previous_cfg.dismember_filter_mode.min(2) != dm_mode {
+                    let _ = hook::enqueue(MainThreadCmd::SetDismemberFilterMode(dm_mode));
+                }
+                hook::set_keep_weapons_on_swap(self.cfg.keep_weapons_on_model_change);
+                hook::set_npc_animal_attack_hotkey(self.cfg.npc_animal_attack_hotkey);
+                hook::set_animal_jump(self.cfg.animal_jump);
+                hook::set_r3_random_voice(self.cfg.r3_random_voice && !self.cfg.disable_pad_shortcuts);
+                hook::set_freecam_mouse_look(self.cfg.freecam_mouse_look, self.cfg.freecam_mouse_sens);
                 self.sync_protag_body_profiles_to_hook();
                 sync_coop_v340_config(&self.cfg);
                 sync_v343_config_atomics(&self.cfg);
@@ -33751,6 +33792,60 @@ mod tests {
             .find(|it| it.label == "Repair BuckMe Accounts")
             .expect("missing Repair BuckMe Accounts row");
         assert!(buckme_row.description.chars().count() <= 88);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(feature = "coop-standalone"))]
+    #[test]
+    fn gh191_reset_config_turns_off_every_boot_applied_setting() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "menyoo_gh191_reset_config_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Turn on the settings that `apply_boot_persisted_config()` loads, through
+        // their own toggles so the live session and menyooConfig.ini agree.
+        let mut s = MenyooState::new_in_dir(dir.clone());
+        s.cfg.sync_with_config = true;
+        for action in [
+            Action::ToggleNoHitReactions,
+            Action::ToggleDisableCinematicSlowmo,
+            Action::ToggleDisableVehCamAutoCenter,
+            Action::ToggleNoRecoilPerfectAcc,
+            Action::ToggleCarryDismemberedCorpses,
+            Action::ToggleDisableCloneKey,
+            Action::ToggleHoldCrouchProne,
+        ] {
+            s.execute(action, 0);
+        }
+        s.veh_inf_fuel = true;
+        s.cfg.infinite_fuel = true;
+        assert!(s.player_no_hit_reactions && s.disable_cinematic_slowmo && s.disable_veh_cam_autocenter);
+        assert!(s.wep_no_recoil_perfect_acc && s.carry_dismembered_corpses);
+        assert!(s.disable_clone_key && s.hold_crouch_prone);
+
+        s.execute(Action::ResetMenuSettings, 0);
+
+        // The live session now matches the defaults written to disk...
+        assert!(!s.player_no_hit_reactions, "No Hit Reactions kept running after Reset Config");
+        assert!(!s.disable_cinematic_slowmo, "Cinematic slow-mo block kept running after Reset Config");
+        assert!(!s.disable_veh_cam_autocenter, "Vehicle cam auto-center block kept running after Reset Config");
+        assert!(!s.wep_no_recoil_perfect_acc, "No Recoil kept running after Reset Config");
+        assert!(!s.veh_inf_fuel, "Infinite Fuel kept running after Reset Config");
+        assert!(!s.carry_dismembered_corpses, "Corpse carry kept running after Reset Config");
+        assert!(!s.disable_clone_key, "Clone key bypass kept running after Reset Config");
+        assert!(!s.hold_crouch_prone, "Hold crouch/prone kept running after Reset Config");
+
+        // ...and a fresh launch would load the same thing.
+        let mut reloaded = MenyooState::new_in_dir(dir.clone());
+        reloaded.apply_boot_persisted_config();
+        assert_eq!(reloaded.player_no_hit_reactions, s.player_no_hit_reactions);
+        assert_eq!(reloaded.wep_no_recoil_perfect_acc, s.wep_no_recoil_perfect_acc);
+        assert_eq!(reloaded.veh_inf_fuel, s.veh_inf_fuel);
+        assert_eq!(reloaded.disable_clone_key, s.disable_clone_key);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
