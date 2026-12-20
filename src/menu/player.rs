@@ -629,6 +629,12 @@ impl MenyooState {
                     hash_hex: String::new(),
                     category_slug: "metro_npc".into(),
                 };
+                items.push(MenuItem::option(
+                    "Wardrobe Anywhere",
+                    Action::OpenWardrobeAnywhere,
+                    "Opens the game's own wardrobe (outfits & trunk) where you stand, as Jason/Lucia on foot!",
+                    true,
+                ));
                 items.push(MenuItem::sep("---Quick Strip & Base Presets---"));
                 items.push(MenuItem::option(
                     "Strip All Clothes (Player)",

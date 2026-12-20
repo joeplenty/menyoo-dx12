@@ -36,6 +36,8 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use super::menu::BRIDGE;
 use super::trainer::{self, RvaTable};
 
+mod wardrobe_anywhere;
+
 /// Bitmask flags for continuous per-frame / periodic main-thread trainer loops.
 pub const LOOP_PLAYER_GOD: u64 = 1 << 0;
 pub const LOOP_NEVER_WANTED: u64 = 1 << 1;
@@ -647,6 +649,8 @@ pub enum MainThreadCmd {
     StripPlayerClothes,
     ApplyPlayerUnderwearPreset,
     RestoreDefaultOutfit,
+    /// Opens the game's own wardrobe where you stand (port of Kerosene's Wardrobe Anywhere).
+    OpenWardrobeAnywhere,
     StripNearbyNpcsClothes,
     TeleportToNearestPoiBlip,
     // Wave 2: Water & Sea Level, Vehicle Launch Gun cleanup, Zombie Apocalypse Horde
@@ -21326,6 +21330,9 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         }
         MainThreadCmd::RestoreDefaultOutfit => {
             apply_restore_pre_strip_or_default_outfit(base, rvas);
+        }
+        MainThreadCmd::OpenWardrobeAnywhere => {
+            wardrobe_anywhere::open(base, rvas);
         }
         MainThreadCmd::StripNearbyNpcsClothes => {
             apply_strip_nearby_npcs(base, rvas, 80.0, 64);

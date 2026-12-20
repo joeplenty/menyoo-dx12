@@ -2189,6 +2189,7 @@ pub enum Action {
     StripPlayerClothes,
     ApplyPlayerUnderwearPreset,
     RestoreDefaultOutfit,
+    OpenWardrobeAnywhere,
     StripNearbyNpcsClothes,
     ToggleStripWorldNpcs,
     TeleportNearestPoiBlip,
@@ -16762,6 +16763,12 @@ impl MenyooState {
                         Duration::from_secs(3),
                         true,
                     );
+                }
+            }
+            Action::OpenWardrobeAnywhere => {
+                if hook::enqueue(MainThreadCmd::OpenWardrobeAnywhere) {
+                    // The game's wardrobe screen takes over; a failure explains itself in a toast.
+                    self.close_menu();
                 }
             }
             Action::RestoreDefaultOutfit => {
