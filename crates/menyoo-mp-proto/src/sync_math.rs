@@ -23,10 +23,10 @@ pub const DEFAULT_PLAYOUT_DELAY_MS: u32 = 100;
 /// Adaptive interpolation buffer floor (`60 ms`) for low-latency LAN/fiber links.
 pub const MIN_ADAPTIVE_INTERP_DELAY_MS: f32 = 60.0;
 
-/// Adaptive interpolation buffer ceiling (`220 ms`): `SenderClockMapper` already removes constant
+/// Adaptive interpolation buffer ceiling (`140 ms`): `SenderClockMapper` already removes constant
 /// one-way RTT so playout delay tracks `1.5 * tx_interval_ms + 2.5 * jitter_ms` without double-counting RTT!
-/// Raised from `180 ms` so Relay / WAN jitter no longer forces premature extrapolation snap-back.
-pub const MAX_ADAPTIVE_INTERP_DELAY_MS: f32 = 220.0;
+/// Tightened from `220 ms` so stacked playout + spring smoothing no longer adds heavy on-foot lag.
+pub const MAX_ADAPTIVE_INTERP_DELAY_MS: f32 = 140.0;
 
 /// Baseline 30 Hz state transmit interval (`33.3 ms`) used in `AdaptiveJitterEstimator`.
 pub const DEFAULT_TX_INTERVAL_MS: f32 = 33.3;
@@ -821,17 +821,17 @@ impl<const N: usize> SnapshotJitterBuffer<N> {
                 }
                 return CorrectionMode::VelocityBlend(pull);
             }
-            // Gently critically-damped spring-damper velocity convergence (omega = 3.6 rad/s, zeta = 1.0)
-            // prevents 30-60 Hz velocity ringing when remote vehicle physics substeps lag by 1 frame.
-            let omega = 3.6f32;
+            // Tighter critically-damped spring-damper velocity convergence (omega = 5.2 rad/s, zeta = 1.0)
+            // keeps remote vehicles closer without waiting for a hard snap.
+            let omega = 5.2f32;
             let vel_err = vec3_sub(target.vel, current_vel);
             let spring_acc =
                 vec3_add(vec3_scale(delta, omega * omega), vec3_scale(vel_err, 2.0 * omega));
             let mut blended = vec3_add(current_vel, vec3_scale(spring_acc, dt));
-            // Anchor cleanly to target velocity + mild proportional pull (2.5 s^-1) so cruise speeds stay silky smooth.
+            // Anchor cleanly to target velocity + stronger proportional pull (4.0 s^-1) so cruise stays tight.
             blended = vec3_add(
-                vec3_scale(blended, 0.50),
-                vec3_scale(vec3_add(target.vel, vec3_scale(delta, 2.5)), 0.50),
+                vec3_scale(blended, 0.42),
+                vec3_scale(vec3_add(target.vel, vec3_scale(delta, 4.0)), 0.58),
             );
             let max_speed = target_spd + 10.0;
             let spd = vec3_len(blended);

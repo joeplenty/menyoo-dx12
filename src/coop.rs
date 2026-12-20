@@ -21735,11 +21735,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
             && peer_jit_ms < 6.0
         {
             ((peer.observed_tx_ms * 1.9 + peer_jit_ms * 2.5).round() as u32)
-                .clamp(60, peer_base_delay_ms.min(adaptive_delay_ms).clamp(60, 220))
+                .clamp(60, peer_base_delay_ms.min(adaptive_delay_ms).clamp(60, 140))
         } else if peer.direct_verified {
-            peer_base_delay_ms.clamp(60, 220)
+            peer_base_delay_ms.clamp(60, 140)
         } else {
-            peer_base_delay_ms.max(adaptive_delay_ms).clamp(60, 220)
+            peer_base_delay_ms.max(adaptive_delay_ms).clamp(60, 140)
         };
         peer.ped_jitter.set_playout_delay_ms(peer_delay_ms);
         peer.veh_jitter.set_playout_delay_ms(peer_delay_ms);
@@ -21863,9 +21863,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     // `v4.1.5` (P0-1) velocity-predicted lockstep Hermite on-foot: scale smoothly with
                     // `spd * dt` so sprinting / jumping / falling stays in exact Hermite lockstep!
                     let ped_lockstep_thresh = (spd * dt * 1.6 + 0.45).clamp(0.45, 2.5);
-                    peer.interp_pos = if !ped_extrap_recovering && drift <= ped_lockstep_thresh {
+                    peer.interp_pos = if !ped_extrap_recovering && drift <= ped_lockstep_thresh.max(1.8) {
                         ep.pos
                     } else {
+                        // One light follow toward the already-interpolated pose; hook.rs locomotion
+                        // owns the remaining on-foot convergence so we do not spring twice.
                         spring_converge_pos(
                             peer.interp_pos,
                             ep.pos,

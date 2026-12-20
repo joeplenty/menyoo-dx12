@@ -822,11 +822,11 @@ fn adaptive_jitter_estimator_and_high_latency_spring_convergence() {
         est_wan.record_rtt(s);
     }
     let d_wan = est_wan.interp_delay_ms();
-    let expected = (est_wan.tx_interval_ms() * 1.5 + est_wan.jitter_ms() * 2.5).clamp(60.0, 220.0);
+    let expected = (est_wan.tx_interval_ms() * 1.5 + est_wan.jitter_ms() * 2.5).clamp(60.0, 140.0);
     assert!((d_wan - expected).abs() < 0.05);
     assert!(
-        (60.0..=220.0).contains(&d_wan),
-        "WAN delay should adapt into 60..=220ms without double-counting 0.5*RTT, got {d_wan}"
+        (60.0..=140.0).contains(&d_wan),
+        "WAN delay should adapt into 60..=140ms without double-counting 0.5*RTT, got {d_wan}"
     );
     assert!(est_wan.jitter_ms() > 5.0);
 
@@ -1879,7 +1879,7 @@ fn wave10_reverse_vs_brake_deadband_jitter_non_double_count_and_distance_tiers()
     for _ in 0..40 {
         est_steady.record_arrival_delta(80.0);
     }
-    assert!(est_steady.interp_delay_ms() > 120.0 && est_steady.interp_delay_ms() <= 220.0);
+    assert!(est_steady.interp_delay_ms() > 120.0 && est_steady.interp_delay_ms() <= 140.0);
 
     // 4. Distance-tiered TX intervals: <35m -> 40Hz (25ms), 35-150m -> 30Hz (33ms), 150-260m -> 20Hz (50ms), >260m -> 8Hz (125ms).
     assert_eq!(distance_tiered_tx_interval_ms(12.0), 25);
