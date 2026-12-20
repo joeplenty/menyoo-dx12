@@ -111881,6 +111881,7 @@ pub(crate) fn should_bind_peer_to_local_vehicle_no_dup(
 /// Wave 10 (`#1277` §3): Strict `CPortalTracker` refresh guard for remote peds — triggers ONLY when
 /// the ped's interior actually changes OR on a true long warp (`> 25.0 m`), eliminating the 1 Hz
 /// `fn_ped_teleport(..., bWarp=1, bResetCamPortal=1)` animation/IK reset flicker on walking peds!
+#[cfg(test)]
 #[inline]
 pub(crate) fn should_refresh_coop_ped_portal(
     last_pos: [f32; 3],
