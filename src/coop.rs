@@ -4147,6 +4147,36 @@ fn compute_transport_tier_badge_locked(rt: &CoopRuntime) -> String {
     }
 }
 
+/// A session line (the top pill or the Session Status value: parts joined by `" · "`) as the menu
+/// shows it. Menyoo's own words of the line go through `"Session: <word>"` keys (`HOST`, `ONLINE`,
+/// `LIVE`, `PUBLIC`, `STORY 4P`, the link of a tier such as `Direct 18ms` …); lobby names, room
+/// codes, counts and ping times stay as they are.
+pub fn session_line_shown(line: &str) -> String {
+    if crate::i18n::is_english() {
+        return line.to_owned();
+    }
+    let parts: Vec<String> = line
+        .split(" · ")
+        .map(|part| {
+            let ping = part.rsplit_once(' ').filter(|(_, ms)| {
+                ms.strip_suffix("ms")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            });
+            match ping {
+                Some((word, ms)) => format!("{} {ms}", crate::i18n::tr_name("Session", word)),
+                None => crate::i18n::tr_name("Session", part).into_owned(),
+            }
+        })
+        .collect();
+    if crate::i18n::is_rtl() {
+        // A right-to-left line: the standard RLM in front and after every part keeps the parts in
+        // order even where English parts (lobby name, room code, count) follow each other.
+        format!("\u{200F}{}", parts.join("\u{200F} · "))
+    } else {
+        parts.join(" · ")
+    }
+}
+
 fn build_session_pill_line(
     mode: u8,
     lobby_name: &str,

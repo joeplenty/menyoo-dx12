@@ -8381,7 +8381,8 @@ impl MenyooRenderer {
             None,
         );
         let left_max_w = (bar_w - rw - 34).max(80);
-        let raw_left = format!("RANDOMIZER  •  {}", crate::i18n::tr(hud.last_effect_name));
+        let raw_left =
+            crate::i18n::tr_fmt("RANDOMIZER  •  {}", &[&crate::i18n::tr(hud.last_effect_name)]);
         let left_lbl = fit_text_ellipsis(
             &mut self.text,
             &raw_left,
@@ -8781,20 +8782,31 @@ impl MenyooRenderer {
             } else {
                 ""
             };
-            let partner_badge = if tag.is_story_partner && !clean_lbl.contains("[Partner]") {
-                " [Partner]"
-            } else {
-                ""
+            // A badge in the menu language; after a right-to-left badge in a left-to-right caption
+            // (an English player name) the standard LRM keeps the wanted stars and distance after it.
+            let name_rtl = crate::i18n::starts_rtl(&clean_lbl);
+            let badge = |key: &str| -> String {
+                let shown = crate::i18n::tr(key);
+                if !name_rtl && crate::i18n::starts_rtl(&shown) {
+                    format!("{shown}\u{200E}")
+                } else {
+                    shown.into_owned()
+                }
             };
-            let passive_badge = if tag.is_passive { " [PASSIVE]" } else { "" };
+            let partner_badge = if tag.is_story_partner && !clean_lbl.contains("[Partner]") {
+                badge(" [Partner]")
+            } else {
+                String::new()
+            };
+            let passive_badge = if tag.is_passive { badge(" [PASSIVE]") } else { String::new() };
             let role_badge = if tag.in_vehicle {
                 if tag.seat_idx >= 1 {
-                    " [PSG]"
+                    badge(" [PSG]")
                 } else {
-                    " [DRV]"
+                    badge(" [DRV]")
                 }
             } else {
-                ""
+                String::new()
             };
             let typing_badge = if tag.is_typing {
                 match ((phase * 3.0) as u32) % 3 {
@@ -9468,7 +9480,7 @@ impl MenyooRenderer {
         if !hud.active {
             return;
         }
-        let pill_text = Self::format_coop_session_pill_text(hud);
+        let pill_text = super::coop::session_line_shown(&Self::format_coop_session_pill_text(hud));
 
         let (dot_col, dot_glow) = match hud.rtt_ms {
             Some(ms) if ms < 80 => (Rgba::new(74, 222, 128, 255), Rgba::new(74, 222, 128, 72)),
@@ -9480,14 +9492,13 @@ impl MenyooRenderer {
         let font = MenuFont::Arial;
         let px_h = 13i32;
         let (txt_w, txt_h) = self.text.measure_volatile(&pill_text, font, px_h, true);
-        let mut chips: Vec<(&'static str, Rgba, Rgba, i32)> = Vec::with_capacity(5);
+        let mut chips: Vec<(std::borrow::Cow<'static, str>, Rgba, Rgba, i32)> = Vec::with_capacity(5);
         if hud.story_coop_mode {
-            let story_lbl = if hud.story_coop_max_players >= 4 {
-                "STORY 4P"
-            } else {
-                "STORY 2P"
-            };
-            let (w, _) = self.text.measure(story_lbl, font, px_h, true);
+            let story_lbl = crate::i18n::tr_name(
+                "Session",
+                if hud.story_coop_max_players >= 4 { "STORY 4P" } else { "STORY 2P" },
+            );
+            let (w, _) = self.text.measure(&story_lbl, font, px_h, true);
             chips.push((
                 story_lbl,
                 Rgba::new(56, 224, 255, 255),
@@ -9499,19 +9510,21 @@ impl MenyooRenderer {
             || hud.session_pill_line.contains("[PW]");
         if is_pw {
             let (w, _) = self.text.measure("[PW]", font, px_h, true);
-            chips.push(("[PW]", Rgba::new(253, 224, 71, 255), Rgba::new(78, 56, 12, 232), w + 14));
+            chips.push(("[PW]".into(), Rgba::new(253, 224, 71, 255), Rgba::new(78, 56, 12, 232), w + 14));
         }
         if hud.fair_play_no_godmode {
-            let (w, _) = self.text.measure("FAIR PLAY", font, px_h, true);
-            chips.push(("FAIR PLAY", Rgba::new(251, 191, 36, 255), Rgba::new(72, 46, 10, 232), w + 14));
+            let fair_play = crate::i18n::tr_name("Session", "FAIR PLAY");
+            let (w, _) = self.text.measure(&fair_play, font, px_h, true);
+            chips.push((fair_play, Rgba::new(251, 191, 36, 255), Rgba::new(72, 46, 10, 232), w + 14));
         }
         if hud.friendly_fire {
             let (w, _) = self.text.measure("PvP", font, px_h, true);
-            chips.push(("PvP", Rgba::new(252, 165, 165, 255), Rgba::new(92, 20, 24, 232), w + 14));
+            chips.push(("PvP".into(), Rgba::new(252, 165, 165, 255), Rgba::new(92, 20, 24, 232), w + 14));
         }
         if hud.passive_mode {
-            let (w, _) = self.text.measure("PASSIVE", font, px_h, true);
-            chips.push(("PASSIVE", Rgba::new(186, 230, 253, 255), Rgba::new(16, 52, 74, 232), w + 14));
+            let passive = crate::i18n::tr_name("Session", "PASSIVE");
+            let (w, _) = self.text.measure(&passive, font, px_h, true);
+            chips.push((passive, Rgba::new(186, 230, 253, 255), Rgba::new(16, 52, 74, 232), w + 14));
         }
         let outer_pad = 14i32;
         let dot_r = 4.0f32;
@@ -9589,7 +9602,7 @@ impl MenyooRenderer {
                 .fill_rounded_rect(chip_x, chip_y, chip_w, chip_h, 6.0, bg);
             self.text.draw(
                 &mut self.canvas,
-                lbl,
+                &lbl,
                 chip_x + 7,
                 text_y,
                 font,
@@ -10362,9 +10375,9 @@ impl MenyooRenderer {
         let px_h = 13i32;
         let (mode_w, mode_h) = self.text.measure_volatile(&mode_badge, font, px_h, true);
         let (lobby_w, _) = self.text.measure_volatile(&lobby_lbl, font, px_h, true);
-        let fp_text = "FAIR PLAY";
+        let fp_text = crate::i18n::tr_name("Session", "FAIR PLAY");
         let (fp_w, _) = if snap.fair_play_no_godmode {
-            self.text.measure(fp_text, font, px_h, true)
+            self.text.measure(&fp_text, font, px_h, true)
         } else {
             (0, 0)
         };
@@ -10475,7 +10488,7 @@ impl MenyooRenderer {
             );
             self.text.draw(
                 &mut self.canvas,
-                fp_text,
+                &fp_text,
                 cx + chip_pad_x,
                 py + (pill_h - mode_h) / 2,
                 font,
@@ -11114,13 +11127,13 @@ impl MenyooRenderer {
 
             // Compact live target pill directly below center crosshair when hovering or dragging!
             if aim.hovered_ptr != 0 || aim.dragging {
-                let kind_lbl = match aim.hovered_kind {
+                let kind_lbl = crate::i18n::tr(match aim.hovered_kind {
                     1 => "VEH",
                     2 => "PED",
                     0 => "OBJ",
                     _ => "ENT",
-                };
-                let db_tag = if aim.hovered_in_db { " [DB]" } else { "" };
+                });
+                let db_tag = if aim.hovered_in_db { crate::i18n::tr(" [DB]") } else { "".into() };
                 let dist_tag = if aim.dragging {
                     format!("  •  {:.1}m", aim.drag_dist)
                 } else {

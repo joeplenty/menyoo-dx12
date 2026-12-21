@@ -52,12 +52,20 @@ impl MenyooState {
                             format!("{story_prefix}LIVE · {total_players}/{max_players} · {tier_badge}{net_suffix}")
                         }
                     };
-                    items.push(MenuItem::tag(
-                        "Session Status",
-                        truncate_menu_label(&status_val, 36),
-                        "Live session status, active connection tier, player count & ping.",
-                        true,
-                    ));
+                    let status_shown = if status_val == "CONNECTING..." {
+                        crate::i18n::tr(&status_val).into_owned()
+                    } else {
+                        crate::coop::session_line_shown(&status_val)
+                    };
+                    items.push(
+                        MenuItem::tag(
+                            "Session Status",
+                            truncate_menu_label(&status_val, 36),
+                            "Live session status, active connection tier, player count & ping.",
+                            true,
+                        )
+                        .value_shown(truncate_shown(&status_shown, 36)),
+                    );
                     // Contextual In-Mission Bar: appears ONLY during an active Story Mission!
                     if crate::coop::is_story_mission_active() {
                         let party_badge = if crate::coop::story_coop_max_players() >= 4 {

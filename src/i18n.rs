@@ -270,8 +270,14 @@ fn translate_slot(pack: &LanguagePack, t: &TextTemplate, value: &str, depth: u8)
     if !value.chars().any(char::is_alphabetic) {
         return None;
     }
-    template_context_hit(pack, t, value)
-        .or_else(|| lookup_in_pack(pack, value))
+    if let Some(hit) = template_context_hit(pack, t, value) {
+        return Some(hit);
+    }
+    // A key name (`Home`, `HOME`, `Delete`) is the name of a key, not a word: it stays as it is.
+    if crate::config::is_key_name(value) {
+        return None;
+    }
+    lookup_in_pack(pack, value)
         .or_else(|| lookup_numbered(pack, value))
         .or_else(|| if depth + 1 < 3 { lookup_template(pack, value, depth + 1) } else { None })
 }
@@ -1881,6 +1887,7 @@ mod tests {
             "Slot #{} [{}]":"Place {} ({})",
             "ON":"on",
             "Home":"house",
+            "Beach":"shore",
             "Animation Player":"Anim player"
         }}"#;
         let pack = parse_language_pack(raw, "xx-XX").expect("test pack");
@@ -1897,7 +1904,9 @@ mod tests {
         assert_eq!(zero_numbers("No digits"), None);
 
         // Templates: slots by name or by place, values translated when they are keys.
-        assert_eq!(t("Warped -> Home").as_deref(), Some("Went to house"));
+        assert_eq!(t("Warped -> Beach").as_deref(), Some("Went to shore"));
+        // A key name in a slot is the name of a key, not a word (`Press HOME.`, `Bound to Home`).
+        assert_eq!(t("Warped -> Home").as_deref(), Some("Went to Home"));
         assert_eq!(t("Slot #3 [ON]").as_deref(), Some("Place 3 (on)"));
         assert_eq!(
             t("Saved \"Night Run\" (12 weapons)").as_deref(),
@@ -1966,6 +1975,7 @@ mod tests {
         assert_eq!(search_fold("كيف"), "کیف");
         assert_eq!(search_fold("God MODE"), "god mode");
         assert!(crate::config::is_key_name("Delete") && crate::config::is_key_name("F9"));
+        assert!(crate::config::is_key_name("HOME") && crate::config::is_key_name("Home"));
         assert!(!crate::config::is_key_name("None") && !crate::config::is_key_name("Delete All"));
     }
 

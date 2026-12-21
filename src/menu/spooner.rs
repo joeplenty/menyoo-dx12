@@ -238,13 +238,23 @@ impl MenyooState {
                             if god { "G" } else { "-" },
                             if attached { "A" } else { "-" }
                         );
-                        items.push(MenuItem::tick(
-                            &format!("#{} [{}] 0x{:08X} ({})", idx + 1, k_lbl, (hash64 >> 32) as u32, flags),
-                            idx == hud.selected_idx,
-                            Action::SpoonerSelectIndex(idx),
-                            &format!("Select {} ptr=0x{:X} hash=0x{:016X} (F=Frozen G=God A=Attached)", k_lbl, ptr, hash64),
-                            true,
-                        ));
+                        let hash32 = (hash64 >> 32) as u32;
+                        items.push(
+                            MenuItem::tick(
+                                &format!("#{} [{}] 0x{:08X} ({})", idx + 1, k_lbl, hash32, flags),
+                                idx == hud.selected_idx,
+                                Action::SpoonerSelectIndex(idx),
+                                &format!("Select {} ptr=0x{:X} hash=0x{:016X} (F=Frozen G=God A=Attached)", k_lbl, ptr, hash64),
+                                true,
+                            )
+                            .label_shown(format!(
+                                "#{} [{}] 0x{:08X} ({})",
+                                idx + 1,
+                                crate::i18n::tr(k_lbl),
+                                hash32,
+                                flags
+                            )),
+                        );
                     }
                 }
             }
