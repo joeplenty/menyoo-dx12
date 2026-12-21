@@ -296,17 +296,37 @@ impl MenyooState {
                     };
                     cats.is_empty() || cats.iter().any(|&c| c.eq_ignore_ascii_case(cat))
                 };
-                let fmt_veh_desc = |v: &CheatVehicleEntry, dev: bool| -> String {
+                // Vehicle names and models are data (English); the class uses its own key. Gives
+                // the English description and the one to show.
+                let fmt_veh_desc = |v: &CheatVehicleEntry, dev: bool| -> (String, String) {
+                    let class = list_name("Vehicle Class", &v.category);
                     if dev {
                         if v.model_name.is_empty() {
-                            format!("{} · 0x{:016X}", v.category, v.hash64)
+                            (
+                                format!("{} · 0x{:016X}", v.category, v.hash64),
+                                format!("{class} · 0x{:016X}", v.hash64),
+                            )
                         } else {
-                            format!("{} · {} (0x{:016X})", v.category, v.model_name, v.hash64)
+                            (
+                                format!("{} · {} (0x{:016X})", v.category, v.model_name, v.hash64),
+                                format!("{class} · {} (0x{:016X})", v.model_name, v.hash64),
+                            )
                         }
                     } else if v.model_name.is_empty() {
-                        format!("{} · Spawn in front of player", v.category)
+                        built("{} · Spawn in front of player", &[&v.category], &[&class])
                     } else {
-                        format!("{} · {}", v.category, v.model_name)
+                        (format!("{} · {}", v.category, v.model_name), format!("{class} · {}", v.model_name))
+                    }
+                };
+                // The preview card's class line, shown translated.
+                let class_line = |v: &CheatVehicleEntry, dev: bool, with_model: bool| -> String {
+                    let class = list_name("Vehicle Class", &v.category);
+                    if dev {
+                        format!("{class}  •  0x{:08X}", (v.hash64 >> 32) as u32)
+                    } else if with_model && !v.model_name.is_empty() {
+                        format!("{class}  •  {}", v.model_name)
+                    } else {
+                        class.into_owned()
                     }
                 };
                 let needle = self.vehicle_search.trim().to_ascii_lowercase();
@@ -351,20 +371,16 @@ impl MenyooState {
                         for idx in matched {
                             let v = &self.live_vehicles[idx];
                             let cat_slug = vehicle_category_slug(&v.category, &v.name);
-                            let desc = fmt_veh_desc(v, self.cfg.developer_mode);
+                            let (desc, desc_shown) = fmt_veh_desc(v, self.cfg.developer_mode);
                             let row_label = truncate_menu_label(&v.name, 36);
                             items.push(
                                 MenuItem::option(&row_label, Action::SpawnLiveVehicle(idx), &desc, true)
+                                    .keep_label()
+                                    .desc_shown(desc_shown)
                                     .with_preview_spec(PreviewSpec {
                                         kind: PreviewKind::Vehicle,
                                         title: v.name.clone(),
-                                        subtitle: if self.cfg.developer_mode {
-                                            format!("{}  •  0x{:08X}", v.category, (v.hash64 >> 32) as u32)
-                                        } else if !v.model_name.is_empty() {
-                                            format!("{}  •  {}", v.category, v.model_name)
-                                        } else {
-                                            v.category.clone()
-                                        },
+                                        subtitle: class_line(v, self.cfg.developer_mode, true),
                                         badge: cat_slug.to_ascii_uppercase(),
                                         exact_slug: slugify(&v.name),
                                         hash_hex: format!("{:016x}", v.hash64),
@@ -393,12 +409,16 @@ impl MenyooState {
                                 continue;
                             }
                             let cat_slug = vehicle_category_slug(cat, name);
+                            let (class_desc, class_desc_shown) =
+                                built("Class: {cat}", &[cat], &[&list_name("Vehicle Class", cat)]);
                             items.push(
-                                MenuItem::option(name, Action::SpawnVehicle(idx), &format!("Class: {cat}"), false)
+                                MenuItem::option(name, Action::SpawnVehicle(idx), &class_desc, false)
+                                    .keep_label()
+                                    .desc_shown(class_desc_shown.clone())
                                     .with_preview_spec(PreviewSpec {
                                         kind: PreviewKind::Vehicle,
                                         title: (*name).to_owned(),
-                                        subtitle: format!("Class: {cat}"),
+                                        subtitle: class_desc_shown,
                                         badge: cat_slug.to_ascii_uppercase(),
                                         exact_slug: slugify(name),
                                         hash_hex: String::new(),
@@ -528,22 +548,23 @@ impl MenyooState {
                             for &idx in &self.filtered_veh_indices {
                                 let v = &self.live_vehicles[idx];
                                 if v.category != last_cat {
-                                    items.push(MenuItem::sep(&format!("---{}---", v.category)));
+                                    items.push(
+                                        MenuItem::sep(&format!("---{}---", v.category))
+                                            .label_shown(format!("---{}---", list_name("Vehicle Class", &v.category))),
+                                    );
                                     last_cat = v.category.as_str();
                                 }
                                 let cat_slug = vehicle_category_slug(&v.category, &v.name);
-                                let desc = fmt_veh_desc(v, self.cfg.developer_mode);
+                                let (desc, desc_shown) = fmt_veh_desc(v, self.cfg.developer_mode);
                                 let row_label = truncate_menu_label(&v.name, 36);
                                 items.push(
                                     MenuItem::option(&row_label, Action::SpawnLiveVehicle(idx), &desc, true)
+                                        .keep_label()
+                                        .desc_shown(desc_shown)
                                         .with_preview_spec(PreviewSpec {
                                             kind: PreviewKind::Vehicle,
                                             title: v.name.clone(),
-                                            subtitle: if self.cfg.developer_mode {
-                                                format!("{}  •  0x{:08X}", v.category, (v.hash64 >> 32) as u32)
-                                            } else {
-                                                v.category.clone()
-                                            },
+                                            subtitle: class_line(v, self.cfg.developer_mode, false),
                                             badge: cat_slug.to_ascii_uppercase(),
                                             exact_slug: slugify(&v.name),
                                             hash_hex: format!("{:016x}", v.hash64),
@@ -564,12 +585,16 @@ impl MenyooState {
                                     continue;
                                 }
                                 let cat_slug = vehicle_category_slug(cat, name);
+                                let (class_desc, class_desc_shown) =
+                                    built("Class: {cat}", &[cat], &[&list_name("Vehicle Class", cat)]);
                                 items.push(
-                                    MenuItem::option(name, Action::SpawnVehicle(idx), &format!("Class: {cat}"), false)
+                                    MenuItem::option(name, Action::SpawnVehicle(idx), &class_desc, false)
+                                        .keep_label()
+                                        .desc_shown(class_desc_shown.clone())
                                         .with_preview_spec(PreviewSpec {
                                             kind: PreviewKind::Vehicle,
                                             title: (*name).to_owned(),
-                                            subtitle: format!("Class: {cat}"),
+                                            subtitle: class_desc_shown,
                                             badge: cat_slug.to_ascii_uppercase(),
                                             exact_slug: slugify(name),
                                             hash_hex: String::new(),
@@ -587,13 +612,15 @@ impl MenyooState {
                                     continue;
                                 }
                                 let cat_slug = vehicle_category_slug(&v.category, &v.name);
-                                let desc = fmt_veh_desc(v, self.cfg.developer_mode);
+                                let (desc, desc_shown) = fmt_veh_desc(v, self.cfg.developer_mode);
                                 items.push(
                                     MenuItem::option(&v.name, Action::SpawnBuiltInVehicle(idx), &desc, true)
+                                        .keep_label()
+                                        .desc_shown(desc_shown)
                                         .with_preview_spec(PreviewSpec {
                                             kind: PreviewKind::Vehicle,
                                             title: v.name.clone(),
-                                            subtitle: v.category.clone(),
+                                            subtitle: class_line(v, false, false),
                                             badge: cat_slug.to_ascii_uppercase(),
                                             exact_slug: slugify(&v.name),
                                             hash_hex: format!("{:016x}", v.hash64),
@@ -746,7 +773,13 @@ impl MenyooState {
                 } else {
                     self.veh_plate_text.clone()
                 };
-                items.push(MenuItem::option(&format!("License Plate Text: [{plate_disp}]"), Action::OpenTextPrompt(TextPromptKind::CustomPlate), "Type up to 8 chars (A-Z, 0-9, space) to update plates & save with builds!", true));
+                // The plate text is the player's own: kept whole.
+                let (plate_lbl, plate_shown) =
+                    built("License Plate Text: [{plate_disp}]", &[&plate_disp], &[&plate_disp]);
+                items.push(
+                    MenuItem::option(&plate_lbl, Action::OpenTextPrompt(TextPromptKind::CustomPlate), "Type up to 8 chars (A-Z, 0-9, space) to update plates & save with builds!", true)
+                        .label_shown(plate_shown),
+                );
                 items.push(MenuItem::option("Randomize License Plate", Action::RandomizeVehiclePlate, "Generates a fresh randomized license plate on your current vehicle!", true));
                 items.push(MenuItem::slider("Window Tint Level", TINT_NAMES[(self.veh_tint_id as usize) % TINT_NAMES.len()].into(), Action::AdjustVehTintId, "Cycles glass tint from Crystal Clear -> Light Smoke -> Dark Smoke -> Limo -> Pure Black!", true));
                 items.push(MenuItem::slider("Window Tint Opacity (%)", format!("{}%", (self.veh_tint_param * 100.0).round() as u32), Action::AdjustVehTintParam, "Fine-tune glass & clearcoat shade opacity (0% Clear - 100% Blackout)!", true));
@@ -757,13 +790,14 @@ impl MenyooState {
                 items.push(MenuItem::sep("---Quick Paint & Neon Swatches---"));
                 for (idx, (name, rgb)) in PRESET_COLOURS.iter().enumerate() {
                     let matched = self.veh_neon_enabled && self.veh_neon_rgb == *rgb;
+                    let (neon_lbl, neon_shown) = built("Neon: {name}", &[name], &[&crate::i18n::tr(name)]);
                     items.push(MenuItem::tick(
-                        &format!("Neon: {name}"),
+                        &neon_lbl,
                         matched,
                         Action::ApplyVehNeonPreset(idx),
                         "Enable underglow neon & apply preset colour live",
                         true,
-                    ).with_preview(Rgba::new(rgb[0], rgb[1], rgb[2], 255)));
+                    ).label_shown(neon_shown).with_preview(Rgba::new(rgb[0], rgb[1], rgb[2], 255)));
                 }
                 items.push(MenuItem::sep("---Primary RGB Swatches---"));
                 for (idx, (name, rgb)) in PRESET_COLOURS.iter().enumerate() {
@@ -890,19 +924,36 @@ impl MenyooState {
                             format_lsc_item_value_label(item_h, cached_nm, cur_pos, cat.items.len())
                         };
                         let part_desc = describe_lsc_category(&cat.label);
-                        let desc = if let Some(full_nm) = named_opt {
+                        let n = cat.items.len().to_string();
+                        // Part names are the game's own (data): kept whole in the value and the text.
+                        let is_named = named_opt.is_some();
+                        let (desc, desc_shown) = if let Some(full_nm) = named_opt {
                             let item_h = cat.items.get(cur_pos - 1).copied().unwrap_or(0);
-                            format!("{full_nm} (0x{item_h:08X}) — Left/Right cycles all {} live parts!", cat.items.len())
+                            let hex = format!("{item_h:08X}");
+                            built(
+                                "{full_nm} (0x{item_h:08X}) — Left/Right cycles all {} live parts!",
+                                &[&full_nm, &hex, &n],
+                                &[&full_nm, &hex, &n],
+                            )
                         } else {
-                            format!("{part_desc} — Left/Right cycles all {} live parts (0 = Stock)!", cat.items.len())
+                            built(
+                                "{part_desc} — Left/Right cycles all {} live parts (0 = Stock)!",
+                                &[&part_desc, &n],
+                                &[&crate::i18n::tr(&part_desc), &n],
+                            )
                         };
-                        items.push(MenuItem::slider(
+                        let mut row = MenuItem::slider(
                             &truncate_menu_label(&cat.label, 30),
-                            val_lbl,
+                            val_lbl.clone(),
                             Action::CycleVehicleLscCatItem(idx),
                             &desc,
                             true,
-                        ));
+                        )
+                        .desc_shown(desc_shown);
+                        if is_named {
+                            row = row.value_shown(val_lbl);
+                        }
+                        items.push(row);
                     }
                 }
             }
@@ -1117,14 +1168,18 @@ impl MenyooState {
                 } else {
                     for (idx, name) in self.saved_vehicles.iter().enumerate() {
                         let cat_slug = vehicle_category_slug("Cars", name);
-                        let (label, action, desc) = if self.saved_vehicle_delete_mode {
+                        // Saved ride names are the player's own file names: kept whole.
+                        let (label, label_shown, action, desc) = if self.saved_vehicle_delete_mode {
+                            let (label, shown) = built("[DELETE] {name}", &[name], &[name]);
                             (
-                                format!("[DELETE] {name}"),
+                                label,
+                                shown,
                                 Action::DeleteSavedVehicle(idx),
                                 "Permanently deletes this saved custom ride .json from menyooStuff/Vehicles/!",
                             )
                         } else {
                             (
+                                name.clone(),
                                 name.clone(),
                                 Action::LoadSavedVehicle(idx),
                                 "Spawns saved custom vehicle & restores paint, mods, tint, neon RGB, grip & tuning!",
@@ -1135,7 +1190,7 @@ impl MenyooState {
                             action,
                             desc,
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).label_shown(label_shown).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Vehicle,
                             title: name.clone(),
                             subtitle: if self.saved_vehicle_delete_mode {

@@ -464,12 +464,13 @@ impl MenyooState {
                 if !self.custom_themes.is_empty() {
                     items.push(MenuItem::sep("---Saved Custom Themes---"));
                     for (idx, name) in self.custom_themes.iter().enumerate() {
+                        // Theme file names are the player's own: kept whole.
                         items.push(MenuItem::option(
                             name,
                             Action::ApplyCustomTheme(idx),
                             "Load custom theme from menyooStuff/Themes/",
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
                 items.push(MenuItem::sep("---16 Built-In Themes---"));

@@ -87,6 +87,33 @@ pub fn starts_ltr(text: &str) -> bool {
     false
 }
 
+/// `kept`, the start of a text that is too long, with `...` after it. The dots never follow a space
+/// or an opening bracket (`Service Worker (...` reads as a broken pair). In a text with right-to-left
+/// letters whose cut falls in an English piece (its last letter is Latin), an `LRM` goes before the
+/// dots, so they stay right after the cut word instead of moving to the far end of the line.
+pub fn with_ellipsis(kept: &str) -> String {
+    let trimmed = kept.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '(' | '[' | '{' | '<' | '\u{200E}' | '\u{200F}')
+    });
+    let mut out = String::with_capacity(trimmed.len() + 6);
+    out.push_str(trimmed);
+    let last_letter_ltr = trimmed
+        .chars()
+        .rev()
+        .find(|&c| is_strong_rtl(c) || c.is_alphabetic())
+        .is_some_and(|c| !is_strong_rtl(c));
+    if last_letter_ltr && trimmed.chars().any(is_strong_rtl) {
+        out.push('\u{200E}');
+    }
+    out.push_str("...");
+    out
+}
+
+/// Whether `c` is a right-to-left letter (bidirectional class R or AL) or `RLM`.
+pub fn is_strong_rtl_char(c: char) -> bool {
+    is_strong_rtl(c)
+}
+
 /// Characters of Unicode bidirectional class R or AL (Unicode 15.1): Hebrew, Arabic, Persian,
 /// Syriac, Thaana, N'Ko... letters, `RLM` and `ALM`; and the right-to-left scripts outside the
 /// Basic Multilingual Plane. Digits, signs and combining marks of these scripts are not strong.
@@ -225,9 +252,7 @@ fn fill_template(pack: &LanguagePack, t: &TextTemplate, values: &[&str], depth: 
             named(name)?
         };
         out.push_str(&rest[..open]);
-        let has_letters = value.chars().any(char::is_alphabetic);
-        let in_context = has_letters.then(|| template_context_hit(pack, t, value)).flatten();
-        match in_context.or_else(|| has_letters.then(|| translate_phrase(pack, value, depth + 1)).flatten()) {
+        match translate_slot(pack, t, value, depth) {
             Some(tr) => out.push_str(&tr),
             None => out.push_str(value),
         }
@@ -235,6 +260,109 @@ fn fill_template(pack: &LanguagePack, t: &TextTemplate, values: &[&str], depth: 
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// The translation of a value taken from a slot of a shown text: its context entry (a weather name
+/// in a weather text), its own entry (`ON`, `Player`), its number-free entry or a template entry.
+/// Nothing else: a value can be a name (a ped, an animation, a place), and a name must not be
+/// translated piece by piece (the `(Light)` of `Zombie Attack (Light)`, the `Break` of a weapon).
+fn translate_slot(pack: &LanguagePack, t: &TextTemplate, value: &str, depth: u8) -> Option<String> {
+    if !value.chars().any(char::is_alphabetic) {
+        return None;
+    }
+    template_context_hit(pack, t, value)
+        .or_else(|| lookup_in_pack(pack, value))
+        .or_else(|| lookup_numbered(pack, value))
+        .or_else(|| if depth + 1 < 3 { lookup_template(pack, value, depth + 1) } else { None })
+}
+
+/// The slot names of a template key written as in the code (`""` for an unnamed slot such as `{}`
+/// or `{:08X}`), in order; `None` when a brace is not closed.
+fn slot_names(key: &str) -> Option<Vec<&str>> {
+    let mut names = Vec::new();
+    let mut rest = key;
+    while let Some(open) = rest.find('{') {
+        let close = open + rest[open..].find('}')?;
+        names.push(rest[open + 1..close].split(':').next().unwrap_or("").trim());
+        rest = &rest[close + 1..];
+    }
+    Some(names)
+}
+
+/// Puts `values`, given in the order of the slots of `key`, into the slots of `text` (`key` itself
+/// or its translation): a named slot by its name, an unnamed one by its place among the unnamed
+/// slots. `None` when the counts do not fit or `text` has a slot that `key` does not.
+fn fill_slots(key: &str, text: &str, values: &[&str]) -> Option<String> {
+    let names = slot_names(key)?;
+    if names.len() != values.len() {
+        return None;
+    }
+    let unnamed: Vec<&str> = names.iter().zip(values).filter(|(n, _)| n.is_empty()).map(|(_, v)| *v).collect();
+    let mut next_unnamed = 0;
+    let mut out = String::with_capacity(text.len() + values.iter().map(|v| v.len()).sum::<usize>());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let close = open + rest[open..].find('}')?;
+        let name = rest[open + 1..close].split(':').next().unwrap_or("").trim();
+        let value = if name.is_empty() {
+            let v = unnamed.get(next_unnamed).copied()?;
+            next_unnamed += 1;
+            v
+        } else {
+            names.iter().position(|n| *n == name).map(|i| values[i])?
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(value);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Builds a text from a template key written as in the code (`"[{}] {} -> {tgt_lbl}"`) and its
+/// values, given in the order of the key's slots (format slots such as `{:08X}` take the value
+/// already written). The active pack's translation of the key gets each value in its own slot. The
+/// values are put in exactly as given, so a name (a ped, an animation) stays whole; pass a
+/// translated value ([`tr`], [`tr_name`]) for a slot that holds a menu text. English, or a pack
+/// without the key, fills the key itself, which gives the same text as `format!`.
+pub fn tr_fmt(key: &str, values: &[&str]) -> String {
+    if !IS_ENGLISH.load(Ordering::Relaxed) {
+        let st = state_lock().read().unwrap_or_else(|e| e.into_inner());
+        if let Some(out) = st
+            .active_idx
+            .and_then(|i| st.packs.get(i))
+            .and_then(|pack| pack.strings.get(key))
+            .and_then(|translation| fill_slots(key, translation, values))
+        {
+            return out;
+        }
+    }
+    fill_slots(key, key, values).unwrap_or_else(|| key.to_owned())
+}
+
+/// The English text of a template key and its values, whatever language is active: the same text
+/// as `format!` with the values already written (see [`tr_fmt`]).
+pub fn fill_key(key: &str, values: &[&str]) -> String {
+    fill_slots(key, key, values).unwrap_or_else(|| key.to_owned())
+}
+
+/// Translates `name`, an entry of the name list `context` (`"Tattoo Zone"`, `"Item Category"`),
+/// only through its own key `"<context>: <name>"`. A name is never looked up as an ordinary menu
+/// text, so the body zone `Back` never shows as the go-back command. English, or no such key, shows
+/// `name` itself.
+pub fn tr_name<'a>(context: &str, name: &'a str) -> Cow<'a, str> {
+    if IS_ENGLISH.load(Ordering::Relaxed) || name.is_empty() {
+        return Cow::Borrowed(name);
+    }
+    let st = state_lock().read().unwrap_or_else(|e| e.into_inner());
+    match st
+        .active_idx
+        .and_then(|i| st.packs.get(i))
+        .and_then(|pack| pack.strings.get(&format!("{context}: {name}")))
+    {
+        Some(hit) => Cow::Owned(hit.clone()),
+        None => Cow::Borrowed(name),
+    }
 }
 
 /// Name lists whose entries can be the same English word as a menu command (the weather `Clear`
@@ -1779,9 +1907,57 @@ mod tests {
         assert_eq!(t("Set weather: Clear").as_deref(), Some("Weather now sunny sky"));
         assert_eq!(t("Clear").as_deref(), Some("wipe"));
         assert_eq!(t("Warped ->"), None);
+        // A name in a slot is never translated piece by piece: only a whole entry counts.
+        assert_eq!(t("Warped -> Home (ON)").as_deref(), Some("Went to Home (ON)"));
         assert!(parse_template("{} {}").is_none(), "too general");
         assert!(parse_template("A {}{} B").is_none(), "slots must be apart");
         assert!(parse_template("Use {{braces}} {}").is_none());
+    }
+
+    #[test]
+    fn names_and_built_texts_keep_data_whole() {
+        let _lock = test_lock();
+        let root = make_temp_stuff("names_fmt");
+        std::fs::write(
+            root.join("languages").join("xx-XX.json"),
+            r#"{"code":"xx-XX","name":"Test","strings":{
+                "Back":"go back",
+                "Light":"calm",
+                "Tattoo Zone: Back":"spine",
+                "Remove Current Zone Tattoos ({zone_lbl})":"Wipe zone {zone_lbl}",
+                "[{}] {} (0x{:08X}) -> {tgt_lbl}":"{tgt_lbl} plays [{}] {} (0x{:08X})"
+            }}"#,
+        )
+        .unwrap();
+        init_languages(&root, "en");
+        let key = "[{}] {} (0x{:08X}) -> {tgt_lbl}";
+        let vals = ["Dances", "Zombie Attack (Light)", "0000BEEF", "Player"];
+        // English: the key filled in order, the same text as `format!`.
+        assert_eq!(tr_fmt(key, &vals), "[Dances] Zombie Attack (Light) (0x0000BEEF) -> Player");
+        assert_eq!(tr_name("Tattoo Zone", "Back").as_ref(), "Back");
+
+        assert!(set_language("xx-XX"));
+        // Values go in whole, named slots by name and unnamed ones in order.
+        assert_eq!(tr_fmt(key, &vals), "Player plays [Dances] Zombie Attack (Light) (0x0000BEEF)");
+        // No key: the key itself, filled.
+        assert_eq!(tr_fmt("{} [{}]", &["Rose", "Back"]), "Rose [Back]");
+        // A name uses only its context entry, never the menu word.
+        assert_eq!(tr_name("Tattoo Zone", "Back").as_ref(), "spine");
+        assert_eq!(tr_name("Tattoo Zone", "Light").as_ref(), "Light");
+        assert_eq!(
+            tr_fmt("Remove Current Zone Tattoos ({zone_lbl})", &[&tr_name("Tattoo Zone", "Back")]),
+            "Wipe zone spine"
+        );
+        assert!(set_language("en"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ellipsis_stays_after_the_cut_word() {
+        assert_eq!(with_ellipsis("Ambrosia Service Worker ("), "Ambrosia Service Worker...");
+        assert_eq!(with_ellipsis("تبدیل شدن به: Bank Finale — Police Offi"), "تبدیل شدن به: Bank Finale — Police Offi\u{200E}...");
+        assert_eq!(with_ellipsis("سرعت 25"), "سرعت 25...");
+        assert_eq!(with_ellipsis("Item 0x1234"), "Item 0x1234...");
     }
 
     #[test]

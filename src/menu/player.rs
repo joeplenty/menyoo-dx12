@@ -317,19 +317,30 @@ impl MenyooState {
                     true,
                 ));
                 items.push(MenuItem::sep("---All Inventory Items---"));
-                items.push(MenuItem::option(
-                    &format!("Give All in Category ({cat_lbl}, x{qty})"),
-                    Action::GiveInventoryCurrentCategory,
-                    "Grants up to 48 items matching the active category & search filter at the chosen quantity!",
-                    true,
-                ));
-                items.push(MenuItem::slider(
-                    "Item Category",
-                    cat_lbl.into(),
-                    Action::CycleInventoryCategory,
-                    "Filter 15 inventory categories (Medical, Buffs, Food, Drinks, Tools & Valuables)!",
-                    true,
-                ));
+                // Item categories are names from names.json: each uses its own key.
+                let cat_shown = list_name("Item Category", cat_lbl);
+                let qty_s = qty.to_string();
+                let (give_all, give_all_shown) =
+                    built("Give All in Category ({cat_lbl}, x{qty})", &[cat_lbl, &qty_s], &[&cat_shown, &qty_s]);
+                items.push(
+                    MenuItem::option(
+                        &give_all,
+                        Action::GiveInventoryCurrentCategory,
+                        "Grants up to 48 items matching the active category & search filter at the chosen quantity!",
+                        true,
+                    )
+                    .label_shown(give_all_shown),
+                );
+                items.push(
+                    MenuItem::slider(
+                        "Item Category",
+                        cat_lbl.into(),
+                        Action::CycleInventoryCategory,
+                        "Filter 15 inventory categories (Medical, Buffs, Food, Drinks, Tools & Valuables)!",
+                        true,
+                    )
+                    .value_shown(cat_shown.into_owned()),
+                );
                 items.push(MenuItem::slider(
                     "Grant Quantity",
                     format!("x{qty}"),
@@ -362,20 +373,27 @@ impl MenyooState {
                 for &idx in self.filtered_inventory_indices.iter().take(MAX_VISIBLE_INV_ROWS) {
                     let it = &self.inventory_catalog[idx];
                     let row = truncate_menu_label(&it.name, 36);
-                    let desc = truncate_menu_label(
-                        &if it.desc.is_empty() {
-                            format!("Give x{qty} [{}] {} (0x{:08X})", it.category, it.name, it.item_hash)
-                        } else {
-                            format!("[{}] {} (x{qty}) — {}", it.category, it.name, it.desc)
-                        },
-                        90,
+                    // Item names and the item text of names.json are data (English); only the
+                    // category and the menu's own words are translated.
+                    let cat = list_name("Item Category", &it.category);
+                    let (desc, desc_shown) = if it.desc.is_empty() {
+                        let hex = format!("{:08X}", it.item_hash);
+                        built(
+                            "Give x{qty} [{}] {} (0x{:08X})",
+                            &[&qty_s, &it.category, &it.name, &hex],
+                            &[&qty_s, &cat, &it.name, &hex],
+                        )
+                    } else {
+                        (
+                            format!("[{}] {} (x{qty}) — {}", it.category, it.name, it.desc),
+                            format!("[{cat}] {} (x{qty}) — {}", it.name, it.desc),
+                        )
+                    };
+                    items.push(
+                        MenuItem::option(&row, Action::GiveCatalogInventoryItem(idx), &truncate_menu_label(&desc, 90), true)
+                            .keep_label()
+                            .desc_shown(truncate_shown(&desc_shown, 90)),
                     );
-                    items.push(MenuItem::option(
-                        &row,
-                        Action::GiveCatalogInventoryItem(idx),
-                        &desc,
-                        true,
-                    ));
                 }
                 if matched == 0 {
                     items.push(MenuItem::tag(
@@ -757,7 +775,7 @@ impl MenyooState {
                             Action::LoadSavedOutfit(idx),
                             "Loads & applies saved full outfit (base, stacked items & morphs) from Outfits/",
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).keep_label().with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Ped,
                             title: name.clone(),
                             subtitle: "Saved Wardrobe Outfit".into(),
@@ -902,21 +920,27 @@ impl MenyooState {
                             .map(|g| crate::names::gender_label(&g))
                             .unwrap_or("Unisex");
                         let clean_name = crate::names::format_outfit_for_gender(&o.name, active_gender);
-                        let desc = if self.cfg.developer_mode {
-                            format!(
+                        // Outfit names are data (English); the gender word and the menu's text are
+                        // translated here, so the row is shown as built.
+                        let glbl_shown = crate::i18n::tr(glbl);
+                        let idx_s = idx.to_string();
+                        let (desc, desc_shown) = if self.cfg.developer_mode {
+                            let hex = format!("{:08X}", o.handle);
+                            let preset = o.preset_idx.to_string();
+                            built(
                                 "{glbl} · Outfit #{idx} (0x{:08X}, preset #{})",
-                                o.handle, o.preset_idx
+                                &[glbl, &idx_s, &hex, &preset],
+                                &[&glbl_shown, &idx_s, &hex, &preset],
                             )
                         } else {
-                            format!("{glbl} · Outfit #{idx}")
+                            built("{glbl} · Outfit #{idx}", &[glbl, &idx_s], &[&glbl_shown, &idx_s])
                         };
                         let row_label = truncate_menu_label(&format!("#{idx:03} — {clean_name}"), 36);
-                        items.push(MenuItem::option(
-                            &row_label,
-                            Action::ApplyLiveOutfit(idx),
-                            &desc,
-                            true,
-                        ));
+                        items.push(
+                            MenuItem::option(&row_label, Action::ApplyLiveOutfit(idx), &desc, true)
+                                .keep_label()
+                                .desc_shown(desc_shown),
+                        );
                     }
                     if matched > MAX_VISIBLE_OUTFIT_ROWS {
                         items.push(MenuItem::tag(
@@ -968,21 +992,25 @@ impl MenyooState {
                     ));
                 } else {
                     for (idx, name) in self.saved_outfits.iter().enumerate() {
-                        let (label, action, desc) = if self.saved_outfit_delete_mode {
+                        // Saved outfit names are the player's own file names: shown as they are.
+                        let (label, label_shown, action, desc) = if self.saved_outfit_delete_mode {
+                            let (label, shown) = built("[DELETE] {name}", &[name], &[name]);
                             (
-                                format!("[DELETE] {name}"),
+                                label,
+                                shown,
                                 Action::DeleteSavedOutfit(idx),
                                 "Permanently deletes this saved outfit .json from menyooStuff/Outfits/!",
                             )
                         } else {
                             (
                                 name.clone(),
+                                name.clone(),
                                 Action::LoadSavedOutfit(idx),
                                 "Loads base outfit, stacked items, physique & body morphs from Outfits/!",
                             )
                         };
                         items.push(
-                            MenuItem::option(&label, action, desc, true).with_preview_spec(
+                            MenuItem::option(&label, action, desc, true).label_shown(label_shown).with_preview_spec(
                                 PreviewSpec {
                                     kind: PreviewKind::Ped,
                                     title: name.clone(),
@@ -1095,26 +1123,29 @@ impl MenyooState {
                         "---Inspected Parts ({} | {g_lbl})---",
                         inspected.len()
                     )));
+                    // Part names and slots are data (English); the menu's words are translated here.
+                    let mode_shown = crate::i18n::tr(click_mode_lbl);
                     for (idx, part) in inspected.iter().enumerate() {
-                        let nice = crate::names::lookup_wardrobe_item(part.item_hash)
-                            .map(|it| format!("[{}] {}", it.slot, it.name))
+                        let item_hex = format!("{:08X}", part.item_hash);
+                        let cat_hex = format!("{:08X}", part.category_hash);
+                        let (nice, nice_shown) = crate::names::lookup_wardrobe_item(part.item_hash)
+                            .map(|it| {
+                                let n = format!("[{}] {}", it.slot, it.name);
+                                (n.clone(), n)
+                            })
                             .unwrap_or_else(|| {
-                                format!(
-                                    "Item 0x{:08X} (Cat 0x{:08X})",
-                                    part.item_hash, part.category_hash
-                                )
+                                built("Item 0x{:08X} (Cat 0x{:08X})", &[&item_hex, &cat_hex], &[&item_hex, &cat_hex])
                             });
-                        let row = truncate_menu_label(&nice, 36);
-                        let desc = format!(
+                        let (desc, desc_shown) = built(
                             "{} — Item 0x{:08X}, Cat 0x{:08X} (Mode: {click_mode_lbl})",
-                            nice, part.item_hash, part.category_hash
+                            &[&nice, &item_hex, &cat_hex, click_mode_lbl],
+                            &[&nice_shown, &item_hex, &cat_hex, &mode_shown],
                         );
-                        items.push(MenuItem::option(
-                            &row,
-                            Action::InteractInspectedPart(idx),
-                            &desc,
-                            true,
-                        ));
+                        items.push(
+                            MenuItem::option(&truncate_menu_label(&nice, 36), Action::InteractInspectedPart(idx), &desc, true)
+                                .label_shown(truncate_shown(&nice_shown, 36))
+                                .desc_shown(desc_shown),
+                        );
                     }
                 }
                 if !self.saved_part_presets.is_empty() {
@@ -1123,16 +1154,18 @@ impl MenyooState {
                         self.saved_part_presets.len()
                     )));
                     for (idx, preset) in self.saved_part_presets.iter().enumerate() {
-                        let row = truncate_menu_label(
-                            &format!("{} ({} parts)", preset.name, preset.parts.len()),
-                            36,
+                        // The preset name is the player's own: shown as it is.
+                        let n = preset.parts.len().to_string();
+                        let (row, row_shown) = built("{} ({} parts)", &[&preset.name, &n], &[&preset.name, &n]);
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&row, 36),
+                                Action::ApplySavedPartPreset(idx),
+                                "Loads preset into clipboard & equips onto Target Ped (Player/NPC)!",
+                                true,
+                            )
+                            .label_shown(truncate_shown(&row_shown, 36)),
                         );
-                        items.push(MenuItem::option(
-                            &row,
-                            Action::ApplySavedPartPreset(idx),
-                            "Loads preset into clipboard & equips onto Target Ped (Player/NPC)!",
-                            true,
-                        ));
                     }
                 }
             }
@@ -1227,21 +1260,34 @@ impl MenyooState {
                         format!("---{folder_lbl} ({cnt})---")
                     };
                     items.push(MenuItem::sep(&header));
+                    // Item names are data (English); the folder, gender and target words are
+                    // translated here, so the rows are shown as built.
+                    let folder_shown = crate::i18n::tr(folder_lbl);
+                    let tgt_shown = crate::i18n::tr(tgt_lbl);
                     for idx in folder_indices.into_iter().take(MAX_VISIBLE_WARDROBE_ROWS) {
                         let it = &self.wardrobe_items_catalog[idx];
                         let row = truncate_menu_label(&it.name, 36);
                         let glbl = crate::names::gender_label(&it.gender);
-                        let desc = if self.cfg.developer_mode {
-                            format!("{} · {} (0x{:08X}) -> {tgt_lbl}", folder_lbl, glbl, it.item_hash)
+                        let glbl_shown = crate::i18n::tr(glbl);
+                        let (desc, desc_shown) = if self.cfg.developer_mode {
+                            let hex = format!("{:08X}", it.item_hash);
+                            built(
+                                "{} · {} (0x{:08X}) -> {tgt_lbl}",
+                                &[folder_lbl, glbl, &hex, tgt_lbl],
+                                &[&folder_shown, &glbl_shown, &hex, &tgt_shown],
+                            )
                         } else {
-                            format!("{folder_lbl} · {glbl} -> {tgt_lbl}")
+                            built(
+                                "{folder_lbl} · {glbl} -> {tgt_lbl}",
+                                &[folder_lbl, glbl, tgt_lbl],
+                                &[&folder_shown, &glbl_shown, &tgt_shown],
+                            )
                         };
-                        items.push(MenuItem::option(
-                            &row,
-                            Action::EquipWardrobeCatalogItem(idx),
-                            &desc,
-                            true,
-                        ));
+                        items.push(
+                            MenuItem::option(&row, Action::EquipWardrobeCatalogItem(idx), &desc, true)
+                                .keep_label()
+                                .desc_shown(desc_shown),
+                        );
                     }
                     if cnt == 0 {
                         items.push(MenuItem::tag(
@@ -1416,21 +1462,33 @@ impl MenyooState {
                             format!("---Items ({matched} / {})---", self.wardrobe_items_catalog.len())
                         };
                         items.push(MenuItem::sep(&header));
+                        // Item names and slot ids are data (English); the gender and target words
+                        // are translated here, so the rows are shown as built.
+                        let tgt_shown = crate::i18n::tr(tgt_lbl);
                         for &idx in self.filtered_wardrobe_item_indices.iter().take(MAX_VISIBLE_WARDROBE_ROWS) {
                             let it = &self.wardrobe_items_catalog[idx];
                             let row = truncate_menu_label(&it.name, 36);
                             let glbl = crate::names::gender_label(&it.gender);
-                            let desc = if self.cfg.developer_mode {
-                                format!("{} · {} (0x{:08X}) -> {tgt_lbl}", it.slot, glbl, it.item_hash)
+                            let glbl_shown = crate::i18n::tr(glbl);
+                            let (desc, desc_shown) = if self.cfg.developer_mode {
+                                let hex = format!("{:08X}", it.item_hash);
+                                built(
+                                    "{} · {} (0x{:08X}) -> {tgt_lbl}",
+                                    &[&it.slot, glbl, &hex, tgt_lbl],
+                                    &[&it.slot, &glbl_shown, &hex, &tgt_shown],
+                                )
                             } else {
-                                format!("{} · {glbl} -> {tgt_lbl}", it.slot)
+                                built(
+                                    "{} · {glbl} -> {tgt_lbl}",
+                                    &[&it.slot, glbl, tgt_lbl],
+                                    &[&it.slot, &glbl_shown, &tgt_shown],
+                                )
                             };
-                            items.push(MenuItem::option(
-                                &row,
-                                Action::EquipWardrobeCatalogItem(idx),
-                                &desc,
-                                true,
-                            ));
+                            items.push(
+                                MenuItem::option(&row, Action::EquipWardrobeCatalogItem(idx), &desc, true)
+                                    .keep_label()
+                                    .desc_shown(desc_shown),
+                            );
                         }
                         if matched == 0 {
                             items.push(MenuItem::tag(
@@ -1450,6 +1508,7 @@ impl MenyooState {
                     .get(self.tattoo_zone_idx)
                     .map(String::as_str)
                     .unwrap_or("All");
+                let zone_shown = list_name("Tattoo Zone", zone_lbl);
                 items.push(MenuItem::sep("---Tattoo Target & Atomic Removal---"));
                 items.push(MenuItem::toggle(
                     "Target: Nearest Human NPC",
@@ -1464,20 +1523,28 @@ impl MenyooState {
                     "Removes ALL tattoos across all 140 slots in one ~0.05 ms native batch call!",
                     true,
                 ));
-                items.push(MenuItem::option(
-                    &format!("Remove Current Zone Tattoos ({zone_lbl})"),
-                    Action::RemoveCurrentZoneTattoos,
-                    "Removes all tattoos in the currently selected anatomical zone in one atomic call!",
-                    true,
-                ));
+                let (remove_zone, remove_zone_shown) =
+                    built("Remove Current Zone Tattoos ({zone_lbl})", &[zone_lbl], &[&zone_shown]);
+                items.push(
+                    MenuItem::option(
+                        &remove_zone,
+                        Action::RemoveCurrentZoneTattoos,
+                        "Removes all tattoos in the currently selected anatomical zone in one atomic call!",
+                        true,
+                    )
+                    .label_shown(remove_zone_shown),
+                );
                 items.push(MenuItem::sep("---Filter & Search---"));
-                items.push(MenuItem::slider(
-                    "Anatomical Zone Filter",
-                    zone_lbl.to_owned(),
-                    Action::CycleTattooZone,
-                    "Filter the 1,458 catalog tattoos by anatomical placement zone (13 zones)",
-                    true,
-                ));
+                items.push(
+                    MenuItem::slider(
+                        "Anatomical Zone Filter",
+                        zone_lbl.to_owned(),
+                        Action::CycleTattooZone,
+                        "Filter the 1,458 catalog tattoos by anatomical placement zone (13 zones)",
+                        true,
+                    )
+                    .value_shown(zone_shown.into_owned()),
+                );
                 let search_lbl = if self.tattoo_search.is_empty() {
                     "Search Tattoos...".into()
                 } else {
@@ -1512,15 +1579,25 @@ impl MenyooState {
                 } else {
                     for &orig_idx in self.filtered_tattoo_indices.iter().take(240) {
                         if let Some(t) = self.tattoo_catalog.get(orig_idx) {
-                            items.push(MenuItem::option(
-                                &format!("{} [{}]", t.name, t.zone),
-                                Action::ApplyCatalogTattoo(orig_idx),
-                                &format!(
-                                    "Zone: {} | Slot: {} | {} | Item 0x{:08X} | Cat 0x{:08X}",
-                                    t.zone, t.slot, t.gender, t.item_hash, t.cat_hash
-                                ),
-                                true,
-                            ));
+                            // Tattoo names are data (English); the zone is translated by its own key.
+                            let zone = list_name("Tattoo Zone", &t.zone);
+                            let item_hex = format!("{:08X}", t.item_hash);
+                            let cat_hex = format!("{:08X}", t.cat_hash);
+                            let (desc, desc_shown) = built(
+                                "Zone: {} | Slot: {} | {} | Item 0x{:08X} | Cat 0x{:08X}",
+                                &[&t.zone, &t.slot, &t.gender, &item_hex, &cat_hex],
+                                &[&zone, &t.slot, &t.gender, &item_hex, &cat_hex],
+                            );
+                            items.push(
+                                MenuItem::option(
+                                    &format!("{} [{}]", t.name, t.zone),
+                                    Action::ApplyCatalogTattoo(orig_idx),
+                                    &desc,
+                                    true,
+                                )
+                                .label_shown(format!("{} [{zone}]", t.name))
+                                .desc_shown(desc_shown),
+                            );
                         }
                     }
                     if self.filtered_tattoo_indices.len() > 240 {
@@ -1553,7 +1630,10 @@ impl MenyooState {
                     "Restore Jason/Lucia before saving — saving as an NPC can break your model on reload!",
                     true,
                 ));
-                items.push(MenuItem::tag("Active Skin", self.active_skin_label.clone(), "Currently active playable ped model", true));
+                items.push(
+                    MenuItem::tag("Active Skin", self.active_skin_label.clone(), "Currently active playable ped model", true)
+                        .value_shown(skin_label_shown(&self.active_skin_label)),
+                );
                 items.push(MenuItem::toggle(
                     "Front-Facing Preview Camera",
                     self.wardrobe_preview_cam,
@@ -1776,18 +1856,26 @@ impl MenyooState {
                         _ => true,
                     }
                 };
-                let fmt_skin_desc = |p: &PedCatalogEntry, dev: bool| -> String {
+                // Ped names and models are data (English); the category is the menu's word. Gives
+                // the English description and the one to show.
+                let fmt_skin_desc = |p: &PedCatalogEntry, dev: bool| -> (String, String) {
                     let clean_dn = crate::names::format_ped_display_name(&p.display_name, p.hash64, dev);
+                    let cat = p.category.label();
+                    let cat_shown = crate::i18n::tr(cat);
                     if dev {
                         if p.model_name.is_empty() {
-                            format!("{clean_dn} · {} (0x{:016X})", p.category.label(), p.hash64)
+                            (
+                                format!("{clean_dn} · {cat} (0x{:016X})", p.hash64),
+                                format!("{clean_dn} · {cat_shown} (0x{:016X})", p.hash64),
+                            )
                         } else {
-                            format!("{clean_dn} · {} (0x{:016X})", p.model_name, p.hash64)
+                            let d = format!("{clean_dn} · {} (0x{:016X})", p.model_name, p.hash64);
+                            (d.clone(), d)
                         }
                     } else if p.model_name.is_empty() {
-                        format!("{} · {}", p.category.label(), clean_dn)
+                        (format!("{cat} · {clean_dn}"), format!("{cat_shown} · {clean_dn}"))
                     } else {
-                        format!("{} · {}", p.category.label(), p.model_name)
+                        (format!("{cat} · {}", p.model_name), format!("{cat_shown} · {}", p.model_name))
                     }
                 };
 
@@ -1838,13 +1926,16 @@ impl MenyooState {
                         .map(|(i, _)| i)
                         .collect();
                     items.push(MenuItem::sep(&format!("---{folder_lbl} ({})---", matched.len())));
-                    let prefix = if self.wear_appearance_mode { "Wear" } else { "Become" };
                     for idx in matched {
                         let p = &self.live_peds[idx];
                         let clean_lbl = crate::names::format_ped_display_name(&p.name, p.hash64, self.cfg.developer_mode);
-                        let row_label = truncate_menu_label(&format!("{prefix}: {clean_lbl}"), 36);
-                        let desc = fmt_skin_desc(p, self.cfg.developer_mode);
-                        items.push(MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true));
+                        let (row_label, row_shown) = ped_row_label(self.wear_appearance_mode, &clean_lbl, 36);
+                        let (desc, desc_shown) = fmt_skin_desc(p, self.cfg.developer_mode);
+                        items.push(
+                            MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true)
+                                .label_shown(row_shown)
+                                .desc_shown(desc_shown),
+                        );
                     }
                 } else {
                     let search_lbl = if self.skin_search.is_empty() {
@@ -1912,13 +2003,16 @@ impl MenyooState {
                             format!("---Playable Skins ({shown} / {})---", self.live_peds.len())
                         };
                         items.push(MenuItem::sep(&header));
-                        let prefix = if self.wear_appearance_mode { "Wear" } else { "Become" };
                         for &idx in &self.filtered_skin_indices {
                             let p = &self.live_peds[idx];
                             let clean_lbl = crate::names::format_ped_display_name(&p.name, p.hash64, self.cfg.developer_mode);
-                            let desc = fmt_skin_desc(p, self.cfg.developer_mode);
-                            let row_label = truncate_menu_label(&format!("{prefix}: {clean_lbl}"), 36);
-                            items.push(MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true));
+                            let (desc, desc_shown) = fmt_skin_desc(p, self.cfg.developer_mode);
+                            let (row_label, row_shown) = ped_row_label(self.wear_appearance_mode, &clean_lbl, 36);
+                            items.push(
+                                MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true)
+                                    .label_shown(row_shown)
+                                    .desc_shown(desc_shown),
+                            );
                         }
                         if shown == 0 {
                             items.push(MenuItem::tag("No Skins Match Filter", "0 Found".into(), "Clear search or switch Category Filter above.", true));
@@ -1938,12 +2032,15 @@ impl MenyooState {
                     ));
                 }
                 items.push(MenuItem::sep("---Animal Controls & Safeguards---"));
-                items.push(MenuItem::tag(
-                    "Active Animal / Skin",
-                    truncate_menu_label(&self.active_skin_label, 22),
-                    "Currently active player model (aquatic animals auto-enable dry-land damage proof!)",
-                    true,
-                ));
+                items.push(
+                    MenuItem::tag(
+                        "Active Animal / Skin",
+                        truncate_menu_label(&self.active_skin_label, 22),
+                        "Currently active player model (aquatic animals auto-enable dry-land damage proof!)",
+                        true,
+                    )
+                    .value_shown(truncate_shown(&skin_label_shown(&self.active_skin_label), 22)),
+                );
                 items.push(MenuItem::option(
                     "Restore Original Character",
                     Action::RestoreOriginalSkin,
@@ -2074,18 +2171,20 @@ impl MenyooState {
                         let p = &self.live_peds[idx];
                         let aq = is_aquatic_animal_name(&p.display_name, &p.model_name);
                         let clean_dn = crate::names::format_ped_display_name(&p.display_name, p.hash64, self.cfg.developer_mode);
-                        let row = truncate_menu_label(
-                            &if aq { format!("{clean_dn} [Aquatic]") } else { clean_dn.clone() },
-                            36,
-                        );
-                        let desc = if self.cfg.developer_mode {
-                            format!("{fname} · {} (0x{:016X})", p.model_name, p.hash64)
-                        } else if aq {
-                            format!("{fname} · Aquatic (auto dry-land protection)")
+                        let (row, row_shown) = animal_row_label(&clean_dn, aq);
+                        let (desc, desc_shown) = if self.cfg.developer_mode {
+                            (
+                                format!("{fname} · {} (0x{:016X})", p.model_name, p.hash64),
+                                format!("{} · {} (0x{:016X})", crate::i18n::tr(fname), p.model_name, p.hash64),
+                            )
                         } else {
-                            format!("{fname} · Play as {clean_dn}")
+                            animal_row_desc(fname, &clean_dn, aq)
                         };
-                        items.push(MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true));
+                        items.push(
+                            MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true)
+                                .label_shown(row_shown)
+                                .desc_shown(desc_shown),
+                        );
                     }
                     if items.len() <= 3 {
                         items.push(MenuItem::tag("No Animals Found", "0 Found".into(), "Clear search or press Back for species folders.", true));
@@ -2154,17 +2253,14 @@ impl MenyooState {
                             let p = &self.live_peds[idx];
                             let aq = is_aquatic_animal_name(&p.display_name, &p.model_name);
                             let clean_dn = crate::names::format_ped_display_name(&p.display_name, p.hash64, self.cfg.developer_mode);
-                            let row = truncate_menu_label(
-                                &if aq { format!("{clean_dn} [Aquatic]") } else { clean_dn.clone() },
-                                36,
-                            );
+                            let (row, row_shown) = animal_row_label(&clean_dn, aq);
                             let species = crate::names::classify_animal_species(&p.model_name, &p.display_name);
-                            let desc = if aq {
-                                format!("{species} · Aquatic (auto dry-land protection)")
-                            } else {
-                                format!("{species} · Play as {clean_dn}")
-                            };
-                            items.push(MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true));
+                            let (desc, desc_shown) = animal_row_desc(species, &clean_dn, aq);
+                            items.push(
+                                MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true)
+                                    .label_shown(row_shown)
+                                    .desc_shown(desc_shown),
+                            );
                         }
                     } else if !self.live_peds.is_empty() {
                         items.push(MenuItem::tag(
@@ -2783,13 +2879,16 @@ impl MenyooState {
                     "OFF: Edit Player | ON: Edit nearest alive human world NPC (skips animals & dead!)",
                     true,
                 ));
-                items.push(MenuItem::slider(
-                    "Body Region Filter",
-                    reg_lbl.to_owned(),
-                    Action::CycleBodyMorphRegion,
-                    "Filter the 27 official body morph expressions by anatomical region",
-                    true,
-                ));
+                items.push(
+                    MenuItem::slider(
+                        "Body Region Filter",
+                        reg_lbl.to_owned(),
+                        Action::CycleBodyMorphRegion,
+                        "Filter the 27 official body morph expressions by anatomical region",
+                        true,
+                    )
+                    .value_shown(list_name("Morph Region", reg_lbl).into_owned()),
+                );
                 items.push(MenuItem::toggle(
                     "Extended Overdrive Range (-1.5..+2.0)",
                     self.body_morph_overdrive,
@@ -2825,16 +2924,26 @@ impl MenyooState {
                     for &orig_idx in &self.filtered_body_morph_indices {
                         if let Some(m) = self.body_morph_catalog.get(orig_idx) {
                             let val = self.body_morph_values.get(orig_idx).copied().unwrap_or(0.0);
-                            items.push(MenuItem::slider(
-                                &format!("{} [{}]", m.name, m.region),
-                                format!("{val:+.2}"),
-                                Action::AdjustBodyMorph(orig_idx),
-                                &format!(
-                                    "{} | [{:.2}..{:.2}] | 0x{:08X} (Left/Right = Adjust)",
-                                    m.region, m.min, m.max, m.expr_hash
-                                ),
-                                true,
-                            ));
+                            // Morph and region names come from names.json: each uses its own key.
+                            let region = list_name("Morph Region", &m.region);
+                            let (min, max) = (format!("{:.2}", m.min), format!("{:.2}", m.max));
+                            let hex = format!("{:08X}", m.expr_hash);
+                            let (desc, desc_shown) = built(
+                                "{} | [{:.2}..{:.2}] | 0x{:08X} (Left/Right = Adjust)",
+                                &[&m.region, &min, &max, &hex],
+                                &[&region, &min, &max, &hex],
+                            );
+                            items.push(
+                                MenuItem::slider(
+                                    &format!("{} [{}]", m.name, m.region),
+                                    format!("{val:+.2}"),
+                                    Action::AdjustBodyMorph(orig_idx),
+                                    &desc,
+                                    true,
+                                )
+                                .label_shown(format!("{} [{region}]", crate::i18n::tr_name("Body Morph", &m.name)))
+                                .desc_shown(desc_shown),
+                            );
                         }
                     }
                 }
@@ -2910,6 +3019,7 @@ impl MenyooState {
                             4 => if s.bool_val { "TRUE".into() } else { "FALSE".into() },
                             _ => format!("{}", s.int_val),
                         };
+                        // Stat names are the game's own (data): the row is shown as it is.
                         items.push(MenuItem::slider(
                             &format!("[{}] {}", s.category.tag(), s.name),
                             val_str,
@@ -2920,7 +3030,7 @@ impl MenyooState {
                                 s.id.base_hash, s.id.perm_hash, s.id.prefix_hash
                             ),
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }
@@ -3107,6 +3217,8 @@ impl MenyooState {
                             truncate_menu_label(&entry.label, 28),
                             badge
                         );
+                        // Walk style names are the game's NPC names (data); only the badge is a menu word.
+                        let row_shown = format!("{} [{}]", truncate_menu_label(&entry.label, 28), crate::i18n::tr(badge));
                         let desc = if entry.npc_count > 0 {
                             format!(
                                 "Applies 0x{:08X} ({} NPCs | {} gait coverage) + IsNPC eval hook!",
@@ -3118,13 +3230,16 @@ impl MenyooState {
                                 entry.arch_hash, badge
                             )
                         };
-                        items.push(MenuItem::tick(
-                            &row_lbl,
-                            applied_arch == entry.arch_hash,
-                            Action::ApplyNpcWalkArchetype(entry.arch_hash),
-                            &desc,
-                            true,
-                        ));
+                        items.push(
+                            MenuItem::tick(
+                                &row_lbl,
+                                applied_arch == entry.arch_hash,
+                                Action::ApplyNpcWalkArchetype(entry.arch_hash),
+                                &desc,
+                                true,
+                            )
+                            .label_shown(row_shown),
+                        );
                     }
                 }
             }
@@ -3157,13 +3272,16 @@ impl MenyooState {
                         true,
                     ));
                 }
-                items.push(MenuItem::slider(
-                    "Animation Category",
-                    cat_lbl.into(),
-                    Action::CycleAnimCategory,
-                    "Filter across Dances, Strip & Pole, Emotes, Smoke & Drink, Fitness, Greetings, Sit & more!",
-                    true,
-                ));
+                items.push(
+                    MenuItem::slider(
+                        "Animation Category",
+                        cat_lbl.into(),
+                        Action::CycleAnimCategory,
+                        "Filter across Dances, Strip & Pole, Emotes, Smoke & Drink, Fitness, Greetings, Sit & more!",
+                        true,
+                    )
+                    .value_shown(list_name("Animation Category", cat_lbl).into_owned()),
+                );
                 items.push(MenuItem::toggle(
                     "Loop Animation",
                     self.anim_looped,
@@ -3210,22 +3328,23 @@ impl MenyooState {
                     self.anim_catalog.len(),
                     w3.anim_play_count
                 )));
+                // Animation names are data (English); the category and target are translated here.
+                let tgt_shown = crate::i18n::tr(tgt_lbl);
                 for &idx in &self.filtered_anim_indices {
                     let a = &self.anim_catalog[idx];
                     let row = truncate_menu_label(&a.name, 36);
-                    let desc = truncate_menu_label(
-                        &format!(
-                            "[{}] {} (0x{:08X}/0x{:08X}) -> {tgt_lbl}",
-                            a.category, a.name, a.dict_hash, a.clip_hash
-                        ),
-                        90,
+                    let cat = list_name("Animation Category", &a.category);
+                    let (dict, clip) = (format!("{:08X}", a.dict_hash), format!("{:08X}", a.clip_hash));
+                    let (desc, desc_shown) = built(
+                        "[{}] {} (0x{:08X}/0x{:08X}) -> {tgt_lbl}",
+                        &[&a.category, &a.name, &dict, &clip, tgt_lbl],
+                        &[&cat, &a.name, &dict, &clip, &tgt_shown],
                     );
-                    items.push(MenuItem::option(
-                        &row,
-                        Action::PlayCatalogAnim(idx),
-                        &desc,
-                        true,
-                    ));
+                    items.push(
+                        MenuItem::option(&row, Action::PlayCatalogAnim(idx), &truncate_menu_label(&desc, 90), true)
+                            .keep_label()
+                            .desc_shown(truncate_shown(&desc_shown, 90)),
+                    );
                 }
                 if self.filtered_anim_indices.is_empty() {
                     items.push(MenuItem::tag(
@@ -3266,7 +3385,11 @@ impl MenyooState {
                 items.push(MenuItem::tag("Active Defenders", defenders_val, "Armed bodyguards in your squad protecting you & fighting threats", true));
                 items.push(MenuItem::tag("Active Attackers", format!("{}", hook::attacker_count()), "Armed hostile hitmen actively hunting you & your defenders", true));
                 items.push(MenuItem::slider("Spawn Role", role_lbl.into(), Action::CyclePedSpawnRole, "Choose whether newly spawned peds are Armed Defenders, Attackers or Neutral", true));
-                items.push(MenuItem::slider("Squad Firearm", wep_name.clone(), Action::CyclePedWeapon, "Select the firearm equipped on spawned Defenders & Attackers.", true));
+                // Weapon names stay as the game writes them.
+                items.push(
+                    MenuItem::slider("Squad Firearm", wep_name.clone(), Action::CyclePedWeapon, "Select the firearm equipped on spawned Defenders & Attackers.", true)
+                        .value_shown(wep_name.clone()),
+                );
                 items.push(MenuItem::toggle("Defender Invincibility", self.ped_spawn_invincible, Action::TogglePedSpawnInvincible, "Spawned Defending Bodyguards get damage-proof God Mode.", true));
                 items.push(MenuItem::toggle("Bodyguards Follow Player", self.bodyguard_follow, Action::ToggleBodyguardFollow, "Bodyguards automatically follow beside you and warp if they fall behind.", true));
                 let bg_acc_lbl = BODYGUARD_ACCURACY_PRESETS
@@ -3389,16 +3512,26 @@ impl MenyooState {
                         format!("---Ped Models ({shown} / {})---", self.live_peds.len())
                     };
                     items.push(MenuItem::sep(&header));
+                    // Ped names and models are data (English); the category and role are menu words.
+                    let role_shown = crate::i18n::tr(role_lbl);
                     for &idx in &self.filtered_ped_indices {
                         let p = &self.live_peds[idx];
                         let clean_name = crate::names::format_ped_display_name(&p.name, p.hash64, self.cfg.developer_mode);
                         let clean_dn = crate::names::format_ped_display_name(&p.display_name, p.hash64, self.cfg.developer_mode);
-                        let desc = if self.cfg.developer_mode {
-                            format!("{clean_dn} · {role_lbl} (0x{:016X})", p.hash64)
+                        let cat = p.category.label();
+                        let cat_shown = crate::i18n::tr(cat);
+                        let (desc, desc_shown) = if self.cfg.developer_mode {
+                            (
+                                format!("{clean_dn} · {role_lbl} (0x{:016X})", p.hash64),
+                                format!("{clean_dn} · {role_shown} (0x{:016X})", p.hash64),
+                            )
                         } else if p.model_name.is_empty() {
-                            format!("{} · {role_lbl}", p.category.label())
+                            (format!("{cat} · {role_lbl}"), format!("{cat_shown} · {role_shown}"))
                         } else {
-                            format!("{} · {} · {role_lbl}", p.category.label(), p.model_name)
+                            (
+                                format!("{cat} · {} · {role_lbl}", p.model_name),
+                                format!("{cat_shown} · {} · {role_shown}", p.model_name),
+                            )
                         };
                         let row_label = truncate_menu_label(&clean_name, 36);
                         items.push(MenuItem::option(
@@ -3406,13 +3539,13 @@ impl MenyooState {
                             Action::SpawnLivePed { idx, bodyguard: self.ped_spawn_role == 1 },
                             &desc,
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).keep_label().desc_shown(desc_shown).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Ped,
                             title: clean_name,
                             subtitle: if self.cfg.developer_mode {
-                                format!("{}  •  0x{:016X}  •  {}", p.category.label(), p.hash64, role_lbl)
+                                format!("{cat_shown}  •  0x{:016X}  •  {role_shown}", p.hash64)
                             } else {
-                                format!("{}  •  {}", p.category.label(), role_lbl)
+                                format!("{cat_shown}  •  {role_shown}")
                             },
                             badge: "PED".into(),
                             exact_slug: slugify(&clean_dn),
@@ -3506,18 +3639,23 @@ impl MenyooState {
                         || name_l.contains("pole")
                         || name_l.contains("dance")
                     {
-                        items.push(MenuItem::option(
-                            &truncate_menu_label(&a.name, 38),
-                            Action::PlayCatalogAnim(idx),
-                            &truncate_menu_label(
-                                &format!(
-                                    "Play \"{}\" [{}] (0x{:08X} / 0x{:08X})",
-                                    a.name, a.category, a.dict_hash, a.clip_hash
-                                ),
-                                90,
-                            ),
-                            true,
-                        ));
+                        let cat = list_name("Animation Category", &a.category);
+                        let (dict, clip) = (format!("{:08X}", a.dict_hash), format!("{:08X}", a.clip_hash));
+                        let (desc, desc_shown) = built(
+                            "Play \"{}\" [{}] (0x{:08X} / 0x{:08X})",
+                            &[&a.name, &a.category, &dict, &clip],
+                            &[&a.name, &cat, &dict, &clip],
+                        );
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&a.name, 38),
+                                Action::PlayCatalogAnim(idx),
+                                &truncate_menu_label(&desc, 90),
+                                true,
+                            )
+                            .keep_label()
+                            .desc_shown(truncate_shown(&desc_shown, 90)),
+                        );
                         dance_rows += 1;
                         if dance_rows >= 18 {
                             break;
@@ -3539,18 +3677,24 @@ impl MenyooState {
                     let cat_l = loc.category.to_ascii_lowercase();
                     let name_l = loc.name.to_ascii_lowercase();
                     if cat_l.contains("nightlife") || cat_l.contains("club") || name_l.contains("club") {
-                        items.push(MenuItem::option(
-                            &truncate_menu_label(&loc.name, 38),
-                            Action::TeleportToAtlasLocation(idx),
-                            &truncate_menu_label(
-                                &format!(
-                                    "Teleport to {} ({:.0}, {:.0}, {:.0}) [{}]",
-                                    loc.name, loc.x, loc.y, loc.z, loc.category
-                                ),
-                                90,
-                            ),
-                            true,
-                        ));
+                        // Place names are the game's own (English); the category uses its own key.
+                        let (x, y, z) = (format!("{:.0}", loc.x), format!("{:.0}", loc.y), format!("{:.0}", loc.z));
+                        let cat = list_name("Location Category", &loc.category);
+                        let (desc, desc_shown) = built(
+                            "Teleport to {} ({:.0}, {:.0}, {:.0}) [{}]",
+                            &[&loc.name, &x, &y, &z, &loc.category],
+                            &[&loc.name, &x, &y, &z, &cat],
+                        );
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&loc.name, 38),
+                                Action::TeleportToAtlasLocation(idx),
+                                &truncate_menu_label(&desc, 90),
+                                true,
+                            )
+                            .keep_label()
+                            .desc_shown(truncate_shown(&desc_shown, 90)),
+                        );
                         club_rows += 1;
                         if club_rows >= 16 {
                             break;
@@ -3606,19 +3750,39 @@ impl MenyooState {
                     ));
                 } else {
                     for (idx, _) in featured {
+                        // Ped names are data (English): kept whole inside the translated texts.
                         let p = &self.live_peds[idx];
-                        items.push(MenuItem::option(
-                            &truncate_menu_label(&format!("Spawn {}", p.display_name), 38),
-                            Action::SpawnLivePed { idx, bodyguard: false },
-                            &format!("Spawn {} beside you in-world (0x{:016X})", p.display_name, p.hash64),
-                            true,
-                        ));
-                        items.push(MenuItem::option(
-                            &truncate_menu_label(&format!("Become {}", p.display_name), 38),
-                            Action::BecomePlayerSkin(idx),
-                            &format!("Swap your playable character into {} (0x{:016X})", p.display_name, p.hash64),
-                            true,
-                        ));
+                        let name = p.display_name.as_str();
+                        let hex = format!("{:016X}", p.hash64);
+                        // `Spawn {}` is no key (it would fit every text that starts with `Spawn `):
+                        // the menu word `Spawn` and the name, as the pack's `Spawn ` rule writes it.
+                        let spawn = format!("Spawn {name}");
+                        let spawn_shown = format!("{} {name}", crate::i18n::tr("Spawn"));
+                        let (spawn_desc, spawn_desc_shown) =
+                            built("Spawn {} beside you in-world (0x{:016X})", &[name, &hex], &[name, &hex]);
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&spawn, 38),
+                                Action::SpawnLivePed { idx, bodyguard: false },
+                                &spawn_desc,
+                                true,
+                            )
+                            .label_shown(truncate_shown(&spawn_shown, 38))
+                            .desc_shown(spawn_desc_shown),
+                        );
+                        let (become_lbl, become_shown) = built("Become {}", &[name], &[name]);
+                        let (become_desc, become_desc_shown) =
+                            built("Swap your playable character into {} (0x{:016X})", &[name, &hex], &[name, &hex]);
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&become_lbl, 38),
+                                Action::BecomePlayerSkin(idx),
+                                &become_desc,
+                                true,
+                            )
+                            .label_shown(truncate_shown(&become_shown, 38))
+                            .desc_shown(become_desc_shown),
+                        );
                     }
                 }
             }

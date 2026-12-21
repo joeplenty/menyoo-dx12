@@ -292,6 +292,106 @@ fn truncate_menu_label(text: &str, max_chars: usize) -> String {
     out
 }
 
+/// [`truncate_menu_label`] for a text the menu shows (never for a label: favourites find a row by
+/// its label, cut the old way): the dots never follow a space or an opening bracket, and stay right
+/// after an English word cut inside a right-to-left text ([`crate::i18n::with_ellipsis`]).
+fn truncate_shown(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max_chars.saturating_sub(3)).collect();
+    crate::i18n::with_ellipsis(&kept)
+}
+
+/// An entry of one of the catalogs' name lists (a tattoo zone, an item category, an animation
+/// category...) as the menu shows it: `All`, which the menu adds, is the menu word; every other entry
+/// is a name and uses only its own key `"<context>: <name>"` ([`crate::i18n::tr_name`]).
+fn list_name<'a>(context: &str, name: &'a str) -> std::borrow::Cow<'a, str> {
+    if name == "All" {
+        crate::i18n::tr(name)
+    } else {
+        crate::i18n::tr_name(context, name)
+    }
+}
+
+/// A text built from the template `key` (written as in the code, see [`crate::i18n::tr_fmt`]):
+/// the English text, filled with the `english` values (the item's own text, which favourites and
+/// searches use), and the text to show, filled with the `shown` values (the menu's words
+/// translated, names kept whole).
+fn built(key: &str, english: &[&str], shown: &[&str]) -> (String, String) {
+    (crate::i18n::fill_key(key, english), crate::i18n::tr_fmt(key, shown))
+}
+
+/// The `Become: <ped>` / `Wear: <ped>` row of a ped list, cut to `max` characters: the English
+/// label and the label to show (the menu's word translated, the ped's name kept whole).
+fn ped_row_label(wear: bool, name: &str, max: usize) -> (String, String) {
+    let key = if wear { "Wear: {clean_lbl}" } else { "Become: {clean_lbl}" };
+    let (english, shown) = built(key, &[name], &[name]);
+    (truncate_menu_label(&english, max), truncate_shown(&shown, max))
+}
+
+/// An animal row of the Play As Animals lists, cut to 36 characters: the English label and the
+/// label to show (the animal's name kept whole, the `[Aquatic]` tag translated).
+fn animal_row_label(name: &str, aquatic: bool) -> (String, String) {
+    if aquatic {
+        (
+            truncate_menu_label(&format!("{name} [Aquatic]"), 36),
+            truncate_shown(&format!("{name} [{}]", crate::i18n::tr("Aquatic")), 36),
+        )
+    } else {
+        let row = truncate_menu_label(name, 36);
+        (row.clone(), row)
+    }
+}
+
+/// The description of an animal row: `species` (a species folder, a menu word) and the animal's
+/// name (data). Gives the English description and the one to show.
+fn animal_row_desc(species: &str, name: &str, aquatic: bool) -> (String, String) {
+    let species_shown = crate::i18n::tr(species);
+    if aquatic {
+        built(
+            "{species} · Aquatic (auto dry-land protection)",
+            &[species],
+            &[&species_shown],
+        )
+    } else {
+        built("{species} · Play as {clean_dn}", &[species, name], &[&species_shown, name])
+    }
+}
+
+/// The description of a weapon row: its category (a menu word) and model (data). Gives the
+/// English description and the one to show.
+fn weapon_row_desc(w: &WeaponCatalogEntry, dev: bool) -> (String, String) {
+    let cat = w.category.as_str();
+    let cat_shown = crate::i18n::tr(cat);
+    if dev {
+        if w.model_name.is_empty() {
+            (format!("{cat} · 0x{:08X}", w.hash32), format!("{cat_shown} · 0x{:08X}", w.hash32))
+        } else {
+            (
+                format!("{cat} · {} (0x{:08X})", w.model_name, w.hash32),
+                format!("{cat_shown} · {} (0x{:08X})", w.model_name, w.hash32),
+            )
+        }
+    } else if w.model_name.is_empty() {
+        built("{} · Equip with full reserve ammo", &[cat], &[&cat_shown])
+    } else {
+        (format!("{cat} · {}", w.model_name), format!("{cat_shown} · {}", w.model_name))
+    }
+}
+
+/// The active skin as the menu shows it: Menyoo's own words are translated, a ped's name (data)
+/// is kept whole.
+fn skin_label_shown(label: &str) -> String {
+    match label {
+        "Original Story Character" | "Nearest Live NPC" => crate::i18n::tr(label).into_owned(),
+        _ => match label.strip_prefix("Appearance: ") {
+            Some(name) => crate::i18n::tr_fmt("Appearance: {}", &[name]),
+            None => label.to_owned(),
+        },
+    }
+}
+
 /// Short source badge shown beside pinned entries in `SubmenuId::Favourites` (`#47`).
 fn fav_source_tag(sub: SubmenuId) -> &'static str {
     match sub {
@@ -432,6 +532,24 @@ pub(crate) fn format_fav_label_preserving_source(
     let keep = avail - 3;
     let base: String = clean.chars().take(keep).collect();
     format!("{}...{suffix}", base.trim_end())
+}
+
+/// [`format_fav_label_preserving_source`] for a label that is already the text to show (the
+/// source row's own shown label: translated, names kept whole): only the source tag is translated.
+pub(crate) fn format_fav_shown_label(shown: &str, source_tag: &str, max_chars: usize) -> String {
+    let suffix = format!(" [{}]", crate::i18n::tr(source_tag));
+    let suffix_len = suffix.chars().count();
+    let clean = shown.trim();
+    if clean.chars().count() + suffix_len <= max_chars {
+        return format!("{clean}{suffix}");
+    }
+    let avail = max_chars.saturating_sub(suffix_len);
+    if avail <= 4 {
+        let base: String = clean.chars().take(avail).collect();
+        return format!("{}{suffix}", base.trim_end());
+    }
+    let base: String = clean.chars().take(avail - 3).collect();
+    format!("{}{suffix}", crate::i18n::with_ellipsis(&base))
 }
 
 /// Formats the user's persistent `coop_player_uid` for in-game Session Options (`@usernameuserusernameuser`):
@@ -1730,6 +1848,10 @@ pub struct GlobalSearchHit {
     pub label: String,
     pub description: String,
     pub item_idx: usize,
+    /// The row's label and description as the menu showed them when the search ran (translated,
+    /// names kept whole).
+    pub label_shown: String,
+    pub desc_shown: String,
 }
 
 #[derive(Clone, Debug)]
@@ -3038,6 +3160,20 @@ pub struct MenuItem {
     /// When built inside `SubmenuId::Favourites`, holds the index into `menu_favourites`
     /// so inline live toggles/sliders/submenus still support Grab-Reorder & Quick-Unpin (`#47`).
     pub fav_idx: Option<usize>,
+    /// Texts the menu shows in place of the translated `label`, `description` and value (slider or
+    /// tag text), set by the builder for rows that hold names from the game's data (peds,
+    /// animations, items): the builder translates the menu's own words and keeps every name whole,
+    /// and the language pack is not asked again. The fields above stay in English, because
+    /// favourites and searches find a row by its English label.
+    pub shown: Option<Box<ShownTexts>>,
+}
+
+/// See [`MenuItem::shown`]; `None` means: translate the item's own text.
+#[derive(Clone, Debug, Default)]
+pub struct ShownTexts {
+    pub label: Option<String>,
+    pub desc: Option<String>,
+    pub value: Option<String>,
 }
 
 impl MenuItem {
@@ -3052,6 +3188,7 @@ impl MenuItem {
             preview_spec: None,
             action: Action::OpenSub(sub),
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3066,6 +3203,7 @@ impl MenuItem {
             preview_spec: None,
             action,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3080,6 +3218,7 @@ impl MenuItem {
             preview_spec: None,
             action,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3094,6 +3233,7 @@ impl MenuItem {
             preview_spec: None,
             action,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3111,6 +3251,7 @@ impl MenuItem {
             preview_spec: None,
             action,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3135,6 +3276,7 @@ impl MenuItem {
             preview_spec: None,
             action: Action::None,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3149,6 +3291,7 @@ impl MenuItem {
             preview_spec: None,
             action: Action::None,
             fav_idx: None,
+            shown: None,
         }
     }
 
@@ -3160,6 +3303,66 @@ impl MenuItem {
     fn with_preview_spec(mut self, spec: PreviewSpec) -> Self {
         self.preview_spec = Some(spec);
         self
+    }
+
+    fn shown_mut(&mut self) -> &mut ShownTexts {
+        self.shown.get_or_insert_with(Default::default)
+    }
+
+    /// Shows `text` (built by the builder: translated words, names kept whole) as the label.
+    /// English shows the label itself.
+    fn label_shown(mut self, text: String) -> Self {
+        if !crate::i18n::is_english() {
+            self.shown_mut().label = Some(text);
+        }
+        self
+    }
+
+    /// Shows `text` (built by the builder) as the description. English shows the description itself.
+    fn desc_shown(mut self, text: String) -> Self {
+        if !crate::i18n::is_english() {
+            self.shown_mut().desc = Some(text);
+        }
+        self
+    }
+
+    /// Shows `text` (built by the builder) as the value. English shows the value itself.
+    fn value_shown(mut self, text: String) -> Self {
+        if !crate::i18n::is_english() {
+            self.shown_mut().value = Some(text);
+        }
+        self
+    }
+
+    /// The label is a name from the game's data (or the player's own): shown as it is.
+    fn keep_label(self) -> Self {
+        let label = self.label.clone();
+        self.label_shown(label)
+    }
+
+    /// The label as the menu shows it: the builder's text, else translated by the active pack.
+    pub fn shown_label(&self) -> std::borrow::Cow<'_, str> {
+        match self.shown.as_ref().and_then(|s| s.label.as_deref()) {
+            Some(text) => std::borrow::Cow::Borrowed(text),
+            None => crate::i18n::tr(&self.label),
+        }
+    }
+
+    /// The description as the menu shows it: the builder's text, else translated by the active pack.
+    pub fn shown_desc(&self) -> std::borrow::Cow<'_, str> {
+        match self.shown.as_ref().and_then(|s| s.desc.as_deref()) {
+            Some(text) => std::borrow::Cow::Borrowed(text),
+            None => crate::i18n::tr(&self.description),
+        }
+    }
+
+    /// The value (slider or tag text `text` of this item) as the menu shows it: the builder's text,
+    /// else translated by the active pack.
+    pub fn shown_value<'a>(&'a self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.shown.as_ref().and_then(|s| s.value.as_deref()) {
+            Some(shown) => std::borrow::Cow::Borrowed(shown),
+            None => crate::i18n::tr(text),
+        }
     }
 }
 
@@ -8414,8 +8617,8 @@ impl MenyooState {
                 let desc_low = it.description.to_lowercase();
                 let (lbl_tr_low, desc_tr_low) = if check_i18n {
                     (
-                        crate::i18n::search_fold(&crate::i18n::tr(&it.label)),
-                        crate::i18n::search_fold(&crate::i18n::tr(&it.description)),
+                        crate::i18n::search_fold(&it.shown_label()),
+                        crate::i18n::search_fold(&it.shown_desc()),
                     )
                 } else {
                     (String::new(), String::new())
@@ -8433,6 +8636,11 @@ impl MenyooState {
                 } else {
                     continue;
                 };
+                let (label_shown, desc_shown) = if check_i18n {
+                    (it.shown_label().into_owned(), it.shown_desc().into_owned())
+                } else {
+                    (String::new(), String::new())
+                };
                 scored.push((
                     rank,
                     GlobalSearchHit {
@@ -8441,6 +8649,8 @@ impl MenyooState {
                         label: it.label,
                         description: it.description,
                         item_idx: idx,
+                        label_shown,
+                        desc_shown,
                     },
                 ));
             }
@@ -24932,13 +25142,14 @@ impl MenyooState {
                         || p.display_name.eq_ignore_ascii_case(stripped)
                     {
                         let row_label = truncate_menu_label(&format!("{prefix}: {clean_lbl}"), 36);
-                        let desc = format!("Swap directly into {clean_lbl} from Favourites!");
-                        return Some(MenuItem::option(
-                            &row_label,
-                            Action::BecomePlayerSkin(idx),
-                            &desc,
-                            true,
-                        ));
+                        let (_, row_shown) = ped_row_label(self.wear_appearance_mode, &clean_lbl, 36);
+                        let (desc, desc_shown) =
+                            built("Swap directly into {clean_lbl} from Favourites!", &[&clean_lbl], &[&clean_lbl]);
+                        return Some(
+                            MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true)
+                                .label_shown(row_shown)
+                                .desc_shown(desc_shown),
+                        );
                     }
                 }
                 None
@@ -24963,13 +25174,14 @@ impl MenyooState {
                         || p.display_name.eq_ignore_ascii_case(stripped)
                         || p.name.eq_ignore_ascii_case(stripped)
                     {
-                        let desc = format!("Play as {clean_dn} directly from Favourites!");
-                        return Some(MenuItem::option(
-                            &row,
-                            Action::BecomeAnimalSkin(idx),
-                            &desc,
-                            true,
-                        ));
+                        let (_, row_shown) = animal_row_label(&clean_dn, aq);
+                        let (desc, desc_shown) =
+                            built("Play as {clean_dn} directly from Favourites!", &[&clean_dn], &[&clean_dn]);
+                        return Some(
+                            MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true)
+                                .label_shown(row_shown)
+                                .desc_shown(desc_shown),
+                        );
                     }
                 }
                 None

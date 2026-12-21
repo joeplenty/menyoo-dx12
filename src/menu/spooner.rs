@@ -119,12 +119,13 @@ impl MenyooState {
                         {
                             continue;
                         }
+                        // Prop names are the game's own (data).
                         items.push(MenuItem::option(
                             &p.name,
                             Action::SpoonerSpawnLiveProp(idx),
                             &format!("Auto-streams & spawns prop 0x{:016X} ahead (or at crosshair)!", p.hash64),
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).keep_label().with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Prop,
                             title: p.name.clone(),
                             subtitle: format!("World Prop  •  0x{:08X}", (p.hash64 >> 32) as u32),
@@ -139,7 +140,8 @@ impl MenyooState {
                     for (idx, prop) in SPOONER_PROPS.iter().enumerate() {
                         items.push(MenuItem::option(prop, Action::SpoonerSpawn(idx), "Spawns live prop from scanned prop catalog!", true).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Prop,
-                            title: (*prop).to_owned(),
+                            // A built-in prop has a menu name (translated), not a game name.
+                            title: crate::i18n::tr(prop).into_owned(),
                             subtitle: "Object Spooner Prop".into(),
                             badge: "PROP".into(),
                             exact_slug: slugify(prop),
@@ -265,7 +267,7 @@ impl MenyooState {
                             Action::LoadSpoonerScene(idx),
                             "Streams & rebuilds every entity in this saved Spooner map!",
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }
@@ -297,20 +299,24 @@ impl MenyooState {
                     ));
                 } else {
                     for (idx, name) in self.spooner_maps.iter().enumerate() {
-                        let (lbl, act, desc) = if self.spooner_map_delete_mode {
+                        // Map names are the player's own file names: kept whole.
+                        let (lbl, lbl_shown, act, desc) = if self.spooner_map_delete_mode {
+                            let (lbl, shown) = built("[DELETE] {name}", &[name], &[name]);
                             (
-                                format!("[DELETE] {name}"),
+                                lbl,
+                                shown,
                                 Action::DeleteSpoonerMap(idx),
                                 "Permanently deletes this saved map .json from menyooStuff/Maps/!",
                             )
                         } else {
                             (
                                 name.clone(),
+                                name.clone(),
                                 Action::LoadSpoonerMap(idx),
                                 "Restores all props, vehicles, peds, transforms, freeze/alpha/collision & attachments!",
                             )
                         };
-                        items.push(MenuItem::option(&lbl, act, desc, true));
+                        items.push(MenuItem::option(&lbl, act, desc, true).label_shown(lbl_shown));
                     }
                 }
             }
@@ -345,12 +351,16 @@ impl MenyooState {
                     ));
                 } else {
                     for m in markers {
+                        // Marker names are kept whole.
+                        let short = truncate_menu_label(&m.name, 20);
+                        let id = m.id.to_string();
+                        let (tp_lbl, tp_shown) = built("TP -> {} (#{})", &[&short, &id], &[&short, &id]);
                         items.push(MenuItem::option(
-                            &format!("TP -> {} (#{})", truncate_menu_label(&m.name, 20), m.id),
+                            &tp_lbl,
                             Action::SpoonerTeleportToMarker(m.id),
                             &format!("Warps directly to marker ({:.0}, {:.0}, {:.0}).", m.pos[0], m.pos[1], m.pos[2]),
                             true,
-                        ));
+                        ).label_shown(tp_shown));
                         items.push(MenuItem::option(
                             &format!("Remove Marker #{}", m.id),
                             Action::SpoonerRemoveMarker(m.id),
@@ -376,22 +386,23 @@ impl MenyooState {
                             Action::SpoonerPreviewCommitVehicle(v.hash64),
                             "Highlight to preview at crosshair (Q/E rotate), Enter to spawn!",
                             true,
-                        ));
+                        ).keep_label());
                         let _ = idx;
                     }
                 } else {
                     for v in &self.live_vehicles {
-                        let lbl = if v.name.trim().is_empty() {
-                            format!("Vehicle 0x{:08X}", (v.hash64 >> 32) as u32)
+                        let (lbl, lbl_shown) = if v.name.trim().is_empty() {
+                            let hex = format!("{:08X}", (v.hash64 >> 32) as u32);
+                            built("Vehicle 0x{:08X}", &[&hex], &[&hex])
                         } else {
-                            v.name.clone()
+                            (v.name.clone(), v.name.clone())
                         };
                         items.push(MenuItem::option(
                             &truncate_menu_label(&lbl, 34),
                             Action::SpoonerPreviewCommitVehicle(v.hash64),
                             "Highlight to preview at crosshair (Q/E rotate), Enter to spawn!",
                             true,
-                        ));
+                        ).label_shown(truncate_shown(&lbl_shown, 34)));
                     }
                 }
             }
@@ -413,7 +424,7 @@ impl MenyooState {
                             Action::SpoonerPreviewCommitPed(p.hash64),
                             "Highlight to preview at crosshair (Q/E rotate), Enter to spawn!",
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }
@@ -456,12 +467,13 @@ impl MenyooState {
         } else {
             format!("0x{:08X}", (p.hash64 >> 32) as u32)
         };
+        // The entity's name is the game's own (data): the value is kept whole.
         items.push(MenuItem::tag(
             &format!("{kind_lbl} Target"),
-            name_tag,
+            name_tag.clone(),
             "Live entity inspected in Classic Object Spooner (stays in Spooner Camera).",
             true,
-        ));
+        ).value_shown(name_tag));
         items.push(MenuItem::toggle(
             "Entity Is In Database",
             p.in_db,
