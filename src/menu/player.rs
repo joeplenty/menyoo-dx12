@@ -1856,24 +1856,28 @@ impl MenyooState {
                         _ => true,
                     }
                 };
-                // Ped names and models are data (English); the category is the menu's word. Gives
-                // the English description and the one to show.
+                // Ped names and models are data (English, an animal's name translated by its own
+                // key); the category is the menu's word. Gives the English description and the one
+                // to show.
                 let fmt_skin_desc = |p: &PedCatalogEntry, dev: bool| -> (String, String) {
                     let clean_dn = crate::names::format_ped_display_name(&p.display_name, p.hash64, dev);
+                    let name_shown = ped_name_shown(&clean_dn);
                     let cat = p.category.label();
                     let cat_shown = crate::i18n::tr(cat);
                     if dev {
                         if p.model_name.is_empty() {
                             (
                                 format!("{clean_dn} · {cat} (0x{:016X})", p.hash64),
-                                format!("{clean_dn} · {cat_shown} (0x{:016X})", p.hash64),
+                                format!("{name_shown} · {cat_shown} (0x{:016X})", p.hash64),
                             )
                         } else {
-                            let d = format!("{clean_dn} · {} (0x{:016X})", p.model_name, p.hash64);
-                            (d.clone(), d)
+                            (
+                                format!("{clean_dn} · {} (0x{:016X})", p.model_name, p.hash64),
+                                format!("{name_shown} · {} (0x{:016X})", p.model_name, p.hash64),
+                            )
                         }
                     } else if p.model_name.is_empty() {
-                        (format!("{cat} · {clean_dn}"), format!("{cat_shown} · {clean_dn}"))
+                        (format!("{cat} · {clean_dn}"), format!("{cat_shown} · {name_shown}"))
                     } else {
                         (format!("{cat} · {}", p.model_name), format!("{cat_shown} · {}", p.model_name))
                     }
@@ -3523,7 +3527,7 @@ impl MenyooState {
                         let (desc, desc_shown) = if self.cfg.developer_mode {
                             (
                                 format!("{clean_dn} · {role_lbl} (0x{:016X})", p.hash64),
-                                format!("{clean_dn} · {role_shown} (0x{:016X})", p.hash64),
+                                format!("{} · {role_shown} (0x{:016X})", ped_name_shown(&clean_dn), p.hash64),
                             )
                         } else if p.model_name.is_empty() {
                             (format!("{cat} · {role_lbl}"), format!("{cat_shown} · {role_shown}"))
@@ -3534,14 +3538,15 @@ impl MenyooState {
                             )
                         };
                         let row_label = truncate_menu_label(&clean_name, 36);
+                        let name_shown = ped_name_shown(&clean_name);
                         items.push(MenuItem::option(
                             &row_label,
                             Action::SpawnLivePed { idx, bodyguard: self.ped_spawn_role == 1 },
                             &desc,
                             true,
-                        ).keep_label().desc_shown(desc_shown).with_preview_spec(PreviewSpec {
+                        ).label_shown(truncate_shown(&name_shown, 36)).desc_shown(desc_shown).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Ped,
-                            title: clean_name,
+                            title: name_shown,
                             subtitle: if self.cfg.developer_mode {
                                 format!("{cat_shown}  •  0x{:016X}  •  {role_shown}", p.hash64)
                             } else {
@@ -3750,16 +3755,18 @@ impl MenyooState {
                     ));
                 } else {
                     for (idx, _) in featured {
-                        // Ped names are data (English): kept whole inside the translated texts.
+                        // Ped names are data (English): kept whole inside the translated texts (an
+                        // animal's name is translated by its own key, see `ped_name_shown`).
                         let p = &self.live_peds[idx];
                         let name = p.display_name.as_str();
+                        let shown_name = ped_name_shown(name);
                         let hex = format!("{:016X}", p.hash64);
                         // `Spawn {}` is no key (it would fit every text that starts with `Spawn `):
                         // the menu word `Spawn` and the name, as the pack's `Spawn ` rule writes it.
                         let spawn = format!("Spawn {name}");
-                        let spawn_shown = format!("{} {name}", crate::i18n::tr("Spawn"));
+                        let spawn_shown = format!("{} {shown_name}", crate::i18n::tr("Spawn"));
                         let (spawn_desc, spawn_desc_shown) =
-                            built("Spawn {} beside you in-world (0x{:016X})", &[name, &hex], &[name, &hex]);
+                            built("Spawn {} beside you in-world (0x{:016X})", &[name, &hex], &[&shown_name, &hex]);
                         items.push(
                             MenuItem::option(
                                 &truncate_menu_label(&spawn, 38),
@@ -3770,9 +3777,9 @@ impl MenyooState {
                             .label_shown(truncate_shown(&spawn_shown, 38))
                             .desc_shown(spawn_desc_shown),
                         );
-                        let (become_lbl, become_shown) = built("Become {}", &[name], &[name]);
+                        let (become_lbl, become_shown) = built("Become {}", &[name], &[&shown_name]);
                         let (become_desc, become_desc_shown) =
-                            built("Swap your playable character into {} (0x{:016X})", &[name, &hex], &[name, &hex]);
+                            built("Swap your playable character into {} (0x{:016X})", &[name, &hex], &[&shown_name, &hex]);
                         items.push(
                             MenuItem::option(
                                 &truncate_menu_label(&become_lbl, 38),

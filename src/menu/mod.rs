@@ -322,30 +322,56 @@ fn built(key: &str, english: &[&str], shown: &[&str]) -> (String, String) {
     (crate::i18n::fill_key(key, english), crate::i18n::tr_fmt(key, shown))
 }
 
+/// The tags the ped catalog writes after a name (`Bald Eagle [Animal]`, `Officer #12 [Law] [Loaded]`).
+const PED_NAME_TAGS: [&str; 4] = ["Player", "Animal", "Law", "Loaded"];
+
+/// A ped's name as the menu shows it. Ped names stay whole; an animal's name is shown through its
+/// own key `"Animal: <name>"` (animal names are translated), and the catalog tags after a name
+/// through `"Ped Tag: <tag>"` ([`crate::i18n::tr_name`]: the name itself when there is no key).
+fn ped_name_shown(name: &str) -> String {
+    let mut base = name.trim_end();
+    let mut tags = Vec::new();
+    while let Some(tag) = PED_NAME_TAGS.iter().find(|t| {
+        base.strip_suffix(']')
+            .and_then(|b| b.strip_suffix(**t))
+            .is_some_and(|b| b.ends_with(" ["))
+    }) {
+        tags.push(*tag);
+        base = base[..base.len() - tag.len() - 3].trim_end();
+    }
+    let mut out = crate::i18n::tr_name("Animal", base).into_owned();
+    for tag in tags.iter().rev() {
+        out.push_str(" [");
+        out.push_str(&crate::i18n::tr_name("Ped Tag", tag));
+        out.push(']');
+    }
+    out
+}
+
 /// The `Become: <ped>` / `Wear: <ped>` row of a ped list, cut to `max` characters: the English
-/// label and the label to show (the menu's word translated, the ped's name kept whole).
+/// label and the label to show (the menu's word translated, the ped's name as [`ped_name_shown`]).
 fn ped_row_label(wear: bool, name: &str, max: usize) -> (String, String) {
     let key = if wear { "Wear: {clean_lbl}" } else { "Become: {clean_lbl}" };
-    let (english, shown) = built(key, &[name], &[name]);
+    let (english, shown) = built(key, &[name], &[&ped_name_shown(name)]);
     (truncate_menu_label(&english, max), truncate_shown(&shown, max))
 }
 
 /// An animal row of the Play As Animals lists, cut to 36 characters: the English label and the
-/// label to show (the animal's name kept whole, the `[Aquatic]` tag translated).
+/// label to show (the animal's name as [`ped_name_shown`], the `[Aquatic]` tag translated).
 fn animal_row_label(name: &str, aquatic: bool) -> (String, String) {
+    let shown = ped_name_shown(name);
     if aquatic {
         (
             truncate_menu_label(&format!("{name} [Aquatic]"), 36),
-            truncate_shown(&format!("{name} [{}]", crate::i18n::tr("Aquatic")), 36),
+            truncate_shown(&format!("{shown} [{}]", crate::i18n::tr("Aquatic")), 36),
         )
     } else {
-        let row = truncate_menu_label(name, 36);
-        (row.clone(), row)
+        (truncate_menu_label(name, 36), truncate_shown(&shown, 36))
     }
 }
 
 /// The description of an animal row: `species` (a species folder, a menu word) and the animal's
-/// name (data). Gives the English description and the one to show.
+/// name. Gives the English description and the one to show.
 fn animal_row_desc(species: &str, name: &str, aquatic: bool) -> (String, String) {
     let species_shown = crate::i18n::tr(species);
     if aquatic {
@@ -355,7 +381,7 @@ fn animal_row_desc(species: &str, name: &str, aquatic: bool) -> (String, String)
             &[&species_shown],
         )
     } else {
-        built("{species} · Play as {clean_dn}", &[species, name], &[&species_shown, name])
+        built("{species} · Play as {clean_dn}", &[species, name], &[&species_shown, &ped_name_shown(name)])
     }
 }
 
@@ -386,8 +412,8 @@ fn skin_label_shown(label: &str) -> String {
     match label {
         "Original Story Character" | "Nearest Live NPC" => crate::i18n::tr(label).into_owned(),
         _ => match label.strip_prefix("Appearance: ") {
-            Some(name) => crate::i18n::tr_fmt("Appearance: {}", &[name]),
-            None => label.to_owned(),
+            Some(name) => crate::i18n::tr_fmt("Appearance: {}", &[&ped_name_shown(name)]),
+            None => ped_name_shown(label),
         },
     }
 }
@@ -19090,10 +19116,16 @@ impl MenyooState {
                     };
                     if queued {
                         self.active_skin_label = p.name.clone();
+                        let hex = format!("{:016X}", p.hash64);
+                        let (_, becoming) = built(
+                            "Becoming {} (0x{:016X}) — outfits auto-refresh after swap!",
+                            &[&p.name, &hex],
+                            &[&ped_name_shown(&p.name), &hex],
+                        );
                         self.push_toast(
                             "Skin Changer",
                             "Swapping Player Skin",
-                            &format!("Becoming {} (0x{:016X}) — outfits auto-refresh after swap!", p.name, p.hash64),
+                            &becoming,
                             Duration::from_secs(4),
                             true,
                         );
@@ -25144,7 +25176,7 @@ impl MenyooState {
                         let row_label = truncate_menu_label(&format!("{prefix}: {clean_lbl}"), 36);
                         let (_, row_shown) = ped_row_label(self.wear_appearance_mode, &clean_lbl, 36);
                         let (desc, desc_shown) =
-                            built("Swap directly into {clean_lbl} from Favourites!", &[&clean_lbl], &[&clean_lbl]);
+                            built("Swap directly into {clean_lbl} from Favourites!", &[&clean_lbl], &[&ped_name_shown(&clean_lbl)]);
                         return Some(
                             MenuItem::option(&row_label, Action::BecomePlayerSkin(idx), &desc, true)
                                 .label_shown(row_shown)
@@ -25176,7 +25208,7 @@ impl MenyooState {
                     {
                         let (_, row_shown) = animal_row_label(&clean_dn, aq);
                         let (desc, desc_shown) =
-                            built("Play as {clean_dn} directly from Favourites!", &[&clean_dn], &[&clean_dn]);
+                            built("Play as {clean_dn} directly from Favourites!", &[&clean_dn], &[&ped_name_shown(&clean_dn)]);
                         return Some(
                             MenuItem::option(&row, Action::BecomeAnimalSkin(idx), &desc, true)
                                 .label_shown(row_shown)
@@ -25836,6 +25868,7 @@ fn filter_ped_indices_ex(
     search: &str,
 ) -> Vec<usize> {
     let needle = search.trim().to_ascii_lowercase();
+    let folded = crate::i18n::search_fold(search.trim());
     let hex_needle = needle.strip_prefix("0x").unwrap_or(&needle);
     let fidx = filter_idx % PED_CATEGORY_FILTERS.len();
     let mut out = Vec::with_capacity(peds.len());
@@ -25861,6 +25894,8 @@ fn filter_ped_indices_ex(
         }
         if !needle.is_empty() {
             let matches = p.name.to_ascii_lowercase().contains(&needle)
+                || (p.category == crate::names::PedCatalogCategory::Animal
+                    && crate::i18n::search_fold(&ped_name_shown(&p.display_name)).contains(&folded))
                 || p.display_name.to_ascii_lowercase().contains(&needle)
                 || (!p.model_name.is_empty()
                     && p.model_name.to_ascii_lowercase().contains(&needle))
