@@ -924,9 +924,11 @@ pub fn record_fullscreen_quad_with_opts(
     let tex_desc = unsafe { texture.GetDesc() };
     let tex_w = if tex_desc.Width > 0 { tex_desc.Width as u32 } else { 1920 };
     let tex_h = if tex_desc.Height > 0 { tex_desc.Height } else { 1080 };
+    let (disp_w, disp_h) =
+        super::display_dims_for_backbuffer(back_desc.Width as u32, back_desc.Height);
     let quad_params = build_overlay_quad_params_for_tex(
-        back_desc.Width as u32,
-        back_desc.Height,
+        disp_w,
+        disp_h,
         tex_w,
         tex_h,
         rtv_fmt,

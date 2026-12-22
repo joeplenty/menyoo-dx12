@@ -364,9 +364,10 @@ impl MenyooState {
             SubmenuId::SettingsDisplay4K => {
                 let (dw, dh, dfmt) = crate::gpu::detected_display_info();
                 let disp_lbl = crate::gpu::format_detected_display_label(dw, dh, dfmt);
+                let (seen_w, seen_h) = crate::display_dims_for_backbuffer(dw, dh);
                 let dpi_lbl = crate::render::format_active_canvas_label(
-                    dw,
-                    dh,
+                    seen_w,
+                    seen_h,
                     self.cfg.ui_render_res_mode,
                     self.cfg.aspect_safe_ui,
                 );
