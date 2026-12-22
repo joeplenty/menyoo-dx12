@@ -52,12 +52,20 @@ impl MenyooState {
                             format!("{story_prefix}LIVE · {total_players}/{max_players} · {tier_badge}{net_suffix}")
                         }
                     };
-                    items.push(MenuItem::tag(
-                        "Session Status",
-                        truncate_menu_label(&status_val, 36),
-                        "Live session status, active connection tier, player count & ping.",
-                        true,
-                    ));
+                    let status_shown = if status_val == "CONNECTING..." {
+                        crate::i18n::tr(&status_val).into_owned()
+                    } else {
+                        crate::coop::session_line_shown(&status_val)
+                    };
+                    items.push(
+                        MenuItem::tag(
+                            "Session Status",
+                            truncate_menu_label(&status_val, 36),
+                            "Live session status, active connection tier, player count & ping.",
+                            true,
+                        )
+                        .value_shown(truncate_shown(&status_shown, 36)),
+                    );
                     // Contextual In-Mission Bar: appears ONLY during an active Story Mission!
                     if crate::coop::is_story_mission_active() {
                         let party_badge = if crate::coop::story_coop_max_players() >= 4 {
@@ -1040,29 +1048,42 @@ impl MenyooState {
                             format!("PUBLIC · {}/{}", r.player_count, r.max_players)
                         };
                         let host_short = truncate_menu_label(&r.host_name, 14);
-                        let desc = if ded {
-                            let tag_part = if r.tags.trim().is_empty() {
-                                if lua { "Dedicated Lua Server" } else { "Dedicated Server" }
+                        let (desc, desc_shown) = if ded {
+                            // The server's own tags stay as they are; only the default text is translated.
+                            let (tag_part, tag_shown) = if r.tags.trim().is_empty() {
+                                let kind = if lua { "Dedicated Lua Server" } else { "Dedicated Server" };
+                                (kind.to_owned(), crate::i18n::tr(kind).into_owned())
                             } else {
-                                r.tags.trim()
+                                let tags = truncate_menu_label(r.tags.trim(), 36);
+                                (tags.clone(), tags)
                             };
-                            format!(
+                            let lua_part = if lua && !r.tags.trim().is_empty() { " · Lua" } else { "" };
+                            let pw_part = if pw { " · Password" } else { "" };
+                            built(
                                 "Join dedicated server ({}{}{}).",
-                                truncate_menu_label(tag_part, 36),
-                                if lua && !r.tags.trim().is_empty() { " · Lua" } else { "" },
-                                if pw { " · Password" } else { "" },
+                                &[&tag_part, lua_part, pw_part],
+                                &[&tag_shown, &crate::i18n::tr(lua_part), &crate::i18n::tr(pw_part)],
                             )
                         } else {
-                            format!(
+                            let mode = if fp { "Fair Play" } else { "Free-Roam" };
+                            let ff_part = if ff { " + PvP" } else { "" };
+                            let pw_part = if pw { " + Password" } else { "" };
+                            built(
                                 "Join {code_str} by {host_short} ({}{}{}).",
-                                if fp { "Fair Play" } else { "Free-Roam" },
-                                if ff { " + PvP" } else { "" },
-                                if pw { " + Password" } else { "" },
+                                &[code_str, &host_short, mode, ff_part, pw_part],
+                                &[
+                                    code_str,
+                                    &host_short,
+                                    &crate::i18n::tr(mode),
+                                    &crate::i18n::tr(ff_part),
+                                    &crate::i18n::tr(pw_part),
+                                ],
                             )
                         };
                         items.push(
                             MenuItem::option(&label, Action::CoopJoinPublicRoom(idx), &desc, true)
-                                .with_tag(right_tag),
+                                .with_tag(right_tag)
+                                .desc_shown(desc_shown),
                         );
                     }
                 }
@@ -1708,9 +1729,9 @@ impl MenyooState {
                         self.push_toast(
                             "Online Co-Op",
                             "LAN Session Live",
-                            &format!(
+                            &crate::i18n::tr_fmt(
                                 "Hosting on {share_addr}{} — saved to menyooStuff/coop_invite.txt!",
-                                if copied { " (copied!)" } else { "" }
+                                &[&share_addr, &crate::i18n::tr(if copied { " (copied!)" } else { "" })],
                             ),
                             Duration::from_secs(6),
                             true,
@@ -2119,9 +2140,9 @@ impl MenyooState {
                             "Online Co-Op",
                             &format!("Session {code} Ready"),
                             &if st.embedded_relay_active {
-                                format!(
+                                crate::i18n::tr_fmt(
                                     "Share {share_text}{}",
-                                    if copied { " (copied!)" } else { "!" }
+                                    &[&share_text, &crate::i18n::tr(if copied { " (copied!)" } else { "!" })],
                                 )
                             } else if copied {
                                 "Invite code copied to clipboard! Share it with friends to join."
@@ -2156,9 +2177,9 @@ impl MenyooState {
                         self.push_toast(
                             "Online Co-Op",
                             &format!("Session {code} Live"),
-                            &format!(
+                            &crate::i18n::tr_fmt(
                                 "Share {invite}{}",
-                                if copied { " (copied!)" } else { "!" }
+                                &[&invite, &crate::i18n::tr(if copied { " (copied!)" } else { "!" })],
                             ),
                             Duration::from_secs(6),
                             true,

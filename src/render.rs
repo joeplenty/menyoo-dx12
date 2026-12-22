@@ -15,8 +15,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     ANTIALIASED_QUALITY, AddFontResourceExW, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DT_LEFT, DT_NOCLIP,
-    DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_LEFT, DT_NOCLIP,
+    DT_NOPREFIX, DT_RTLREADING, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET,
     FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, FR_PRIVATE, FW_HEAVY, FW_NORMAL,
     FW_SEMIBOLD, GDI_ERROR, GGI_MARK_NONEXISTING_GLYPHS, GetGlyphIndicesW, GetTextExtentPoint32W,
     GetTextFaceW, HBITMAP, HDC, HFONT, HGDIOBJ, RemoveFontResourceExW, SelectObject, SetBkMode,
@@ -1000,6 +1000,15 @@ struct TextRasterizer {
     custom_font_registered_wide: Option<Vec<u16>>,
     custom_font_face: Option<String>,
     custom_font_supported_scripts: u8,
+    /// While a right-to-left region is being drawn (see [`MenyooRenderer::begin_rtl_mirror`]), text is
+    /// held here and drawn mirrored once the region's shapes are flipped.
+    mirror_deferred: Option<Vec<DeferredText>>,
+    /// The box `(x, width)` a text held for mirroring is aligned in when it is a left-to-right
+    /// paragraph (see [`DeferredText::ltr_box`]); set around the draw calls that use it.
+    mirror_ltr_box: Option<(i32, i32)>,
+    /// Where a string really holds ink (see [`TextRasterizer::ink_box`]), keyed by text, style,
+    /// physical size, weight and custom-font generation.
+    ink_cache: HashMap<(String, u8, i32, bool, u64), (i32, i32, i32, i32)>,
     #[cfg(test)]
     glyph_cache_hits: u64,
     #[cfg(test)]
@@ -1010,6 +1019,24 @@ struct TextRasterizer {
     measure_cache_misses: u64,
     #[cfg(test)]
     gdi_live_handles: std::sync::Arc<std::sync::atomic::AtomicIsize>,
+}
+
+/// A text drawn inside a right-to-left region, kept until the region is mirrored.
+struct DeferredText {
+    text: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    style: MenuFont,
+    px_h: i32,
+    bold: bool,
+    color: Rgba,
+    outline: Option<(Rgba, i32)>,
+    cache_glyph: bool,
+    /// For a left-to-right paragraph (an English label in a right-to-left menu): the box
+    /// `(x, width)` it sits in. Once mirrored it starts at the box's left edge, as a left-to-right
+    /// paragraph does, instead of at its right edge.
+    ltr_box: Option<(i32, i32)>,
 }
 
 // SAFETY: accessed only under the renderer's single mutex.
@@ -1100,6 +1127,9 @@ impl TextRasterizer {
             custom_font_registered_wide: None,
             custom_font_face: None,
             custom_font_supported_scripts: 0,
+            mirror_deferred: None,
+            mirror_ltr_box: None,
+            ink_cache: HashMap::new(),
             #[cfg(test)]
             glyph_cache_hits: 0,
             #[cfg(test)]
@@ -1681,6 +1711,96 @@ impl TextRasterizer {
         self.draw_inner(canvas, text, x, y, style, px_h, bold, color, outline, false)
     }
 
+    /// The rows that hold ink when `text` is drawn at `y`, as `(top, bottom)` from `y`; see
+    /// [`Self::ink_box`].
+    fn ink_rows(&mut self, text: &str, style: MenuFont, px_h: i32, bold: bool) -> Option<(i32, i32)> {
+        self.ink_box(text, style, px_h, bold).map(|(_, top, _, bottom)| (top, bottom))
+    }
+
+    /// Where `text` really holds ink when drawn at `(x, y)`, as `(left, top, right, bottom)` logical
+    /// pixels from `x` and `y` (`right` and `bottom` one past the last column and row). The width
+    /// and line height that `measure` gives are the main font's; letters that Windows takes from
+    /// another font (Persian and Arabic in a title font that lacks them) can sit inside or reach
+    /// past them, and only the drawn ink shows that.
+    fn ink_box(&mut self, text: &str, style: MenuFont, px_h: i32, bold: bool) -> Option<(i32, i32, i32, i32)> {
+        if self.hdc.is_invalid() || self.bits.is_null() || text.trim().is_empty() {
+            return None;
+        }
+        let s = self.dpi_scale;
+        let phys_px_h = if (s - 1.0).abs() < 0.001 {
+            px_h
+        } else {
+            ((px_h as f32) * s).round().max(1.0) as i32
+        };
+        let key = (text.to_owned(), style as u8, phys_px_h, bold, self.custom_font_gen);
+        if let Some(&hit) = self.ink_cache.get(&key) {
+            return Some(hit);
+        }
+        let f = self.font_for_scripts(style, phys_px_h, bold, required_script_mask(text));
+        let mut wide: Vec<u16> = if matches!(style, MenuFont::Caps) {
+            crate::i18n::to_ui_uppercase(text).encode_utf16().collect()
+        } else {
+            text.encode_utf16().collect()
+        };
+        let mut sz = SIZE::default();
+        // SAFETY: private offscreen DC and DIB section sized `TEXT_SCRATCH_W x TEXT_SCRATCH_H`;
+        // every row read below lies inside the cleared `bw x bh` corner.
+        let (first, last, left, right, extra) = unsafe {
+            let old = SelectObject(self.hdc, f.into());
+            let _ = GetTextExtentPoint32W(self.hdc, &wide, &mut sz);
+            // Room above and below the line box for letters that reach past it.
+            let extra = (sz.cy / 2).max(4);
+            let bw = ((sz.cx + 16).max(1) as usize).min(TEXT_SCRATCH_W);
+            let bh = ((sz.cy + extra * 2 + 8).max(1) as usize).min(TEXT_SCRATCH_H);
+            for row in 0..bh {
+                std::ptr::write_bytes(self.bits.add(row * TEXT_SCRATCH_W), 0, bw);
+            }
+            let mut rc = RECT {
+                left: 4,
+                top: extra,
+                right: bw as i32,
+                bottom: bh as i32,
+            };
+            SetTextColor(self.hdc, COLORREF(0x00FF_FFFF));
+            let reading = if crate::i18n::starts_rtl(text) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
+            DrawTextW(
+                self.hdc,
+                &mut wide,
+                &mut rc,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | reading,
+            );
+            SelectObject(self.hdc, old);
+            let mut first: Option<usize> = None;
+            let mut last = 0usize;
+            let mut left = usize::MAX;
+            let mut right = 0usize;
+            for row in 0..bh {
+                let off = row * TEXT_SCRATCH_W;
+                for col in 0..bw {
+                    if *self.bits.add(off + col) & 0x00FF_FFFF != 0 {
+                        first.get_or_insert(row);
+                        last = row;
+                        left = left.min(col);
+                        right = right.max(col);
+                    }
+                }
+            }
+            (first?, last, left, right, extra)
+        };
+        let to_logical = |v: i32| if (s - 1.0).abs() < 0.001 { v } else { ((v as f32) / s).round() as i32 };
+        let rows = (
+            to_logical(left as i32 - 4),
+            to_logical(first as i32 - extra),
+            to_logical(right as i32 + 1 - 4),
+            to_logical(last as i32 + 1 - extra),
+        );
+        if self.ink_cache.len() >= 128 {
+            self.ink_cache.clear();
+        }
+        self.ink_cache.insert(key, rows);
+        Some(rows)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_inner(
         &mut self,
@@ -1697,6 +1817,25 @@ impl TextRasterizer {
     ) -> i32 {
         if self.hdc.is_invalid() || self.bits.is_null() || text.is_empty() || color.a == 0 {
             return 0;
+        }
+        if self.mirror_deferred.is_some() {
+            let (width, _) = self.measure(text, style, px_h, bold);
+            if let Some(held) = self.mirror_deferred.as_mut() {
+                held.push(DeferredText {
+                    text: text.to_owned(),
+                    x,
+                    y,
+                    width,
+                    style,
+                    px_h,
+                    bold,
+                    color,
+                    outline,
+                    cache_glyph,
+                    ltr_box: self.mirror_ltr_box,
+                });
+            }
+            return width;
         }
         let s = canvas.dpi_scale;
         let is_1x = (s - 1.0).abs() < 0.001;
@@ -1806,11 +1945,15 @@ impl TextRasterizer {
                 bottom: bh as i32,
             };
             SetTextColor(self.hdc, COLORREF(0x00FF_FFFF));
+            // A line that starts in a right-to-left script (Persian, Arabic, Hebrew) is laid out
+            // right to left, so numbers, English words and brackets inside it land where a reader
+            // of that script expects them.
+            let reading = if crate::i18n::starts_rtl(text) { DT_RTLREADING } else { DRAW_TEXT_FORMAT(0) };
             DrawTextW(
                 self.hdc,
                 wide,
                 &mut rc,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | reading,
             );
             SelectObject(self.hdc, old);
             (bw, bh)
@@ -2278,6 +2421,26 @@ impl Canvas {
         self.pixels[idx] = blend_premul(self.pixels[idx], r, g, b, a);
     }
 
+    /// Mirrors the pixels of the LOGICAL rectangle left to right, for right-to-left menus.
+    pub fn flip_horizontal(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w <= 1 || h <= 0 {
+            return;
+        }
+        let (x, y, w, h) = self.scale_rect(x, y, w, h);
+        // Only a rectangle whose full width is on the canvas can be mirrored in place.
+        if x < 0 || x + w > self.phys_w as i32 {
+            return;
+        }
+        let (x0, x1) = (x as usize, (x + w) as usize);
+        let y0 = y.max(0) as usize;
+        let y1 = (y + h).clamp(0, self.phys_h as i32) as usize;
+        for row in y0..y1 {
+            let base = row * self.phys_w;
+            self.pixels[base + x0..base + x1].reverse();
+        }
+        self.mark_dirty_phys(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+    }
+
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgba) {
         if c.a == 0 || w <= 0 || h <= 0 {
             return;
@@ -2716,8 +2879,15 @@ impl Canvas {
 
     /// Crisp checkmark (`TICKOL::TICK`) drawn with thick anti-aliased segments.
     pub fn draw_tick(&mut self, cx: f32, cy: f32, size: f32, c: Rgba) {
-        self.draw_line(cx - size * 0.55, cy + size * 0.05, cx - size * 0.12, cy + size * 0.48, 2.5, c);
-        self.draw_line(cx - size * 0.12, cy + size * 0.48, cx + size * 0.60, cy - size * 0.42, 2.5, c);
+        self.draw_tick_facing(cx, cy, size, c, false);
+    }
+
+    /// [`Self::draw_tick`], drawn the other way round when `pre_mirrored`: inside a right-to-left
+    /// region the shapes are flipped afterwards, so a tick drawn reversed ends up the right way.
+    pub fn draw_tick_facing(&mut self, cx: f32, cy: f32, size: f32, c: Rgba, pre_mirrored: bool) {
+        let d = if pre_mirrored { -1.0 } else { 1.0 };
+        self.draw_line(cx - d * size * 0.55, cy + size * 0.05, cx - d * size * 0.12, cy + size * 0.48, 2.5, c);
+        self.draw_line(cx - d * size * 0.12, cy + size * 0.48, cx + d * size * 0.60, cy - size * 0.42, 2.5, c);
     }
 
     pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32, c: Rgba) {
@@ -4600,6 +4770,45 @@ pub struct MenyooRenderer {
 }
 
 impl MenyooRenderer {
+    /// Starts a region that is drawn right to left when a right-to-left language is active:
+    /// shapes are drawn as usual and text is held. Returns whether the region is mirrored.
+    fn begin_rtl_mirror(&mut self) -> bool {
+        let rtl = crate::i18n::is_rtl() && self.text.mirror_deferred.is_none();
+        if rtl {
+            self.text.mirror_deferred = Some(Vec::new());
+        }
+        rtl
+    }
+
+    /// Ends a region begun by [`Self::begin_rtl_mirror`]: mirrors the shapes drawn in the LOGICAL
+    /// rectangle `x..x + w` / `y..y + h` and then draws the held text at the mirrored places, so
+    /// labels sit on the right, values and arrows on the left, and the text itself is not flipped.
+    fn end_rtl_mirror(&mut self, mirrored: bool, x: i32, y: i32, w: i32, h: i32) {
+        if !mirrored {
+            return;
+        }
+        let held = self.text.mirror_deferred.take().unwrap_or_default();
+        self.canvas.flip_horizontal(x, y, w, h);
+        for t in held {
+            let mx = match t.ltr_box {
+                Some((bx, bw)) => x + x + w - (bx + bw),
+                None => x + x + w - t.x - t.width,
+            };
+            self.text.draw_inner(
+                &mut self.canvas,
+                &t.text,
+                mx,
+                t.y,
+                t.style,
+                t.px_h,
+                t.bold,
+                t.color,
+                t.outline,
+                t.cache_glyph,
+            );
+        }
+    }
+
     pub fn new() -> Self {
         // Must run before the first font is created (fonts are cached per size).
         register_private_fonts(&super::config::resolve_stuff_dir());
@@ -5074,7 +5283,10 @@ impl MenyooRenderer {
                 cfg.titlebox,
                 cfg.gradients,
             );
-            let (search_bx, _, _, _) = state.header_search_button_rect_for(visible_rows);
+            // Layout below works in left-to-right header coordinates; in a right-to-left language
+            // the search button sits mirrored on the left, so its place is mirrored back here.
+            let (search_bx, _, search_bw, _) = state.header_search_button_rect_for(visible_rows);
+            let search_bx = rtl_panel_x(menu_x, menu_w, search_bx, search_bw);
             let breadcrumb_opt = state.breadcrumb_trail();
             if let Some(img) = self
                 .custom_header
@@ -5100,18 +5312,55 @@ impl MenyooRenderer {
                     self.canvas
                         .draw_titlebox_glare(menu_x, hy, menu_w, banner_h, phase);
                 }
-                let title_lay = layout_header_title_scaled(
-                    &mut self.text,
-                    &title,
-                    cfg.font_title,
-                    menu_x,
-                    menu_w,
-                    cfg.centre_title,
-                    search_bx,
-                    false,
-                    cfg.menu_scale,
-                );
-                let ty = hy + (banner_h - title_lay.th) / 2 + if breadcrumb_opt.is_some() { -5 } else { 3 };
+                let (title_lay, ty) = if crate::i18n::starts_rtl(&title) {
+                    // Room between the top of the banner and the breadcrumb line below the title.
+                    let area_top = hy + 4;
+                    let area_bottom = match breadcrumb_opt {
+                        Some(ref crumb) => {
+                            let (_, ch) = self.text.measure(crumb, MenuFont::Arial, 11, true);
+                            hy + banner_h - ch - 5 - 3
+                        }
+                        None => hy + banner_h - 4,
+                    };
+                    // Leave room for the 2 px outline on each side.
+                    let room = (area_bottom - area_top - 4).max(12);
+                    let (lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                        &mut self.text,
+                        &title,
+                        cfg.font_title,
+                        menu_x,
+                        menu_w,
+                        cfg.centre_title,
+                        search_bx,
+                        false,
+                        cfg.menu_scale,
+                        room,
+                    );
+                    let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
+                    (lay, ty)
+                } else {
+                    let mut lay = layout_header_title_scaled(
+                        &mut self.text,
+                        &title,
+                        cfg.font_title,
+                        menu_x,
+                        menu_w,
+                        cfg.centre_title,
+                        search_bx,
+                        false,
+                        cfg.menu_scale,
+                    );
+                    let ty = hy + (banner_h - lay.th) / 2 + if breadcrumb_opt.is_some() { -5 } else { 3 };
+                    // An English title in a right-to-left language keeps clear of the search
+                    // button, which then sits on the left: centred in the free part of the banner,
+                    // like a right-to-left title.
+                    lay.tx = if crate::i18n::is_rtl() && cfg.centre_title {
+                        rtl_header_centred_x(menu_x, menu_w, search_bx, lay.tw)
+                    } else {
+                        rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw)
+                    };
+                    (lay, ty)
+                };
                 let outline = if cfg.titletext.r > 240 && cfg.titletext.g > 240 && cfg.titletext.b > 240 {
                     Some((Rgba::new(0, 0, 0, 235), if title_lay.px >= 34 { 2 } else { 1 }))
                 } else {
@@ -5139,6 +5388,7 @@ impl MenyooRenderer {
                     true,
                     crumb_max_w,
                 );
+                let crumb_lbl = tidy_crumb_ellipsis(crumb_lbl);
                 let (cw, ch) = self.text.measure(&crumb_lbl, MenuFont::Arial, 11, true);
                 let cx = if cfg.centre_title {
                     let ideal = menu_x + (menu_w - cw) / 2;
@@ -5149,6 +5399,12 @@ impl MenyooRenderer {
                     }
                 } else {
                     menu_x + 10
+                };
+                // Right to left: under the title, centred in the free part of the banner.
+                let cx = if crate::i18n::is_rtl() && cfg.centre_title {
+                    rtl_header_centred_x(menu_x, menu_w, search_bx, cw)
+                } else {
+                    rtl_panel_x(menu_x, menu_w, cx, cw)
                 };
                 if has_custom_header {
                     let pill_w = cw + 16;
@@ -5204,6 +5460,8 @@ impl MenyooRenderer {
         let mut selected_item: Option<&MenuItem> = None;
         let mut selected_row_y = list_y;
 
+        // Right-to-left languages: rows are mirrored (label on the right, value on the left).
+        let rtl_rows = self.begin_rtl_mirror();
         for (vis_i, idx) in (start_idx..end_idx).enumerate() {
             let item = &items[idx];
             let ry = list_y + (vis_i as i32) * row_h;
@@ -5224,7 +5482,7 @@ impl MenyooRenderer {
 
             if item.is_break {
                 // Exact `AddBreak` (`Menu.cpp` lines 1407-1445): HouseScript italic, no heavy outline.
-                let brk_lbl = crate::i18n::tr(&item.label);
+                let brk_lbl = item.shown_label();
                 let max_brk_w = (menu_w - 20).max(60);
                 let mut brk_px = m.font_break_classic_px;
                 let (mut bw, mut bh) = self.text.measure(&brk_lbl, cfg.font_breaks, brk_px, false);
@@ -5281,7 +5539,7 @@ impl MenyooRenderer {
             let val_px = m.font_val_px;
             let right_edge = menu_x + menu_w - 8;
             let span_left = menu_x + 12;
-            let tr_label = crate::i18n::tr(&item.label);
+            let tr_label = item.shown_label();
             let (raw_label_w, _) = self.text.measure(&tr_label, row_font, opt_px, false);
             let max_right_w =
                 compute_right_control_max_w(menu_w, span_left, right_edge, raw_label_w, 10);
@@ -5293,6 +5551,8 @@ impl MenyooRenderer {
                 ItemRight::SubmenuArrow => {
                     let glyph = if matches!(row_font, MenuFont::Pricedown | MenuFont::Caps) {
                         "=="
+                    } else if rtl_rows {
+                        "<"
                     } else {
                         ">"
                     };
@@ -5302,7 +5562,11 @@ impl MenyooRenderer {
                 ItemRight::ToggleGlobe(_) => (34, None),
                 ItemRight::Tick(_) => (26, None),
                 ItemRight::Slider { text, adjustable } => {
-                    let tr_val = crate::i18n::tr(text);
+                    let tr_val = if crate::config::is_key_name(text) {
+                        std::borrow::Cow::Borrowed(text.as_str())
+                    } else {
+                        item.shown_value(text)
+                    };
                     let pad = if is_sel && *adjustable { 34 } else { 10 };
                     let max_val_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -5317,7 +5581,7 @@ impl MenyooRenderer {
                     (vw + pad, Some(fitted))
                 }
                 ItemRight::Tag(tag) => {
-                    let tr_tag = crate::i18n::tr(tag);
+                    let tr_tag = item.shown_value(tag);
                     let pad = 10;
                     let max_tag_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -5335,6 +5599,8 @@ impl MenyooRenderer {
 
             let span_right = (right_edge - right_reserved - 6).max(span_left + 48);
             let max_label_w = (span_right - span_left).max(48);
+            // A label a little too long is drawn slightly smaller before it is cut with "...".
+            let opt_px = shrink_px_to_fit(&mut self.text, &tr_label, row_font, opt_px, false, max_label_w);
             let label_shown = if item.fav_idx.is_some() {
                 fit_text_preserving_bracket_suffix(
                     &mut self.text,
@@ -5357,6 +5623,10 @@ impl MenyooRenderer {
             let (lw, lh) = self.text.measure(&label_shown, row_font, opt_px, false);
             let lx = compute_row_text_x(span_left, span_right, lw, cfg.centre_options);
             let ly = ry + (row_h - lh) / 2;
+            // Right-to-left menus: an English label starts at the left of its space (centred labels
+            // stay centred).
+            self.text.mirror_ltr_box = (rtl_rows && !cfg.centre_options && crate::i18n::starts_ltr(&label_shown))
+                .then_some((span_left, span_right - span_left));
             self.text.draw(
                 &mut self.canvas,
                 &label_shown,
@@ -5368,6 +5638,7 @@ impl MenyooRenderer {
                 text_col,
                 None,
             );
+            self.text.mirror_ltr_box = None;
 
             // Right-side indicator (Submenu `"  ~b~>"`, `rankglobe_21x21_colour`, Tick, `< Value >`, Tag).
             let cy = ry as f32 + row_h as f32 * 0.5;
@@ -5378,6 +5649,8 @@ impl MenyooRenderer {
                     // in native GTA `HUD_COLOUR_BLUE` (93, 182, 229)!
                     let glyph = if matches!(row_font, MenuFont::Pricedown | MenuFont::Caps) {
                         "=="
+                    } else if rtl_rows {
+                        "<"
                     } else {
                         ">"
                     };
@@ -5401,7 +5674,8 @@ impl MenyooRenderer {
                 }
                 ItemRight::Tick(active) => {
                     if *active {
-                        self.canvas.draw_tick(
+                        let pre_mirrored = self.text.mirror_deferred.is_some();
+                        self.canvas.draw_tick_facing(
                             (right_edge - 12) as f32,
                             cy,
                             9.5,
@@ -5410,6 +5684,7 @@ impl MenyooRenderer {
                             } else {
                                 cfg.optiontext
                             },
+                            pre_mirrored,
                         );
                     }
                 }
@@ -5464,6 +5739,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_rows, menu_x, list_y, menu_w, (end_idx - start_idx) as i32 * row_h);
 
         // --- THIN WHITE LINE OVER FOOTER (`Menu.cpp` lines 449-453, exact 1px white rule) ---
         let footer_y = list_y + list_h;
@@ -5485,11 +5761,11 @@ impl MenyooRenderer {
         if has_custom_header {
             let credit = "MENYOO DX12";
             let credit_px = (m.font_footer_px - 1).clamp(11, 15);
-            let (_, ch) = self.text.measure(credit, MenuFont::Arial, credit_px, true);
+            let (crw, ch) = self.text.measure(credit, MenuFont::Arial, credit_px, true);
             self.text.draw(
                 &mut self.canvas,
                 credit,
-                menu_x + 12,
+                rtl_panel_x(menu_x, menu_w, menu_x + 12, crw),
                 footer_y + (footer_h - ch) / 2,
                 MenuFont::Arial,
                 credit_px,
@@ -5516,7 +5792,7 @@ impl MenyooRenderer {
         self.text.draw(
             &mut self.canvas,
             &count_str,
-            menu_x + menu_w - cw - 8,
+            rtl_panel_x(menu_x, menu_w, menu_x + menu_w - cw - 8, cw),
             footer_y + (footer_h - ch) / 2,
             MenuFont::Arial,
             m.font_footer_px,
@@ -5533,8 +5809,8 @@ impl MenyooRenderer {
             let max_desc_w = (menu_w - 20).max(80);
             let desc_px = m.font_val_px;
             let desc_lh = (desc_px + 3).max(14);
-            let desc_tr = crate::i18n::tr(&sel.description);
-            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 3);
+            let desc_tr = sel.shown_desc();
+            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 4);
             let desc_h = 12 + (lines.len() as i32) * desc_lh;
             let mut desc_y = footer_y + footer_h + 4;
             if desc_y + desc_h > CANVAS_H as i32 - 8 {
@@ -5544,6 +5820,10 @@ impl MenyooRenderer {
                 .fill_rect(menu_x, desc_y, menu_w, desc_h, Rgba::new(0, 0, 0, 195));
             self.canvas
                 .fill_rect(menu_x, desc_y, menu_w, 2, cfg.titlebox);
+            // Right-to-left languages: the box is mirrored and its lines right-aligned.
+            let rtl_desc = self.begin_rtl_mirror();
+            // An English description starts at the left of the box.
+            self.text.mirror_ltr_box = crate::i18n::starts_ltr(&desc_tr).then_some((menu_x + 10, max_desc_w));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -5557,6 +5837,8 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
+            self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
         // --- FLOATING COLOUR PREVIEW SWATCH (`Menu.cpp` lines 1703-1717: exact 192x96 swatch!) ---
@@ -5840,7 +6122,10 @@ impl MenyooRenderer {
             }
         });
 
-        let (search_bx, _, _, _) = state.header_search_button_rect_for(visible_rows);
+        // Left-to-right header coordinates (the search button is mirrored to the left in a
+        // right-to-left language, so its place is mirrored back for the layout below).
+        let (search_bx, _, search_bw, _) = state.header_search_button_rect_for(visible_rows);
+        let search_bx = rtl_panel_x(menu_x, menu_w, search_bx, search_bw);
         let title_right_limit = search_bx - 10;
 
         if !has_custom_header {
@@ -5853,19 +6138,57 @@ impl MenyooRenderer {
             // so long titles NEVER collide with the top-right Magnifying Glass Search Button).
             let raw_title = state.current_title();
             let title = crate::i18n::tr(&raw_title);
-            let title_lay = layout_header_title_scaled(
-                &mut self.text,
-                &title,
-                cfg.font_title,
-                menu_x,
-                menu_w,
-                cfg.centre_title,
-                search_bx,
-                true,
-                cfg.menu_scale,
-            );
-            let title_shift_y = if breadcrumb_line.is_some() { -6 } else { 2 };
-            let ty = header_y + (banner_h - title_lay.th) / 2 + title_shift_y;
+            let (title_lay, ty) = if crate::i18n::starts_rtl(&title) {
+                // Room between the top of the banner and the breadcrumb pill below the title.
+                let area_top = header_y + 4;
+                let area_bottom = match breadcrumb_line {
+                    Some(ref crumb) => {
+                        let (_, sh) = self.text.measure(crumb, MenuFont::Arial, 11, true);
+                        let pill_h = (sh + 4).max(16);
+                        header_y + banner_h - pill_h - 6 - 3
+                    }
+                    None => header_y + banner_h - 4,
+                };
+                // Leave room for the 2 px outline on each side.
+                let room = (area_bottom - area_top - 4).max(12);
+                let (lay, (ink_top, ink_bottom)) = layout_rtl_header_title(
+                    &mut self.text,
+                    &title,
+                    cfg.font_title,
+                    menu_x,
+                    menu_w,
+                    cfg.centre_title,
+                    search_bx,
+                    true,
+                    cfg.menu_scale,
+                    room,
+                );
+                let ty = area_top + (area_bottom - area_top - (ink_bottom - ink_top)) / 2 - ink_top;
+                (lay, ty)
+            } else {
+                let mut lay = layout_header_title_scaled(
+                    &mut self.text,
+                    &title,
+                    cfg.font_title,
+                    menu_x,
+                    menu_w,
+                    cfg.centre_title,
+                    search_bx,
+                    true,
+                    cfg.menu_scale,
+                );
+                let title_shift_y = if breadcrumb_line.is_some() { -6 } else { 2 };
+                let ty = header_y + (banner_h - lay.th) / 2 + title_shift_y;
+                // An English title in a right-to-left language keeps clear of the search
+                // button, which then sits on the left: centred in the free part of the banner,
+                // like a right-to-left title.
+                lay.tx = if crate::i18n::is_rtl() && cfg.centre_title {
+                    rtl_header_centred_x(menu_x, menu_w, search_bx, lay.tw)
+                } else {
+                    rtl_panel_x(menu_x, menu_w, lay.tx, lay.tw)
+                };
+                (lay, ty)
+            };
             let head_luma = 0.5 * (color_luma(pal.head_top) + color_luma(pal.head_bot));
             let title_outline = if color_luma(cfg.titletext) > 160.0 {
                 Some((Rgba::new(4, 14, 26, 235), if title_lay.px >= 34 { 2 } else { 1 }))
@@ -5895,6 +6218,7 @@ impl MenyooRenderer {
                 true,
                 (title_right_limit - (menu_x + 14) - 24).max(80),
             );
+            let sub_lbl = tidy_crumb_ellipsis(sub_lbl);
             let (sw, sh) = self.text.measure(&sub_lbl, MenuFont::Arial, 11, true);
             let pill_w = sw + 18;
             let pill_h = (sh + 4).max(16);
@@ -5906,6 +6230,12 @@ impl MenyooRenderer {
                 (menu_x + 14 + (usable_w - pill_w) / 2)
                     .min(title_right_limit - pill_w)
                     .max(menu_x + 14)
+            };
+            // Right to left: under the title, centred in the free part of the banner.
+            let px = if crate::i18n::is_rtl() && cfg.centre_title {
+                rtl_header_centred_x(menu_x, menu_w, search_bx, pill_w)
+            } else {
+                rtl_panel_x(menu_x, menu_w, px, pill_w)
             };
             let py = header_y + banner_h - pill_h - 6;
             let pill_alpha = if has_custom_header { 200 } else { 155 };
@@ -5950,6 +6280,8 @@ impl MenyooRenderer {
         let mut selected_item: Option<&MenuItem> = None;
         let mut selected_row_y = list_y;
 
+        // Right-to-left languages: rows are mirrored (label on the right, value on the left).
+        let rtl_rows = self.begin_rtl_mirror();
         for (vis_i, idx) in (start_idx..end_idx).enumerate() {
             let item = &items[idx];
             let ry = list_y + (vis_i as i32) * row_h;
@@ -5958,13 +6290,13 @@ impl MenyooRenderer {
             if item.is_break {
                 // Translate full `"---Section---"` key first (matching language packs!), then strip dashes;
                 // fall back to translating the dash-stripped string if only the bare label exists.
-                let full_tr = crate::i18n::tr(&item.label);
+                let full_tr = item.shown_label();
                 let show_raw = if full_tr.as_ref() != item.label.as_str() {
-                    let stripped = full_tr.trim().trim_matches('-').trim();
+                    let stripped = strip_heading_dashes(&full_tr);
                     if stripped.is_empty() {
                         full_tr.trim().to_owned()
                     } else {
-                        stripped.to_owned()
+                        stripped
                     }
                 } else {
                     let clean_lbl = item.label.trim().trim_matches('-').trim();
@@ -5976,7 +6308,9 @@ impl MenyooRenderer {
                     crate::i18n::tr(raw_key).into_owned()
                 };
                 let max_brk_w = (menu_w - 44).max(80);
-                let mut brk_px = m.font_break_modern_px;
+                // Persian is drawn by Windows from another font at this size, whose small letters
+                // lose their dots (پ reads ب): two pixels more keep them clear.
+                let mut brk_px = m.font_break_modern_px + if crate::i18n::starts_rtl(&show_raw) { 2 } else { 0 };
                 let (mut bw, mut bh) = self.text.measure(&show_raw, MenuFont::Caps, brk_px, true);
                 while bw > max_brk_w && brk_px > 10 {
                     brk_px -= 1;
@@ -6090,7 +6424,7 @@ impl MenyooRenderer {
             } else {
                 menu_x + 20
             };
-            let tr_label = crate::i18n::tr(&item.label);
+            let tr_label = item.shown_label();
             let (raw_label_w, _) = self.text.measure(&tr_label, row_font, opt_px, is_sel);
 
             // Adaptive right-side Slider/Tag pill width (42% baseline on long labels, up to 64%
@@ -6104,7 +6438,11 @@ impl MenyooRenderer {
                 ItemRight::ToggleGlobe(_) => (32, None),
                 ItemRight::Tick(_) => (26, None),
                 ItemRight::Slider { text, adjustable } => {
-                    let tr_val = crate::i18n::tr(text);
+                    let tr_val = if crate::config::is_key_name(text) {
+                        std::borrow::Cow::Borrowed(text.as_str())
+                    } else {
+                        item.shown_value(text)
+                    };
                     let pad = if is_sel && *adjustable { 36 } else { 22 };
                     let max_val_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -6119,7 +6457,7 @@ impl MenyooRenderer {
                     (vw + pad, Some(fitted))
                 }
                 ItemRight::Tag(tag) => {
-                    let tr_tag = crate::i18n::tr(tag);
+                    let tr_tag = item.shown_value(tag);
                     let pad = 22;
                     let max_tag_w = (max_right_w - pad).max(40);
                     let fitted = fit_text_ellipsis(
@@ -6137,6 +6475,8 @@ impl MenyooRenderer {
 
             let span_right = (right_edge - right_reserved - 6).max(span_left + 60);
             let max_label_w = (span_right - span_left).max(60);
+            // A label a little too long is drawn slightly smaller before it is cut with "...".
+            let opt_px = shrink_px_to_fit(&mut self.text, &tr_label, row_font, opt_px, is_sel, max_label_w);
             let label_shown = if item.fav_idx.is_some() {
                 fit_text_preserving_bracket_suffix(
                     &mut self.text,
@@ -6179,6 +6519,10 @@ impl MenyooRenderer {
                     .blit_alpha_mask(icon_cx, ry + row_h / 2, phys_icon_sz, mask, icon_col);
             }
 
+            // Right-to-left menus: an English label starts at the left of its space (centred labels
+            // stay centred).
+            self.text.mirror_ltr_box = (rtl_rows && !cfg.centre_options && crate::i18n::starts_ltr(&label_shown))
+                .then_some((span_left, span_right - span_left));
             self.text.draw(
                 &mut self.canvas,
                 &label_shown,
@@ -6190,6 +6534,7 @@ impl MenyooRenderer {
                 text_col,
                 None,
             );
+            self.text.mirror_ltr_box = None;
 
             // Right-side indicator (modern right-aligned `▸` chevron, glowing emerald toggle, clean slider/tag).
             match &item.right {
@@ -6218,7 +6563,8 @@ impl MenyooRenderer {
                         } else {
                             Rgba::new(16, 208, 128, 255)
                         };
-                        self.canvas.draw_tick((right_edge - 10) as f32, cy, 8.5, tick_col);
+                        let pre_mirrored = self.text.mirror_deferred.is_some();
+                        self.canvas.draw_tick_facing((right_edge - 10) as f32, cy, 8.5, tick_col, pre_mirrored);
                     }
                 }
                 ItemRight::Slider { text, adjustable } => {
@@ -6291,6 +6637,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_rows, menu_x, list_y, menu_w, (end_idx - start_idx) as i32 * row_h);
 
         // 5. Footer text & dynamic scroll indicators (`<KEY> TOGGLE • DX12` / `R1 + ◀ TOGGLE` left, `<idx> / <total>` right).
         let use_ps = state_use_playstation_glyphs(state);
@@ -6344,8 +6691,8 @@ impl MenyooRenderer {
             let max_desc_w = (menu_w - 30).max(80);
             let desc_px = m.font_val_px;
             let desc_lh = (desc_px + 4).max(15);
-            let desc_tr = crate::i18n::tr(&sel.description);
-            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 3);
+            let desc_tr = sel.shown_desc();
+            let lines = wrap_text_max_lines(&mut self.text, &desc_tr, MenuFont::Arial, desc_px, max_desc_w, 4);
             let desc_h = 16 + (lines.len() as i32) * desc_lh;
             let mut desc_y = footer_y + footer_h + 8;
             if desc_y + desc_h > CANVAS_H as i32 - 8 {
@@ -6375,6 +6722,10 @@ impl MenyooRenderer {
                 1.2,
                 Rgba::new(pal.border.r, pal.border.g, pal.border.b, 130),
             );
+            // Right-to-left languages: the box is mirrored and its lines right-aligned.
+            let rtl_desc = self.begin_rtl_mirror();
+            // An English description starts at the left of the box.
+            self.text.mirror_ltr_box = crate::i18n::starts_ltr(&desc_tr).then_some((menu_x + 18, menu_w - 36));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -6388,6 +6739,8 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
+            self.end_rtl_mirror(rtl_desc, menu_x, desc_y, menu_w, desc_h);
         }
 
         // 8. Matching rounded Colour Preview Swatch OR Studio Preview Card beside the menu.
@@ -6831,7 +7184,8 @@ impl MenyooRenderer {
             );
 
             // Header bar: kind label left + rounded category badge pill right
-            let hdr = spec.kind.header_label();
+            let hdr_tr = crate::i18n::tr(spec.kind.header_label());
+            let hdr = hdr_tr.as_ref();
             let (_, hh) = self.text.measure(hdr, MenuFont::Arial, 12, true);
             self.text.draw(
                 &mut self.canvas,
@@ -6845,9 +7199,10 @@ impl MenyooRenderer {
                 None,
             );
             if !spec.badge.is_empty() {
+                let badge_tr = crate::i18n::tr(&spec.badge);
                 let badge_shown = fit_text_ellipsis(
                     &mut self.text,
-                    &spec.badge,
+                    &badge_tr,
                     MenuFont::Arial,
                     11,
                     true,
@@ -6946,9 +7301,11 @@ impl MenyooRenderer {
                 Rgba::new(248, 250, 252, 255),
                 None,
             );
+            // The subtitle is a menu text (a category, a role); the title is a name and stays as it is.
+            let sub_tr = crate::i18n::tr(&spec.subtitle);
             let sub = fit_text_ellipsis(
                 &mut self.text,
-                &spec.subtitle,
+                &sub_tr,
                 MenuFont::Arial,
                 13,
                 false,
@@ -6983,7 +7340,8 @@ impl MenyooRenderer {
             .fill_rect(cx, cy + card_h - 2, card_w, 2, cfg.accent);
 
         // Header bar: kind label left + category badge pill right
-        let hdr = spec.kind.header_label();
+        let hdr_tr = crate::i18n::tr(spec.kind.header_label());
+        let hdr = hdr_tr.as_ref();
         self.text.draw(
             &mut self.canvas,
             hdr,
@@ -6996,9 +7354,10 @@ impl MenyooRenderer {
             None,
         );
         if !spec.badge.is_empty() {
+            let badge_tr = crate::i18n::tr(&spec.badge);
             let badge_shown = fit_text_ellipsis(
                 &mut self.text,
-                &spec.badge,
+                &badge_tr,
                 MenuFont::Caps,
                 12,
                 true,
@@ -7068,9 +7427,10 @@ impl MenyooRenderer {
             Rgba::new(255, 255, 255, 255),
             Some((Rgba::new(0, 0, 0, 180), 1)),
         );
+        let sub_tr = crate::i18n::tr(&spec.subtitle);
         let sub = fit_text_ellipsis(
             &mut self.text,
-            &spec.subtitle,
+            &sub_tr,
             MenuFont::Arial,
             14,
             false,
@@ -7127,6 +7487,8 @@ impl MenyooRenderer {
                 16 + (lines.len() as i32) * 19
             };
             let top_y = cur_y - card_h;
+            // Right-to-left languages: the card is mirrored and its text right-aligned.
+            let rtl_card = self.begin_rtl_mirror();
 
             if state.cfg.modern_ui {
                 let pal = derive_modern_palette(&state.cfg);
@@ -7225,6 +7587,9 @@ impl MenyooRenderer {
                 top_y + 8
             };
 
+            // An English message starts at the left of the card.
+            self.text.mirror_ltr_box =
+                crate::i18n::starts_ltr(&tr_body).then_some((base_x + text_pad_x, card_w - 2 * text_pad_x));
             for (li, line) in lines.iter().enumerate() {
                 self.text.draw(
                     &mut self.canvas,
@@ -7238,6 +7603,8 @@ impl MenyooRenderer {
                     None,
                 );
             }
+            self.text.mirror_ltr_box = None;
+            self.end_rtl_mirror(rtl_card, base_x, top_y, card_w, card_h);
             if !state.is_open {
                 drew_bottom_left = true;
             }
@@ -7446,6 +7813,8 @@ impl MenyooRenderer {
                 .fill_rect(bar_x, bar_y, total_w, bar_h, Rgba::new(0, 0, 0, 108));
         }
 
+        // Right-to-left languages read the bar from the right: each label, then its button.
+        let rtl_bar = self.begin_rtl_mirror();
         let mut cx = bar_x + 12;
         for (lbl, badge) in pairs {
             let tr_lbl = crate::i18n::tr(lbl);
@@ -7522,6 +7891,7 @@ impl MenyooRenderer {
                 }
             }
         }
+        self.end_rtl_mirror(rtl_bar, bar_x, bar_y, total_w, bar_h);
     }
 
     /// Cheeky Session Status Counter HUD badge (opt-in inside Misc -> Studio Presets!).
@@ -7533,11 +7903,13 @@ impl MenyooRenderer {
             "3D OBJECT SPOONER  •  18 FUN GUNS  •  SCHEMA v12.0",
         ];
         let idx = ((phase as usize) / 6) % messages.len();
-        let text = if state.geofence_alert_mode {
+        let text = crate::i18n::tr(if state.geofence_alert_mode {
             "BOUNDARY MONITOR: ACTIVE  |  STAY INSIDE ZONE"
         } else {
             messages[idx]
-        };
+        })
+        .into_owned();
+        let text = text.as_str();
         let (tw, th) = self.text.measure(text, MenuFont::Arial, 15, true);
         let bw = tw + 22;
         let bh = th + 10;
@@ -7575,7 +7947,7 @@ impl MenyooRenderer {
             let text = if is_live {
                 format!("{:.1} FPS  ({:.1} ms)", snap.fps, snap.frame_ms)
             } else {
-                "MENYOO DX12  •  READY".to_owned()
+                crate::i18n::tr("MENYOO DX12  •  READY").into_owned()
             };
             let (w, h) = if is_live {
                 self.text.measure_volatile(&text, MenuFont::Impact, 26, true)
@@ -8009,7 +8381,8 @@ impl MenyooRenderer {
             None,
         );
         let left_max_w = (bar_w - rw - 34).max(80);
-        let raw_left = format!("RANDOMIZER  •  {}", crate::i18n::tr(hud.last_effect_name));
+        let raw_left =
+            crate::i18n::tr_fmt("RANDOMIZER  •  {}", &[&crate::i18n::tr(hud.last_effect_name)]);
         let left_lbl = fit_text_ellipsis(
             &mut self.text,
             &raw_left,
@@ -8409,20 +8782,31 @@ impl MenyooRenderer {
             } else {
                 ""
             };
-            let partner_badge = if tag.is_story_partner && !clean_lbl.contains("[Partner]") {
-                " [Partner]"
-            } else {
-                ""
+            // A badge in the menu language; after a right-to-left badge in a left-to-right caption
+            // (an English player name) the standard LRM keeps the wanted stars and distance after it.
+            let name_rtl = crate::i18n::starts_rtl(&clean_lbl);
+            let badge = |key: &str| -> String {
+                let shown = crate::i18n::tr(key);
+                if !name_rtl && crate::i18n::starts_rtl(&shown) {
+                    format!("{shown}\u{200E}")
+                } else {
+                    shown.into_owned()
+                }
             };
-            let passive_badge = if tag.is_passive { " [PASSIVE]" } else { "" };
+            let partner_badge = if tag.is_story_partner && !clean_lbl.contains("[Partner]") {
+                badge(" [Partner]")
+            } else {
+                String::new()
+            };
+            let passive_badge = if tag.is_passive { badge(" [PASSIVE]") } else { String::new() };
             let role_badge = if tag.in_vehicle {
                 if tag.seat_idx >= 1 {
-                    " [PSG]"
+                    badge(" [PSG]")
                 } else {
-                    " [DRV]"
+                    badge(" [DRV]")
                 }
             } else {
-                ""
+                String::new()
             };
             let typing_badge = if tag.is_typing {
                 match ((phase * 3.0) as u32) % 3 {
@@ -8916,6 +9300,9 @@ impl MenyooRenderer {
         // 2. Top-right compact Room Code / Story / Party pills stack (y=132 clears top-right Cash HUD at 4K!).
         let mut cur_y = 132i32;
         let mut draw_right_pill = |canvas_self: &mut Self, text: &str, border: Rgba, volatile: bool| {
+            // Every pill shows in the menu language (status words, the tag timer, race standings).
+            let text_tr = crate::i18n::tr(text);
+            let text = text_tr.as_ref();
             let (tw, th) = if volatile {
                 canvas_self.text.measure_volatile(text, MenuFont::Arial, 14, true)
             } else {
@@ -9067,7 +9454,7 @@ impl MenyooRenderer {
         } else if let Some(ms) = hud.rtt_ms {
             format!("{ms}ms")
         } else {
-            "LOCAL".to_owned()
+            crate::i18n::tr("LOCAL").into_owned()
         };
         let mut parts: Vec<String> = Vec::with_capacity(5);
         parts.push(role.to_owned());
@@ -9093,7 +9480,7 @@ impl MenyooRenderer {
         if !hud.active {
             return;
         }
-        let pill_text = Self::format_coop_session_pill_text(hud);
+        let pill_text = super::coop::session_line_shown(&Self::format_coop_session_pill_text(hud));
 
         let (dot_col, dot_glow) = match hud.rtt_ms {
             Some(ms) if ms < 80 => (Rgba::new(74, 222, 128, 255), Rgba::new(74, 222, 128, 72)),
@@ -9105,14 +9492,13 @@ impl MenyooRenderer {
         let font = MenuFont::Arial;
         let px_h = 13i32;
         let (txt_w, txt_h) = self.text.measure_volatile(&pill_text, font, px_h, true);
-        let mut chips: Vec<(&'static str, Rgba, Rgba, i32)> = Vec::with_capacity(5);
+        let mut chips: Vec<(std::borrow::Cow<'static, str>, Rgba, Rgba, i32)> = Vec::with_capacity(5);
         if hud.story_coop_mode {
-            let story_lbl = if hud.story_coop_max_players >= 4 {
-                "STORY 4P"
-            } else {
-                "STORY 2P"
-            };
-            let (w, _) = self.text.measure(story_lbl, font, px_h, true);
+            let story_lbl = crate::i18n::tr_name(
+                "Session",
+                if hud.story_coop_max_players >= 4 { "STORY 4P" } else { "STORY 2P" },
+            );
+            let (w, _) = self.text.measure(&story_lbl, font, px_h, true);
             chips.push((
                 story_lbl,
                 Rgba::new(56, 224, 255, 255),
@@ -9124,19 +9510,21 @@ impl MenyooRenderer {
             || hud.session_pill_line.contains("[PW]");
         if is_pw {
             let (w, _) = self.text.measure("[PW]", font, px_h, true);
-            chips.push(("[PW]", Rgba::new(253, 224, 71, 255), Rgba::new(78, 56, 12, 232), w + 14));
+            chips.push(("[PW]".into(), Rgba::new(253, 224, 71, 255), Rgba::new(78, 56, 12, 232), w + 14));
         }
         if hud.fair_play_no_godmode {
-            let (w, _) = self.text.measure("FAIR PLAY", font, px_h, true);
-            chips.push(("FAIR PLAY", Rgba::new(251, 191, 36, 255), Rgba::new(72, 46, 10, 232), w + 14));
+            let fair_play = crate::i18n::tr_name("Session", "FAIR PLAY");
+            let (w, _) = self.text.measure(&fair_play, font, px_h, true);
+            chips.push((fair_play, Rgba::new(251, 191, 36, 255), Rgba::new(72, 46, 10, 232), w + 14));
         }
         if hud.friendly_fire {
             let (w, _) = self.text.measure("PvP", font, px_h, true);
-            chips.push(("PvP", Rgba::new(252, 165, 165, 255), Rgba::new(92, 20, 24, 232), w + 14));
+            chips.push(("PvP".into(), Rgba::new(252, 165, 165, 255), Rgba::new(92, 20, 24, 232), w + 14));
         }
         if hud.passive_mode {
-            let (w, _) = self.text.measure("PASSIVE", font, px_h, true);
-            chips.push(("PASSIVE", Rgba::new(186, 230, 253, 255), Rgba::new(16, 52, 74, 232), w + 14));
+            let passive = crate::i18n::tr_name("Session", "PASSIVE");
+            let (w, _) = self.text.measure(&passive, font, px_h, true);
+            chips.push((passive, Rgba::new(186, 230, 253, 255), Rgba::new(16, 52, 74, 232), w + 14));
         }
         let outer_pad = 14i32;
         let dot_r = 4.0f32;
@@ -9214,7 +9602,7 @@ impl MenyooRenderer {
                 .fill_rounded_rect(chip_x, chip_y, chip_w, chip_h, 6.0, bg);
             self.text.draw(
                 &mut self.canvas,
-                lbl,
+                &lbl,
                 chip_x + 7,
                 text_y,
                 font,
@@ -9431,13 +9819,13 @@ impl MenyooRenderer {
         }
 
         let lobby = if hud.lobby_name.trim().is_empty() {
-            "ONLINE SESSION".to_owned()
+            crate::i18n::tr("ONLINE SESSION").into_owned()
         } else {
             hud.lobby_name.trim().chars().take(18).collect()
         };
         let max_p = usize::from(hud.max_players.clamp(2, 64));
         let count = hud.scoreboard.len().max(hud.player_count).max(1);
-        let pvp_lbl = if hud.friendly_fire { "PvP ON" } else { "PvP OFF" };
+        let pvp_lbl = crate::i18n::tr(if hud.friendly_fire { "PvP ON" } else { "PvP OFF" });
         let hdr_left = format!("{lobby} · {count}/{max_p}");
         let hdr_right = format!("{pvp_lbl} · [Z]");
         let (rw, rh) = self.text.measure_volatile(&hdr_right, MenuFont::Arial, 12, true);
@@ -9526,7 +9914,7 @@ impl MenyooRenderer {
             if row.is_host {
                 name_str.push_str(" ★");
             } else if row.is_local {
-                name_str.push_str(" (You)");
+                name_str.push_str(&crate::i18n::tr(" (You)"));
             }
             if row.is_typing {
                 name_str.push_str(" [...]");
@@ -9786,6 +10174,7 @@ impl MenyooRenderer {
                         _ => format!("{who} died."),
                     }
                 };
+                let msg_text = crate::i18n::tr(&msg_text).into_owned();
                 let (tw, th) = self.text.measure_volatile(&msg_text, font, px_h, true);
                 let pill_w = (tw + 26).clamp(150, max_w);
                 self.canvas
@@ -9808,14 +10197,14 @@ impl MenyooRenderer {
             } else {
                 let killer: String = {
                     let s = e.killer_name.trim();
-                    if s.is_empty() { "Player".to_owned() } else { s.chars().take(16).collect() }
+                    if s.is_empty() { crate::i18n::tr("Player").into_owned() } else { s.chars().take(16).collect() }
                 };
                 let victim: String = {
                     let s = e.victim_name.trim();
-                    if s.is_empty() { "Target".to_owned() } else { s.chars().take(16).collect() }
+                    if s.is_empty() { crate::i18n::tr("Target").into_owned() } else { s.chars().take(16).collect() }
                 };
                 let weapon_tag = if e.weapon.trim().is_empty() {
-                    "[Eliminated]".to_owned()
+                    crate::i18n::tr("[Eliminated]").into_owned()
                 } else {
                     format!("[{}]", e.weapon.trim().chars().take(16).collect::<String>())
                 };
@@ -9910,11 +10299,11 @@ impl MenyooRenderer {
         let count = snap.player_count.max(1);
         let max_p = usize::from(snap.max_players.clamp(2, 16));
         let mode_badge = if snap.is_public {
-            format!("PUBLIC {count}/{max_p}")
+            crate::i18n::tr(&format!("PUBLIC {count}/{max_p}")).into_owned()
         } else if !snap.room_code.is_empty() {
-            format!("PRIVATE {count}/{max_p} • {}", snap.room_code)
+            crate::i18n::tr(&format!("PRIVATE {count}/{max_p} • {}", snap.room_code)).into_owned()
         } else {
-            format!("PRIVATE {count}/{max_p}")
+            crate::i18n::tr(&format!("PRIVATE {count}/{max_p}")).into_owned()
         };
         let (mode_fg, mode_bg) = if snap.is_public {
             (Rgba::new(56, 189, 248, 255), Rgba::new(14, 52, 74, 232))
@@ -9946,7 +10335,7 @@ impl MenyooRenderer {
                 .take(3)
                 .map(|r| {
                     if r.is_local {
-                        "You".to_owned()
+                        crate::i18n::tr("You").into_owned()
                     } else if r.name.trim().is_empty() {
                         format!("P{}", r.peer_id & 0xFF)
                     } else {
@@ -9956,12 +10345,12 @@ impl MenyooRenderer {
                 .collect();
             let extra = rows.len().saturating_sub(3);
             if extra > 0 {
-                format!("Players: {} +{extra}", shown.join(", "))
+                crate::i18n::tr(&format!("Players: {} +{extra}", shown.join(", "))).into_owned()
             } else {
-                format!("Players: {}", shown.join(", "))
+                crate::i18n::tr(&format!("Players: {}", shown.join(", "))).into_owned()
             }
         } else {
-            format!("Players: {count}")
+            crate::i18n::tr(&format!("Players: {count}")).into_owned()
         };
 
         let (ping_lbl, ping_fg, ping_bg) = match snap.rtt_ms {
@@ -9976,7 +10365,7 @@ impl MenyooRenderer {
                 (format!("{ms} ms"), fg, bg)
             }
             None => (
-                "LOCAL".to_owned(),
+                crate::i18n::tr("LOCAL").into_owned(),
                 Rgba::new(125, 211, 252, 255),
                 Rgba::new(16, 44, 68, 232),
             ),
@@ -9986,9 +10375,9 @@ impl MenyooRenderer {
         let px_h = 13i32;
         let (mode_w, mode_h) = self.text.measure_volatile(&mode_badge, font, px_h, true);
         let (lobby_w, _) = self.text.measure_volatile(&lobby_lbl, font, px_h, true);
-        let fp_text = "FAIR PLAY";
+        let fp_text = crate::i18n::tr_name("Session", "FAIR PLAY");
         let (fp_w, _) = if snap.fair_play_no_godmode {
-            self.text.measure(fp_text, font, px_h, true)
+            self.text.measure(&fp_text, font, px_h, true)
         } else {
             (0, 0)
         };
@@ -10099,7 +10488,7 @@ impl MenyooRenderer {
             );
             self.text.draw(
                 &mut self.canvas,
-                fp_text,
+                &fp_text,
                 cx + chip_pad_x,
                 py + (pill_h - mode_h) / 2,
                 font,
@@ -10415,15 +10804,15 @@ impl MenyooRenderer {
             let alpha = e.alpha.clamp(0.0, 1.0);
             let killer: String = {
                 let s = e.killer_name.trim();
-                if s.is_empty() { "Player".to_owned() } else { s.chars().take(16).collect() }
+                if s.is_empty() { crate::i18n::tr("Player").into_owned() } else { s.chars().take(16).collect() }
             };
             let victim: String = {
                 let s = e.victim_name.trim();
-                if s.is_empty() { "Target".to_owned() } else { s.chars().take(16).collect() }
+                if s.is_empty() { crate::i18n::tr("Target").into_owned() } else { s.chars().take(16).collect() }
             };
             let weapon_raw = e.weapon.trim();
             let weapon_tag = if weapon_raw.is_empty() {
-                "[Eliminated]".to_owned()
+                crate::i18n::tr("[Eliminated]").into_owned()
             } else {
                 format!("[{}]", weapon_raw.chars().take(16).collect::<String>())
             };
@@ -10575,7 +10964,16 @@ impl MenyooRenderer {
                     s.chars().take(20).collect()
                 }
             };
-            let body: String = msg.text.trim().chars().take(64).collect();
+            // Menyoo's own notices (System / Moderation / Server) follow the menu language;
+            // what players type is shown exactly as sent.
+            let is_notice = matches!(msg.sender.trim(), "System" | "Moderation" | "Server" | "Session");
+            let sender = if is_notice { crate::i18n::tr(&sender).into_owned() } else { sender };
+            let body_src = if is_notice {
+                crate::i18n::tr(msg.text.trim()).into_owned()
+            } else {
+                msg.text.trim().to_owned()
+            };
+            let body: String = body_src.chars().take(64).collect();
             if body.is_empty() {
                 continue;
             }
@@ -10729,13 +11127,13 @@ impl MenyooRenderer {
 
             // Compact live target pill directly below center crosshair when hovering or dragging!
             if aim.hovered_ptr != 0 || aim.dragging {
-                let kind_lbl = match aim.hovered_kind {
+                let kind_lbl = crate::i18n::tr(match aim.hovered_kind {
                     1 => "VEH",
                     2 => "PED",
                     0 => "OBJ",
                     _ => "ENT",
-                };
-                let db_tag = if aim.hovered_in_db { " [DB]" } else { "" };
+                });
+                let db_tag = if aim.hovered_in_db { crate::i18n::tr(" [DB]") } else { "".into() };
                 let dist_tag = if aim.dragging {
                     format!("  •  {:.1}m", aim.drag_dist)
                 } else {
@@ -10778,7 +11176,8 @@ impl MenyooRenderer {
                 format!("Objects Spawned: {}", aim.objects_count),
                 format!("Peds Spawned: {}", aim.peds_count),
                 format!("Vehicles Spawned: {}", aim.vehicles_count),
-            ];
+            ]
+            .map(|row| crate::i18n::tr(&row).into_owned());
             for (idx, row) in rows.iter().enumerate() {
                 let col = if idx == 0 {
                     Rgba::new(248, 252, 255, 255)
@@ -10810,7 +11209,8 @@ impl MenyooRenderer {
                 } else {
                     "Add to Database [Up]   |   Delete [Del]   |   Copy [C]   |   Move (hold) [LMB]   |   Properties [RMB]   |   Marker [M]   |   Main Menu [F]"
                 };
-                let bar_fit = fit_text_ellipsis(&mut self.text, bar_text, MenuFont::Caps, 13, true, cw_i - 64);
+                let bar_text = crate::i18n::tr(bar_text);
+                let bar_fit = fit_text_ellipsis(&mut self.text, &bar_text, MenuFont::Caps, 13, true, cw_i - 64);
                 let (bw, _) = self.text.measure_volatile(&bar_fit, MenuFont::Caps, 13, true);
                 let box_w = (bw + 36).min(cw_i - 32);
                 let box_h = 34i32;
@@ -10866,6 +11266,7 @@ impl MenyooRenderer {
                 flags
             )
         };
+        let status = crate::i18n::tr(&status).into_owned();
         let status_fit = fit_text_ellipsis(&mut self.text, &status, MenuFont::Caps, 14, true, w - 24);
         let (sw, _) = self.text.measure_volatile(&status_fit, MenuFont::Caps, 14, true);
         self.text.draw_volatile(
@@ -10881,7 +11282,7 @@ impl MenyooRenderer {
         );
         let keys = fit_text_ellipsis(
             &mut self.text,
-            "KEYS (MENU CLOSED):  I/J/K/L MOVE   |   U/O HEIGHT   |   N/M YAW   |   DEL DELETE",
+            &crate::i18n::tr("KEYS (MENU CLOSED):  I/J/K/L MOVE   |   U/O HEIGHT   |   N/M YAW   |   DEL DELETE"),
             MenuFont::Caps,
             12,
             false,
@@ -10926,6 +11327,9 @@ impl MenyooRenderer {
                 CANVAS_H as i32,
                 Rgba::new(2, 5, 12, 135),
             );
+            // Right-to-left languages mirror the box: title and icon on the right, typing from
+            // the right edge of the input field.
+            let rtl_box = self.begin_rtl_mirror();
             self.canvas
                 .draw_soft_shadow(mx, my, mw, mh, r, 0, 14, 24.0, 190);
             self.canvas
@@ -11030,19 +11434,29 @@ impl MenyooRenderer {
             );
 
             let hint_tr = crate::i18n::tr(&prompt.hint);
-            let hint_fit =
-                fit_text_ellipsis(&mut self.text, &hint_tr, MenuFont::Arial, 15, false, mw - 36);
-            self.text.draw(
-                &mut self.canvas,
-                &hint_fit,
-                mx + 18,
-                my + 114,
-                MenuFont::Arial,
-                15,
-                false,
-                Rgba::new(196, 208, 224, 235),
-                None,
-            );
+            // A hint too long for one line (a longer language) gets two smaller lines.
+            let hint_lines = if self.text.measure(&hint_tr, MenuFont::Arial, 15, false).0 <= mw - 36 {
+                vec![(hint_tr.into_owned(), 15, my + 114)]
+            } else {
+                wrap_text_max_lines(&mut self.text, &hint_tr, MenuFont::Arial, 13, mw - 36, 2)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, line)| (line, 13, my + 106 + 15 * i as i32))
+                    .collect()
+            };
+            for (line, px, y) in hint_lines {
+                self.text.draw(
+                    &mut self.canvas,
+                    &line,
+                    mx + 18,
+                    y,
+                    MenuFont::Arial,
+                    px,
+                    false,
+                    Rgba::new(196, 208, 224, 235),
+                    None,
+                );
+            }
             let foot_tr = crate::i18n::tr("ENTER = Confirm   •   BKSP = Delete   •   ESC = Cancel");
             let foot_fit =
                 fit_text_ellipsis(&mut self.text, &foot_tr, MenuFont::Arial, 13, true, mw - 36);
@@ -11060,12 +11474,14 @@ impl MenyooRenderer {
 
             self.canvas
                 .stroke_rounded_rect(mx, my, mw, mh, r, r, r, r, 1.5, pal.border);
+            self.end_rtl_mirror(rtl_box, mx, my, mw, mh);
             return;
         }
 
         // Soft fullscreen scrim so modal pops clearly
         self.canvas.fill_rect(0, 0, cw, CANVAS_H as i32, Rgba::new(0, 0, 0, 110));
         self.canvas.fill_rect(mx - 4, my - 4, mw + 8, mh + 8, Rgba::new(0, 0, 0, 200));
+        let rtl_box = self.begin_rtl_mirror();
         self.canvas.fill_rect(mx, my, mw, mh, Rgba::new(12, 14, 22, 246));
         self.canvas.fill_gradient_nav(mx, my, mw, 42, cfg.titlebox, cfg.gradients);
         self.canvas.fill_rect(mx, my, mw, 3, cfg.accent);
@@ -11112,19 +11528,29 @@ impl MenyooRenderer {
         );
 
         let hint_tr = crate::i18n::tr(&prompt.hint);
-        let hint_fit =
-            fit_text_ellipsis(&mut self.text, &hint_tr, MenuFont::Arial, 15, false, mw - 32);
-        self.text.draw(
-            &mut self.canvas,
-            &hint_fit,
-            mx + 16,
-            my + 112,
-            MenuFont::Arial,
-            15,
-            false,
-            Rgba::new(185, 198, 215, 235),
-            None,
-        );
+        // A hint too long for one line (a longer language) gets two smaller lines.
+        let hint_lines = if self.text.measure(&hint_tr, MenuFont::Arial, 15, false).0 <= mw - 32 {
+            vec![(hint_tr.into_owned(), 15, my + 112)]
+        } else {
+            wrap_text_max_lines(&mut self.text, &hint_tr, MenuFont::Arial, 13, mw - 32, 2)
+                .into_iter()
+                .enumerate()
+                .map(|(i, line)| (line, 13, my + 104 + 15 * i as i32))
+                .collect()
+        };
+        for (line, px, y) in hint_lines {
+            self.text.draw(
+                &mut self.canvas,
+                &line,
+                mx + 16,
+                y,
+                MenuFont::Arial,
+                px,
+                false,
+                Rgba::new(185, 198, 215, 235),
+                None,
+            );
+        }
         let foot_tr = crate::i18n::tr("ENTER = Confirm    |    BKSP = Delete    |    ESC = Cancel");
         self.text.draw(
             &mut self.canvas,
@@ -11137,6 +11563,7 @@ impl MenyooRenderer {
             cfg.accent,
             None,
         );
+        self.end_rtl_mirror(rtl_box, mx, my, mw, mh);
     }
 
     fn draw_crosshair(&mut self, style: usize, accent: Rgba) {
@@ -11251,7 +11678,8 @@ impl MenyooRenderer {
                     Rgba::new(245, 248, 255, 255),
                     Some((Rgba::new(0, 0, 0, 240), 2)),
                 );
-                let sub = "MENYOO MOTORSPORTS  •  CUSTOMS";
+                let sub_tr = crate::i18n::tr("MENYOO MOTORSPORTS  •  CUSTOMS");
+                let sub = sub_tr.as_ref();
                 let (sw, _) = self.text.measure(sub, MenuFont::Caps, 11, true);
                 self.text.draw(
                     &mut self.canvas,
@@ -11285,7 +11713,8 @@ impl MenyooRenderer {
                     Rgba::new(255, 255, 255, 255),
                     Some((Rgba::new(0, 0, 0, 240), 2)),
                 );
-                let sub = "DELIVERED FASTER THAN GTA PC";
+                let sub_tr = crate::i18n::tr("DELIVERED FASTER THAN GTA PC");
+                let sub = sub_tr.as_ref();
                 let (sw, _) = self.text.measure(sub, MenuFont::Caps, 11, true);
                 self.text.draw(
                     &mut self.canvas,
@@ -11425,6 +11854,17 @@ fn compute_modern_footer_layout(
         None
     };
 
+    // Right-to-left languages mirror the footer: the counter on the left, the key badge on the right.
+    let badge_x = rtl_panel_x(menu_x, menu_w, badge_x, badge_w);
+    let count_x = rtl_panel_x(menu_x, menu_w, count_x, count_w);
+    let scroll_arrows_cx = scroll_arrows_cx.map(|cx| {
+        if crate::i18n::is_rtl() {
+            (menu_x + menu_x + menu_w) as f32 - cx
+        } else {
+            cx
+        }
+    });
+
     ModernFooterLayout {
         badge_text,
         badge_x,
@@ -11486,6 +11926,24 @@ fn compute_toast_header_layout(
     }
 }
 
+/// Font size for `text` to fit `max_w`: `px`, or down to 85 % of it when that is enough (a label
+/// a few letters too long, common in translations, then shows whole instead of cut).
+fn shrink_px_to_fit(
+    text_rast: &mut TextRasterizer,
+    text: &str,
+    style: MenuFont,
+    px: i32,
+    bold: bool,
+    max_w: i32,
+) -> i32 {
+    let min_px = (px * 85 + 50) / 100;
+    let mut p = px;
+    while p > min_px && text_rast.measure(text, style, p, bold).0 > max_w {
+        p -= 1;
+    }
+    if text_rast.measure(text, style, p, bold).0 > max_w { px } else { p }
+}
+
 /// Truncates `text` cleanly on UTF-8 char boundaries with `"..."` if wider than `max_w`
 /// using O(log N) binary search over char count to minimize GDI measure calls.
 fn fit_text_ellipsis(
@@ -11509,12 +11967,7 @@ fn fit_text_ellipsis(
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
         let prefix: String = chars[..mid].iter().collect();
-        let trimmed = prefix.trim_end();
-        let candidate = if trimmed.is_empty() {
-            "...".to_owned()
-        } else {
-            format!("{trimmed}...")
-        };
+        let candidate = crate::i18n::with_ellipsis(&prefix);
         if text_rast.measure(&candidate, style, px_h, bold).0 <= max_w {
             best = candidate;
             lo = mid + 1;
@@ -11925,6 +12378,152 @@ fn layout_header_title_scaled(
     }
 }
 
+/// Lays out a header title written right to left (Persian, Arabic...). Such a title is drawn with
+/// the letters Windows takes from another font, which reach well above and below the Latin title
+/// font, so its size comes from the room it really has: the largest size, one step at a time from
+/// the size of a short title, whose drawn letters fit `max_ink_h` rows and the free width. Short
+/// and long titles so get one size, and none touches the breadcrumb below it. Returns the layout,
+/// in left-to-right header coordinates, and the rows of ink as `(top, bottom)` from the draw `y`.
+#[allow(clippy::too_many_arguments)]
+fn layout_rtl_header_title(
+    text_rast: &mut TextRasterizer,
+    title: &str,
+    font: MenuFont,
+    menu_x: i32,
+    menu_w: i32,
+    centre: bool,
+    search_btn_x: i32,
+    is_modern: bool,
+    menu_scale: f32,
+    max_ink_h: i32,
+) -> (HeaderTitleLayout, (i32, i32)) {
+    let scale = if menu_scale.is_finite() {
+        menu_scale.clamp(0.75, 1.40)
+    } else {
+        1.0
+    };
+    // Persian letters and the outline reach past the measured width, so the edge of the panel
+    // (on the right once mirrored) gets a wider margin than an English title has.
+    let left_pad = if is_modern {
+        if centre { 22 } else { 24 }
+    } else {
+        20
+    };
+    let start_px = if is_modern { 42 } else { 41 };
+    let mut title_px = (((start_px as f32) * scale).round() as i32).clamp(16, 56);
+    // Same visual size as other languages: an English title's capitals at the normal title size
+    // set the height, with a fifth more for the letters that reach below the line.
+    let latin_ink = text_rast
+        .ink_rows("MENYOO", font, title_px, true)
+        .map_or(max_ink_h, |(top, bottom)| bottom - top);
+    let max_ink_h = max_ink_h.min(latin_ink * 6 / 5).max(12);
+    // The free part of the banner, between the search button (on the left) and the right edge.
+    let (span_left, span_right) = rtl_header_free_span(menu_x, menu_w, search_btn_x);
+    let span_right = span_right.min(menu_x + menu_w - left_pad);
+    let max_ink_w = (span_right - span_left).max(80);
+    let ink_of = |text_rast: &mut TextRasterizer, text: &str, px: i32| -> (i32, i32, i32, i32) {
+        let (w, h) = text_rast.measure(text, font, px, true);
+        text_rast.ink_box(text, font, px, true).unwrap_or((0, 0, w, h))
+    };
+    let fits = |ink: (i32, i32, i32, i32)| ink.2 - ink.0 <= max_ink_w && ink.3 - ink.1 <= max_ink_h;
+    let mut ink = ink_of(text_rast, title, title_px);
+    while !fits(ink) && title_px > 14 {
+        title_px -= 1;
+        ink = ink_of(text_rast, title, title_px);
+    }
+    let text = if ink.2 - ink.0 > max_ink_w {
+        let fitted = fit_text_ellipsis(text_rast, title, font, title_px, true, max_ink_w);
+        ink = ink_of(text_rast, &fitted, title_px);
+        fitted
+    } else {
+        title.to_owned()
+    };
+    let (tw, th) = text_rast.measure(&text, font, title_px, true);
+    // Placed by its drawn letters, not by the font's width: centred in the free part of the banner
+    // (the breadcrumb below is centred there too), or against the right edge (the start of a
+    // right-to-left line) when titles are not centred.
+    let tx = if centre {
+        rtl_header_centred_x(menu_x, menu_w, search_btn_x, ink.2 - ink.0) - ink.0
+    } else {
+        menu_x + menu_w - left_pad - ink.2
+    };
+    (
+        HeaderTitleLayout {
+            tx,
+            tw,
+            th,
+            px: title_px,
+            text,
+        },
+        (ink.1, ink.3),
+    )
+}
+
+/// The free part of a right-to-left header: from the search button, which then sits on the left
+/// (`search_btn_x` is its place in left-to-right header coordinates), to the right edge less 14 px.
+/// A centred title and the breadcrumb are centred here, on one line, as an English header centres
+/// its title away from its search button; centred on the whole banner, they would look pushed
+/// towards the button. Returns `(left, right)` in screen coordinates.
+fn rtl_header_free_span(menu_x: i32, menu_w: i32, search_btn_x: i32) -> (i32, i32) {
+    let limit = (search_btn_x - 10).min(menu_x + menu_w - 54);
+    let left = 2 * menu_x + menu_w - limit;
+    let right = menu_x + menu_w - 14;
+    (left, right.max(left + 40))
+}
+
+/// `x` of a `w`-wide piece centred in the free part of a right-to-left header
+/// ([`rtl_header_free_span`]), kept inside it when it fits.
+fn rtl_header_centred_x(menu_x: i32, menu_w: i32, search_btn_x: i32, w: i32) -> i32 {
+    let (left, right) = rtl_header_free_span(menu_x, menu_w, search_btn_x);
+    let x = left + (right - left - w) / 2;
+    if w <= right - left { x.clamp(left, right - w) } else { left }
+}
+
+/// The text of a `---Title---` section heading without its dashes. A direction mark next to the
+/// dashes (an `RLM` the translation put in front of them) is kept, in front of the text.
+fn strip_heading_dashes(heading: &str) -> String {
+    let is_mark = |c: char| matches!(c, '\u{200E}' | '\u{200F}');
+    let mut lead_mark = None;
+    let mut start = 0;
+    for (i, c) in heading.char_indices() {
+        if c == '-' || c.is_whitespace() || is_mark(c) {
+            if is_mark(c) {
+                lead_mark = Some(c);
+            }
+            start = i + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let core = heading[start..].trim_end_matches(|c: char| c == '-' || c.is_whitespace());
+    match lead_mark {
+        Some(mark) if !core.is_empty() => format!("{mark}{core}"),
+        _ => core.to_owned(),
+    }
+}
+
+/// A breadcrumb cut short ends `... > SETTINGS > ...`, not with a lone arrow before the dots
+/// (which a right-to-left line would show turned round at its end).
+fn tidy_crumb_ellipsis(label: String) -> String {
+    match label.strip_suffix("...") {
+        Some(core) => {
+            let core = core.trim_end().trim_end_matches(['<', '>']).trim_end();
+            format!("{core}...")
+        }
+        None => label,
+    }
+}
+
+/// `x` of a `w`-wide piece of the menu panel `menu_x..menu_x + menu_w`, moved to the mirrored
+/// place while a right-to-left language is active (the search button, the footer counter...).
+fn rtl_panel_x(menu_x: i32, menu_w: i32, x: i32, w: i32) -> i32 {
+    if crate::i18n::is_rtl() {
+        menu_x + menu_x + menu_w - x - w
+    } else {
+        x
+    }
+}
+
 /// Computes the hover `"Ctrl+F"` pill rect clamped strictly inside the header banner bounds.
 fn compute_search_hover_pill_rect(
     bx: i32,
@@ -11970,8 +12569,39 @@ fn wrap_text_max_lines(
     let mut lines = Vec::with_capacity(max_lines);
     let mut cur = String::new();
     let mut overflowed = false;
-    'words: for word in text.split_whitespace() {
-        let mut rem = word;
+    // In a right-to-left text, an English or number phrase between Persian words (`-50.0 m`,
+    // `SDR / HDR10 / scRGB`, `DPF_NotDamagedByAnything = 4`) is not broken across lines: its words
+    // wrap as one piece while the piece fits a line (a longer one wraps word by word).
+    let mut units: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    if crate::i18n::starts_rtl(text) {
+        let is_ltr_word = |w: &str| !w.chars().any(crate::i18n::is_strong_rtl_char);
+        let mut group: Vec<&str> = Vec::new();
+        for word in text.split_whitespace() {
+            if is_ltr_word(word) {
+                group.push(word);
+                continue;
+            }
+            if !group.is_empty() {
+                units.push_back(group.join(" "));
+                group.clear();
+            }
+            units.push_back(word.to_owned());
+        }
+        if !group.is_empty() {
+            units.push_back(group.join(" "));
+        }
+    } else {
+        units.extend(text.split_whitespace().map(str::to_owned));
+    }
+    'words: while let Some(word) = units.pop_front() {
+        // A phrase too wide for a line of its own wraps word by word.
+        if word.contains(' ') && text_rast.measure(&word, style, px_h, false).0 > max_w {
+            for (i, part) in word.split(' ').enumerate() {
+                units.insert(i, part.to_owned());
+            }
+            continue;
+        }
+        let mut rem = word.as_str();
         while !rem.is_empty() {
             let candidate = if cur.is_empty() {
                 rem.to_owned()
@@ -12035,7 +12665,48 @@ fn wrap_text_max_lines(
             *line = fit_text_ellipsis(text_rast, line, style, px_h, false, max_w);
         }
     }
+    if lines.len() > 1 {
+        balance_bidi_lines(&mut lines, crate::i18n::starts_rtl(text));
+    }
     lines
+}
+
+/// Each wrapped line is drawn on its own, so direction marks that a break cut in two are closed
+/// at the end of the line and opened again at the start of the next: an English or number run
+/// wrapped as `<LRE>SDR / HDR10` + `/ scRGB<PDF>` keeps its order on both lines. A line of a text that
+/// starts right to left, but now starts with English or a number, is kept right to left too.
+fn balance_bidi_lines(lines: &mut [String], text_starts_rtl: bool) {
+    const EMBEDS: [char; 4] = ['\u{202A}', '\u{202B}', '\u{202D}', '\u{202E}'];
+    const ISOLATES: [char; 3] = ['\u{2066}', '\u{2067}', '\u{2068}'];
+    let mut carry: Vec<char> = Vec::new();
+    for line in lines.iter_mut() {
+        let mut stack = carry.clone();
+        for ch in line.chars() {
+            if EMBEDS.contains(&ch) || ISOLATES.contains(&ch) {
+                stack.push(ch);
+            } else if ch == '\u{202C}' {
+                if let Some(at) = stack.iter().rposition(|c| EMBEDS.contains(c)) {
+                    stack.truncate(at);
+                }
+            } else if ch == '\u{2069}'
+                && let Some(at) = stack.iter().rposition(|c| ISOLATES.contains(c))
+            {
+                stack.truncate(at);
+            }
+        }
+        let mut out: String = carry.iter().collect();
+        out.push_str(line);
+        for c in stack.iter().rev() {
+            out.push(if ISOLATES.contains(c) { '\u{2069}' } else { '\u{202C}' });
+        }
+        if text_starts_rtl && !crate::i18n::starts_rtl(&out) {
+            // A line keeps the direction of its paragraph (Unicode bidi: lines of a paragraph
+            // share its level); a right-to-left mark in front says so to the line drawn alone.
+            out.insert(0, '\u{200F}');
+        }
+        *line = out;
+        carry = stack;
+    }
 }
 
 /// Word-wraps `text` into at most 2 clean lines fitting within `max_w` pixels,
@@ -12130,6 +12801,23 @@ pub fn write_preview_bmp(canvas: &Canvas, path: &std::path::Path) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_direction_runs_are_closed_and_reopened() {
+        let mut lines = vec![
+            "\u{202B}\u{0631}\u{0632} \u{202A}SDR / HDR10".to_string(),
+            "/ scRGB\u{202C}!\u{202C}".to_string(),
+        ];
+        balance_bidi_lines(&mut lines, true);
+        assert_eq!(lines[0], "\u{202B}\u{0631}\u{0632} \u{202A}SDR / HDR10\u{202C}\u{202C}");
+        assert_eq!(lines[1], "\u{200F}\u{202B}\u{202A}/ scRGB\u{202C}!\u{202C}");
+        let mut lines = vec!["\u{0633}\u{0644}\u{0627}\u{0645}".to_string(), "1080 px".to_string()];
+        balance_bidi_lines(&mut lines, true);
+        assert_eq!(lines[1], "\u{200F}1080 px");
+        let mut lines = vec!["Hello world".to_string(), "again".to_string()];
+        balance_bidi_lines(&mut lines, false);
+        assert_eq!(lines, vec!["Hello world".to_string(), "again".to_string()]);
+    }
 
     #[test]
     fn font_chain_detects_installed_faces_and_falls_back() {
@@ -12524,6 +13212,7 @@ mod tests {
             preview_spec: None,
             action: Action::OpenSub(sub),
             fav_idx: None,
+            shown: None,
         };
         assert_eq!(
             detect_menu_icon(
@@ -14377,7 +15066,7 @@ mod tests {
                         let m = menu_panel_metrics(&c_mod, items.len().max(1));
                         let right_edge = m.menu_x + m.menu_w - 16;
                         let span_left = if detect_menu_icon(it, sub).is_some() { m.menu_x + 44 } else { m.menu_x + 20 };
-                        let tl = crate::i18n::tr(&it.label);
+                        let tl = it.shown_label();
                         let raw_label_w = tr.measure(&tl, MenuFont::Arial, m.font_opt_arial_px, true).0;
                         let max_right_w =
                             compute_right_control_max_w(m.menu_w, span_left, right_edge, raw_label_w, 10);
@@ -14387,13 +15076,13 @@ mod tests {
                             ItemRight::ToggleGlobe(_) => 32,
                             ItemRight::Tick(_) => 26,
                             ItemRight::Slider { text, adjustable } => {
-                                let tv = crate::i18n::tr(text);
+                                let tv = it.shown_value(text);
                                 let pad = if *adjustable { 36 } else { 22 };
                                 let fit = fit_text_ellipsis(&mut tr, &tv, MenuFont::Arial, m.font_val_px, true, (max_right_w - pad).max(40));
                                 tr.measure(&fit, MenuFont::Arial, m.font_val_px, true).0 + pad
                             }
                             ItemRight::Tag(tag) => {
-                                let tt = crate::i18n::tr(tag);
+                                let tt = it.shown_value(tag);
                                 let fit = fit_text_ellipsis(&mut tr, &tt, MenuFont::Arial, m.font_tag_px, true, (max_right_w - 22).max(40));
                                 tr.measure(&fit, MenuFont::Arial, m.font_tag_px, true).0 + 22
                             }
@@ -14417,7 +15106,7 @@ mod tests {
                     if !it.description.trim().is_empty()
                         && seen_descs.insert((loc.to_owned(), it.description.clone()))
                     {
-                        let desc_tr = crate::i18n::tr(&it.description);
+                        let desc_tr = it.shown_desc();
                         // Check at 100% scale (Modern `max_desc_w = 354`, `15px`) AND 75% scale (`258`, `11px`)!
                         for (scale, desc_px, max_w) in [(1.0f32, 15i32, 354i32), (0.75, 11, 258)] {
                             let lines = wrap_text_max_lines(&mut tr, &desc_tr, MenuFont::Arial, desc_px, max_w, 3);

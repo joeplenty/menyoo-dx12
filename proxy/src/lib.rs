@@ -6394,7 +6394,10 @@ fn composite_on_swapchain(sc_raw: *mut c_void) -> CompositeOutcome {
         return skip_composite;
     };
     let sc_usage = unsafe { swapchain3.GetDesc1() }
-        .map(|d| d.BufferUsage.0)
+        .map(|d| {
+            menyoo_dx12::set_swapchain_stretched(d.Scaling == DXGI_SCALING_STRETCH);
+            d.BufferUsage.0
+        })
         .unwrap_or(DXGI_USAGE_RENDER_TARGET_OUTPUT.0);
     let back_idx = unsafe { swapchain3.GetCurrentBackBufferIndex() };
     let raw_back = match unsafe { swapchain3.GetBuffer::<ID3D12Resource>(back_idx) } {

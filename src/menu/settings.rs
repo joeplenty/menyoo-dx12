@@ -364,9 +364,10 @@ impl MenyooState {
             SubmenuId::SettingsDisplay4K => {
                 let (dw, dh, dfmt) = crate::gpu::detected_display_info();
                 let disp_lbl = crate::gpu::format_detected_display_label(dw, dh, dfmt);
+                let (seen_w, seen_h) = crate::display_dims_for_backbuffer(dw, dh);
                 let dpi_lbl = crate::render::format_active_canvas_label(
-                    dw,
-                    dh,
+                    seen_w,
+                    seen_h,
                     self.cfg.ui_render_res_mode,
                     self.cfg.aspect_safe_ui,
                 );
@@ -464,12 +465,13 @@ impl MenyooState {
                 if !self.custom_themes.is_empty() {
                     items.push(MenuItem::sep("---Saved Custom Themes---"));
                     for (idx, name) in self.custom_themes.iter().enumerate() {
+                        // Theme file names are the player's own: kept whole.
                         items.push(MenuItem::option(
                             name,
                             Action::ApplyCustomTheme(idx),
                             "Load custom theme from menyooStuff/Themes/",
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
                 items.push(MenuItem::sep("---16 Built-In Themes---"));

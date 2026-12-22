@@ -177,6 +177,8 @@ static INPUT_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
 /// Exact DX12 swapchain HWND recorded by `dxgi.dll` so multi-monitor / mixed-DPI mouse mapping
 /// targets the true render-target window rather than any transient IME/popup foreground HWND.
 static SWAPCHAIN_HWND: AtomicUsize = AtomicUsize::new(0);
+/// Whether DXGI stretches the backbuffer over the whole window (`DXGI_SCALING_STRETCH`).
+static SWAPCHAIN_STRETCHED: AtomicBool = AtomicBool::new(true);
 /// Tracks whether the registered DX12 swapchain HWND is actively focused (`WM_SETFOCUS` /
 /// `WM_ACTIVATE` active, cleared immediately on `WM_KILLFOCUS` / `WM_ACTIVATE(WA_INACTIVE)` /
 /// `WM_NCDESTROY`) so transient `GetForegroundWindow() == NULL` shell transitions never kill
@@ -691,6 +693,44 @@ pub fn set_swapchain_hwnd(hwnd: usize) {
     if hwnd == 0 {
         SWAPCHAIN_WND_ACTIVE.store(false, Ordering::Release);
     }
+}
+
+/// Records whether the active swapchain stretches its backbuffer over the whole window
+/// (`DXGI_SCALING_STRETCH`), see [`display_dims_for_backbuffer`].
+pub fn set_swapchain_stretched(stretched: bool) {
+    SWAPCHAIN_STRETCHED.store(stretched, Ordering::Relaxed);
+}
+
+/// The size the backbuffer has on screen, at its own height: a `1920x1080` backbuffer that DXGI
+/// stretches over a `3840x1080` window (a 16:9 resolution in a borderless 32:9 window) is seen as
+/// `3840x1080`. Laying the overlay out for this size keeps it unstretched. When the window has the
+/// shape of the backbuffer (every native resolution), is minimized or is unknown, the backbuffer
+/// size is returned unchanged.
+#[inline]
+fn on_screen_dims(back_w: u32, back_h: u32, client_w: i32, client_h: i32) -> (u32, u32) {
+    if back_w == 0 || back_h == 0 || client_w <= 0 || client_h <= 0 {
+        return (back_w, back_h);
+    }
+    let back_aspect = f64::from(back_w) / f64::from(back_h);
+    let client_aspect = f64::from(client_w) / f64::from(client_h);
+    if (client_aspect / back_aspect - 1.0).abs() < 0.02 || !(0.5..=8.0).contains(&client_aspect) {
+        return (back_w, back_h);
+    }
+    ((f64::from(back_h) * client_aspect).round() as u32, back_h)
+}
+
+/// [`on_screen_dims`] of a backbuffer in the live swapchain window.
+pub(crate) fn display_dims_for_backbuffer(back_w: u32, back_h: u32) -> (u32, u32) {
+    let hwnd = SWAPCHAIN_HWND.load(Ordering::Acquire);
+    if hwnd == 0 || !SWAPCHAIN_STRETCHED.load(Ordering::Relaxed) {
+        return (back_w, back_h);
+    }
+    let mut rc = RECT::default();
+    // SAFETY: only reads the client rect; a stale handle makes the call fail.
+    if unsafe { GetClientRect(HWND(hwnd as *mut std::ffi::c_void), &mut rc) }.is_err() {
+        return (back_w, back_h);
+    }
+    on_screen_dims(back_w, back_h, rc.right - rc.left, rc.bottom - rc.top)
 }
 
 /// Updates the lock-free swapchain focus state from `proxy_wndproc` (`WM_SETFOCUS` / `WM_ACTIVATE`).
@@ -2850,13 +2890,16 @@ fn caps_lock_is_on() -> bool {
     }
 }
 
-/// Returns `true` for all printable ASCII characters (`0x20` space through `0x7E` `~`).
+/// Returns `true` for every printable character: ASCII (`0x20` space through `0x7E` `~`) and any
+/// other non-control Unicode character, so names and searches can be typed or pasted in the
+/// active keyboard layout (Persian, Cyrillic, CJK, accented Latin...). The zero-width non-joiner
+/// (`U+200C`) is printable too: Persian words need it.
 #[inline]
 pub(crate) fn is_prompt_printable_char(c: char) -> bool {
-    (0x20..=0x7E).contains(&(c as u32))
+    (0x20..=0x7E).contains(&(c as u32)) || (u32::from(c) > 0x7E && !c.is_control())
 }
 
-/// Queues a synthetic/Unicode-keyboard (`WM_CHAR` with `scancode == 0`) printable ASCII character
+/// Queues a synthetic/Unicode-keyboard (`WM_CHAR` with `scancode == 0`) printable character
 /// into Menyoo's active `TextPrompt` without locking `RUNTIME` on the window-proc thread.
 pub fn push_synthetic_text_char(ch: char) {
     if !enabled() || !TEXT_PROMPT_ACTIVE.load(Ordering::Acquire) || !is_prompt_printable_char(ch) {
@@ -2932,7 +2975,7 @@ pub(crate) fn vk_to_ascii_us_fallback(vk: usize, shift: bool, caps_lock: bool) -
     }
 }
 
-/// Translates a Win32 virtual key into a printable ASCII character using the foreground window's
+/// Translates a Win32 virtual key into a printable character using the foreground window's
 /// active keyboard layout (`ToUnicodeEx` with `wFlags = 0x04` so dead-key state is never mutated),
 /// supporting Shift, CapsLock, and international AltGr symbols (`[` `]` `@` `\` `|` `~` `{` `}`),
 /// with an automatic fallback to [`vk_to_ascii_us_fallback`] on non-Latin layouts or dead keys.
@@ -3005,9 +3048,10 @@ fn translate_vk_with_hkl(
 }
 
 /// Sanitizes clipboard text for a single-line Menyoo `TextPrompt`:
-/// strips `\r`, `\n`, `\t`, control characters, and non-ASCII bytes; trims accidental leading or
-/// trailing whitespace (e.g. copying `[2001:db8::1]:27015` from chat); preserves all printable
-/// ASCII symbols (`0x20..=0x7E`); and clamps cleanly to `max_append` characters.
+/// strips `\r`, `\n`, `\t` and control characters; trims accidental leading or trailing whitespace
+/// (e.g. copying `[2001:db8::1]:27015` from chat); keeps every printable character (see
+/// [`is_prompt_printable_char`]); and clamps cleanly to `max_append` bytes, the unit the prompt
+/// buffers are capped in, without splitting a character.
 pub(crate) fn sanitize_clipboard_paste(raw: &str, max_append: usize) -> String {
     if max_append == 0 {
         return String::new();
@@ -3016,8 +3060,14 @@ pub(crate) fn sanitize_clipboard_paste(raw: &str, max_append: usize) -> String {
         .chars()
         .filter(|&c| is_prompt_printable_char(c))
         .collect();
-    let trimmed = filtered.trim();
-    trimmed.chars().take(max_append).collect()
+    let mut out = String::new();
+    for c in filtered.trim().chars() {
+        if out.len() + c.len_utf8() > max_append {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Safely reads UTF-16 (`CF_UNICODETEXT`, with `CF_TEXT` fallback) text from the Windows clipboard
@@ -7324,9 +7374,10 @@ pub fn record_present_overlay(
     }
     // Re-rasterize on dirty flag, native-DPI / ultrawide canvas resize (`#40`, `#57`), live SDK v2
     // plugin 2D draws, or P2P Co-Op 3D nametags (smooth 30 Hz with tight dirty-rect uploads).
+    let (disp_w, disp_h) = display_dims_for_backbuffer(sc_w, sc_h);
     let (target_w, target_h, logical_w) = render::resolve_target_canvas_dims_for_aspect(
-        sc_w,
-        sc_h,
+        disp_w,
+        disp_h,
         rt.state.cfg.ui_render_res_mode,
         rt.state.cfg.aspect_safe_ui,
     );
@@ -8544,7 +8595,7 @@ mod tests {
         let _guard = TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_en = PREVIEW_FORCED.swap(true, Ordering::SeqCst);
 
-        // 1. Sanitizes CR/LF/tabs/control chars/non-ASCII and trims outer whitespace while
+        // 1. Sanitizes CR/LF/tabs/control chars and trims outer whitespace while
         //    preserving every printable ASCII symbol!
         assert_eq!(
             sanitize_clipboard_paste("  [2001:db8::1]:27015\r\n", 48),
@@ -8566,6 +8617,11 @@ mod tests {
         // Truncates cleanly to `max_append`.
         assert_eq!(sanitize_clipboard_paste("0123456789ABCDEF", 8), "01234567");
         assert_eq!(sanitize_clipboard_paste("\r\n\t\x00", 48), "");
+        // Keeps non-ASCII text (Persian with its zero-width non-joiner) and never splits a character.
+        assert_eq!(sanitize_clipboard_paste(" می\u{200c}خوام\n", 48), "می\u{200c}خوام");
+        assert_eq!(sanitize_clipboard_paste("ماشین", 5), "ما");
+        assert!(is_prompt_printable_char('ش') && is_prompt_printable_char('\u{200c}'));
+        assert!(!is_prompt_printable_char('\u{7f}') && !is_prompt_printable_char('\u{85}'));
 
         // 2. `apply_pasted_text_to_state` pastes IPv6 into `CoopJoinAddr` (when `coop` is enabled)
         //    and enforces `MAX_COOP_JOIN_ADDR_LEN` (64) vs `MAX_TEXT_PROMPT_LEN` (48)!
@@ -9452,6 +9508,50 @@ mod tests {
         assert_eq!(map_client_point_to_canvas_with_aspect(1280, 10, 2560, 1600, true), None);
         assert_eq!(map_client_point_to_canvas_with_aspect(1280, 1590, 2560, 1600, true), None);
         assert_eq!(map_client_point_to_canvas_with_aspect(1280, 800, 2560, 1600, true), Some((960, 540)));
+    }
+
+    #[test]
+    fn overlay_keeps_its_shape_when_the_window_stretches_the_backbuffer() {
+        // A window with the shape of the backbuffer changes nothing, at any resolution or DPI scale.
+        for (w, h) in [
+            (1280, 720), (1280, 800), (1366, 768), (1600, 900), (1920, 1080), (1920, 1200),
+            (2560, 1080), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 1080), (3840, 1600),
+            (3840, 2160), (5120, 1440), (5120, 2160), (7680, 2160), (1024, 768), (1080, 1920),
+        ] {
+            assert_eq!(on_screen_dims(w, h, w as i32, h as i32), (w, h));
+            assert_eq!(on_screen_dims(w, h, (w * 2 / 3) as i32, (h * 2 / 3) as i32), (w, h));
+            assert_eq!(on_screen_dims(w, h, 0, 0), (w, h));
+        }
+        assert_eq!(on_screen_dims(1920, 1080, 1366, 768), (1920, 1080));
+        assert_eq!(on_screen_dims(0, 0, 1920, 1080), (0, 0));
+
+        // A square of the canvas is a square on the monitor, with both Ultrawide Edge modes.
+        for (bw, bh, cw, ch) in [
+            (1920u32, 1080u32, 3840i32, 1080i32),
+            (2560, 1440, 5120, 1440),
+            (1280, 720, 3440, 1440),
+            (3840, 2160, 3440, 1440),
+            (1920, 1080, 1920, 1200),
+            (3840, 1080, 1920, 1080),
+        ] {
+            let (dw, dh) = on_screen_dims(bw, bh, cw, ch);
+            assert_eq!(dh, bh);
+            for safe in [true, false] {
+                let narrow = f64::from(cw) / f64::from(ch) < 1.76;
+                if !safe && narrow {
+                    continue; // Full Screen Edge fills monitors narrower than 16:9 by design.
+                }
+                let (sx, sy, _, _) = d3d12_quad::compute_overlay_uv_transform(dw, dh, safe);
+                let (_, _, lw) = render::resolve_target_canvas_dims_for_aspect(dw, dh, 0, safe);
+                let px_x = f64::from(cw) / (f64::from(sx) * lw as f64);
+                let px_y = f64::from(ch) / (f64::from(sy) * CANVAS_H as f64);
+                assert!((px_x / px_y - 1.0).abs() < 0.01, "{bw}x{bh} in {cw}x{ch} safe={safe}: {px_x} vs {px_y}");
+                // The mouse maps the window's own center and size the same way.
+                let (_, _, mouse_lw) =
+                    render::resolve_target_canvas_dims_for_aspect(cw as u32, ch as u32, 0, safe);
+                assert!(mouse_lw.abs_diff(lw) <= 2);
+            }
+        }
     }
 
     #[test]

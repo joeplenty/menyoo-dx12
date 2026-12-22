@@ -88,7 +88,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -LaunchPreview
     ├── keybinds.example.ini # Optional macro-pad / F1-F24 custom keybinds template (rename to keybinds.ini)
     ├── names.json         # Catalog names (also embedded inside Trainer/Both dxgi.dll)
     ├── rvas.json          # Optional local override (not needed for normal play)
-    ├── languages/         # 10 language packs (de-DE, en-US, es-ES, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN, zh-TW)
+    ├── languages/         # 11 language packs (de-DE, en-US, es-ES, fa-IR, fr-FR, it-IT, pt-BR, ru-RU, tr-TR, zh-CN, zh-TW)
     ├── scripts/           # .ms macro scripts
     ├── plugins/           # Native 64-bit .dll plugins (optional menyoo_chaos_pack.dll if opted in)
     ├── Previews/          # Optional custom preview PNGs

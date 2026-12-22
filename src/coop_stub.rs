@@ -1965,6 +1965,8 @@ pub fn has_room_password() -> bool { false }
 #[inline(always)]
 pub fn room_password_is_set() -> bool { false }
 #[inline(always)]
+pub fn session_line_shown(line: &str) -> String { line.to_owned() }
+#[inline(always)]
 pub fn room_password_static_code() -> Option<RoomCode> { None }
 #[inline(always)]
 pub fn room_password_masked_tag() -> String { "Off".to_owned() }

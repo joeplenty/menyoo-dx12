@@ -57,12 +57,14 @@ impl MenyooState {
                                 &format!("[{}] {}", hit.sub_title, hit.description),
                                 92,
                             );
-                            items.push(MenuItem::option(
-                                &row,
-                                Action::JumpToSearchResult(idx),
-                                &desc,
-                                true,
-                            ));
+                            // The submenu title is a menu text; the row's own texts are shown as the
+                            // row showed them (translated, names kept whole).
+                            let sub_shown = crate::i18n::tr(&hit.sub_title);
+                            items.push(
+                                MenuItem::option(&row, Action::JumpToSearchResult(idx), &desc, true)
+                                    .label_shown(truncate_shown(&format!("[{sub_shown}] {}", hit.label_shown), 38))
+                                    .desc_shown(truncate_shown(&format!("[{sub_shown}] {}", hit.desc_shown), 92)),
+                            );
                         }
                     }
                 } else if has_trainer {
@@ -299,10 +301,12 @@ impl MenyooState {
                                 ItemRight::Slider { .. } | ItemRight::Tag(_) => 34,
                                 _ => 40,
                             };
+                            // The row shows the source row's own text (translated, names kept whole).
+                            let shown = live.shown_label().into_owned();
                             live.label =
                                 format_fav_label_preserving_source(&fav.label, sub_tag, max_chars);
                             live.fav_idx = Some(idx);
-                            items.push(live);
+                            items.push(live.label_shown(format_fav_shown_label(&shown, sub_tag, max_chars)));
                         } else {
                             let row = format_fav_label_preserving_source(&fav.label, sub_tag, 40);
                             items.push(
@@ -495,7 +499,7 @@ impl MenyooState {
                             format!("Step {}/{}", r.pc, r.total),
                             "Running non-blockingly on main simulation tick",
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
                 items.push(MenuItem::sep(&format!(
@@ -518,12 +522,13 @@ impl MenyooState {
                             ),
                             90,
                         );
+                        // Script names are file names: kept whole.
                         items.push(MenuItem::option(
                             &truncate_menu_label(&sc.name, 34),
                             Action::RunScript(idx),
                             &desc,
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }

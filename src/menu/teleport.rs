@@ -144,13 +144,14 @@ impl MenyooState {
             }
 
             SubmenuId::WaypointLandmarks => {
+                // Place names are the game's own (English).
                 for (idx, (name, c)) in METRO_LOCATIONS.iter().enumerate() {
                     items.push(MenuItem::option(
                         name,
                         Action::SetWaypointPreset(idx),
                         &format!("Plot GPS Waypoint -> ({:.0}, {:.0}) [Press F6 to warp!]", c[0], c[1]),
                         true,
-                    ));
+                    ).keep_label());
                 }
             }
 
@@ -169,7 +170,7 @@ impl MenyooState {
                             Action::SetWaypointFavourite(idx),
                             &format!("Plot GPS Waypoint -> ({:.0}, {:.0}) [Press F6 to warp!]", fav.coords[0], fav.coords[1]),
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }
@@ -186,27 +187,36 @@ impl MenyooState {
                             })
                             .map(|(i, _)| i)
                             .collect();
-                        items.push(MenuItem::sep(&format!(
-                            "---{} ({})---",
-                            folder_cat,
-                            matching.len()
-                        )));
+                        // Location categories use their own keys; place names and the place text of
+                        // names.json are data (English).
+                        items.push(
+                            MenuItem::sep(&format!("---{} ({})---", folder_cat, matching.len())).label_shown(format!(
+                                "---{} ({})---",
+                                list_name("Location Category", folder_cat),
+                                matching.len()
+                            )),
+                        );
                         for idx in matching {
                             let loc = &self.atlas_locations[idx];
-                            let desc = truncate_menu_label(
-                                &if loc.desc.is_empty() {
-                                    format!("{} ({:.0}, {:.0}, {:.0})", loc.category, loc.x, loc.y, loc.z)
-                                } else {
-                                    format!("{} — {}", loc.category, loc.desc)
-                                },
-                                90,
+                            let cat = list_name("Location Category", &loc.category);
+                            let (desc, desc_shown) = if loc.desc.is_empty() {
+                                (
+                                    format!("{} ({:.0}, {:.0}, {:.0})", loc.category, loc.x, loc.y, loc.z),
+                                    format!("{cat} ({:.0}, {:.0}, {:.0})", loc.x, loc.y, loc.z),
+                                )
+                            } else {
+                                (format!("{} — {}", loc.category, loc.desc), format!("{cat} — {}", loc.desc))
+                            };
+                            items.push(
+                                MenuItem::option(
+                                    &truncate_menu_label(&loc.name, 36),
+                                    Action::TeleportToAtlasLocation(idx),
+                                    &truncate_menu_label(&desc, 90),
+                                    true,
+                                )
+                                .keep_label()
+                                .desc_shown(truncate_shown(&desc_shown, 90)),
                             );
-                            items.push(MenuItem::option(
-                                &truncate_menu_label(&loc.name, 36),
-                                Action::TeleportToAtlasLocation(idx),
-                                &desc,
-                                true,
-                            ));
                         }
                     } else {
                         items.push(MenuItem::sep("---World POI Folders---"));
@@ -229,7 +239,8 @@ impl MenyooState {
                                     "Open this location folder (press Back to return).",
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .label_shown(list_name("Location Category", cat).into_owned())
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                         items.push(
@@ -239,7 +250,7 @@ impl MenyooState {
                                 "Browse all world landmarks in one list.",
                                 true,
                             )
-                            .with_tag(format!("{} >", self.atlas_locations.len())),
+                            .with_tag(super::folder_count_tag(self.atlas_locations.len())),
                         );
                     }
                 } else {
@@ -249,7 +260,7 @@ impl MenyooState {
                             Action::TeleportPreset(idx),
                             &format!("Warp -> XYZ: {:.1}, {:.1}, {:.1}", c[0], c[1], c[2]),
                             true,
-                        ));
+                        ).keep_label());
                     }
                 }
             }
@@ -274,7 +285,7 @@ impl MenyooState {
                         Action::ApplyFavouriteCoord(idx),
                         &format!("Warp -> XYZ: {:.1}, {:.1}, {:.1}", fav.coords[0], fav.coords[1], fav.coords[2]),
                         true,
-                    ));
+                    ).keep_label());
                 }
             }
 
@@ -305,26 +316,28 @@ impl MenyooState {
                     ));
                 } else {
                     for (idx, bm) in self.teleport_bookmarks.iter().enumerate() {
-                        let (label, action, desc) = if self.bookmark_delete_mode {
-                            (
-                                format!("[DELETE] {}", bm.name),
-                                Action::DeleteTeleportBookmark(idx),
-                                format!(
-                                    "Remove bookmark '{}' ({:.1}, {:.1}, {:.1}) from teleports.json",
-                                    bm.name, bm.x, bm.y, bm.z
-                                ),
-                            )
+                        // Bookmark names are the player's own: kept whole.
+                        let (x, y, z) = (format!("{:.1}", bm.x), format!("{:.1}", bm.y), format!("{:.1}", bm.z));
+                        let (label, label_shown, action, desc, desc_shown) = if self.bookmark_delete_mode {
+                            let (label, label_shown) = built("[DELETE] {}", &[&bm.name], &[&bm.name]);
+                            let (desc, desc_shown) = built(
+                                "Remove bookmark '{}' ({:.1}, {:.1}, {:.1}) from teleports.json",
+                                &[&bm.name, &x, &y, &z],
+                                &[&bm.name, &x, &y, &z],
+                            );
+                            (label, label_shown, Action::DeleteTeleportBookmark(idx), desc, desc_shown)
                         } else {
-                            (
-                                bm.name.clone(),
-                                Action::TeleportToBookmark(idx),
-                                format!(
-                                    "Warp -> XYZ: {:.1}, {:.1}, {:.1} (Hdg {:.0} deg)",
-                                    bm.x, bm.y, bm.z, bm.heading_deg
-                                ),
-                            )
+                            let hdg = format!("{:.0}", bm.heading_deg);
+                            let (desc, desc_shown) = built(
+                                "Warp -> XYZ: {:.1}, {:.1}, {:.1} (Hdg {:.0} deg)",
+                                &[&x, &y, &z, &hdg],
+                                &[&x, &y, &z, &hdg],
+                            );
+                            (bm.name.clone(), bm.name.clone(), Action::TeleportToBookmark(idx), desc, desc_shown)
                         };
-                        items.push(MenuItem::option(&label, action, &desc, true));
+                        items.push(
+                            MenuItem::option(&label, action, &desc, true).label_shown(label_shown).desc_shown(desc_shown),
+                        );
                     }
                 }
                 let cat_lbl = self
@@ -344,13 +357,16 @@ impl MenyooState {
                     matching.len(),
                     self.atlas_locations.len()
                 )));
-                items.push(MenuItem::slider(
-                    "Atlas Category",
-                    cat_lbl.into(),
-                    Action::CycleAtlasCategory,
-                    "Filter World Atlas landmarks, interiors, beaches, clubs, airports & rooftops!",
-                    true,
-                ));
+                items.push(
+                    MenuItem::slider(
+                        "Atlas Category",
+                        cat_lbl.into(),
+                        Action::CycleAtlasCategory,
+                        "Filter World Atlas landmarks, interiors, beaches, clubs, airports & rooftops!",
+                        true,
+                    )
+                    .value_shown(list_name("Location Category", cat_lbl).into_owned()),
+                );
                 if self.atlas_locations.is_empty() {
                     items.push(MenuItem::tag(
                         "World Atlas",
@@ -368,26 +384,28 @@ impl MenyooState {
                 } else {
                     for idx in matching {
                         let loc = &self.atlas_locations[idx];
-                        let desc = truncate_menu_label(
-                            &if loc.desc.is_empty() {
-                                format!(
-                                    "{} — {:.1}, {:.1}, {:.1}",
-                                    loc.category, loc.x, loc.y, loc.z
-                                )
-                            } else {
-                                format!(
-                                    "[{}] {} ({:.1}, {:.1}, {:.1})",
-                                    loc.category, loc.desc, loc.x, loc.y, loc.z
-                                )
-                            },
-                            90,
+                        let cat = list_name("Location Category", &loc.category);
+                        let (desc, desc_shown) = if loc.desc.is_empty() {
+                            (
+                                format!("{} — {:.1}, {:.1}, {:.1}", loc.category, loc.x, loc.y, loc.z),
+                                format!("{cat} — {:.1}, {:.1}, {:.1}", loc.x, loc.y, loc.z),
+                            )
+                        } else {
+                            (
+                                format!("[{}] {} ({:.1}, {:.1}, {:.1})", loc.category, loc.desc, loc.x, loc.y, loc.z),
+                                format!("[{cat}] {} ({:.1}, {:.1}, {:.1})", loc.desc, loc.x, loc.y, loc.z),
+                            )
+                        };
+                        items.push(
+                            MenuItem::option(
+                                &truncate_menu_label(&loc.name, 38),
+                                Action::TeleportToAtlasLocation(idx),
+                                &truncate_menu_label(&desc, 90),
+                                true,
+                            )
+                            .keep_label()
+                            .desc_shown(truncate_shown(&desc_shown, 90)),
                         );
-                        items.push(MenuItem::option(
-                            &truncate_menu_label(&loc.name, 38),
-                            Action::TeleportToAtlasLocation(idx),
-                            &desc,
-                            true,
-                        ));
                     }
                 }
             }

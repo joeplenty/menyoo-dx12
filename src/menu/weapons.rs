@@ -127,30 +127,20 @@ impl MenyooState {
                     for idx in matched {
                         let w = &self.live_weapons[idx];
                         let w_slug = weapon_category_slug(&w.category);
-                        let desc = if self.cfg.developer_mode {
-                            if w.model_name.is_empty() {
-                                format!("{} · 0x{:08X}", w.category, w.hash32)
-                            } else {
-                                format!("{} · {} (0x{:08X})", w.category, w.model_name, w.hash32)
-                            }
-                        } else if w.model_name.is_empty() {
-                            format!("{} · Equip with full reserve ammo", w.category)
-                        } else {
-                            format!("{} · {}", w.category, w.model_name)
-                        };
+                        let (desc, desc_shown) = weapon_row_desc(w, self.cfg.developer_mode);
                         let row_label = truncate_menu_label(&w.name, 36);
                         items.push(MenuItem::option(
                             &row_label,
                             Action::GiveLiveWeapon(idx),
                             &desc,
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).keep_label().desc_shown(desc_shown).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Weapon,
                             title: w.name.clone(),
                             subtitle: if self.cfg.developer_mode {
-                                format!("{}  •  0x{:08X}", w.category, w.hash32)
+                                format!("{}  •  0x{:08X}", crate::i18n::tr(&w.category), w.hash32)
                             } else {
-                                w.category.clone()
+                                crate::i18n::tr(&w.category).into_owned()
                             },
                             badge: w_slug.to_ascii_uppercase(),
                             exact_slug: slugify(&w.name),
@@ -204,7 +194,7 @@ impl MenyooState {
                                     desc,
                                     true,
                                 )
-                                .with_tag(format!("{cnt} >")),
+                                .with_tag(super::folder_count_tag(cnt)),
                             );
                         }
                     } else if !self.live_weapons.is_empty() {
@@ -218,30 +208,20 @@ impl MenyooState {
                         for &idx in &self.filtered_wep_indices {
                             let w = &self.live_weapons[idx];
                             let w_slug = weapon_category_slug(&w.category);
-                            let desc = if self.cfg.developer_mode {
-                                if w.model_name.is_empty() {
-                                    format!("{} · 0x{:08X}", w.category, w.hash32)
-                                } else {
-                                    format!("{} · {} (0x{:08X})", w.category, w.model_name, w.hash32)
-                                }
-                            } else if w.model_name.is_empty() {
-                                format!("{} · Equip with full reserve ammo", w.category)
-                            } else {
-                                format!("{} · {}", w.category, w.model_name)
-                            };
+                            let (desc, desc_shown) = weapon_row_desc(w, self.cfg.developer_mode);
                             let row_label = truncate_menu_label(&w.name, 36);
                             items.push(MenuItem::option(
                                 &row_label,
                                 Action::GiveLiveWeapon(idx),
                                 &desc,
                                 true,
-                            ).with_preview_spec(PreviewSpec {
+                            ).keep_label().desc_shown(desc_shown).with_preview_spec(PreviewSpec {
                                 kind: PreviewKind::Weapon,
                                 title: w.name.clone(),
                                 subtitle: if self.cfg.developer_mode {
-                                    format!("{}  •  0x{:08X}", w.category, w.hash32)
+                                    format!("{}  •  0x{:08X}", crate::i18n::tr(&w.category), w.hash32)
                                 } else {
-                                    w.category.clone()
+                                    crate::i18n::tr(&w.category).into_owned()
                                 },
                                 badge: w_slug.to_ascii_uppercase(),
                                 exact_slug: slugify(&w.name),
@@ -387,12 +367,37 @@ impl MenyooState {
                 } else {
                     for (idx, att) in self.live_attachments.iter().enumerate() {
                         let tag = if att.is_physical_comp { "3D" } else { "Mod" };
-                        items.push(MenuItem::option(
-                            &format!("{} [{} | {}]", att.name, tag, att.slot_kind),
-                            Action::EquipLiveAttachment(idx),
-                            &format!("Mount 0x{:08X} ({}) live on active firearm!", att.item_hash32, if att.is_physical_comp { "3D component" } else { "catalog attachment" }),
-                            true,
-                        ));
+                        // Part names are the game's own (data); Menyoo's fallback name, the tag and the
+                        // slot kind are menu words.
+                        let name_shown = att
+                            .name
+                            .strip_prefix("3D Weapon Component [0x")
+                            .and_then(|rest| rest.strip_suffix(']'))
+                            .map_or_else(
+                                || att.name.clone(),
+                                |hex| crate::i18n::tr_fmt("3D Weapon Component [0x{comp_h:08X}]", &[hex]),
+                            );
+                        let kind = if att.is_physical_comp { "3D component" } else { "catalog attachment" };
+                        let hex = format!("{:08X}", att.item_hash32);
+                        let (desc, desc_shown) = built(
+                            "Mount 0x{:08X} ({}) live on active firearm!",
+                            &[&hex, kind],
+                            &[&hex, &crate::i18n::tr(kind)],
+                        );
+                        items.push(
+                            MenuItem::option(
+                                &format!("{} [{} | {}]", att.name, tag, att.slot_kind),
+                                Action::EquipLiveAttachment(idx),
+                                &desc,
+                                true,
+                            )
+                            .label_shown(format!(
+                                "{name_shown} [{} | {}]",
+                                crate::i18n::tr(tag),
+                                crate::i18n::tr(&att.slot_kind)
+                            ))
+                            .desc_shown(desc_shown),
+                        );
                     }
                 }
             }
@@ -495,22 +500,28 @@ impl MenyooState {
                 } else {
                     for (idx, name) in self.saved_weapon_loadouts.iter().enumerate() {
                         if self.saved_loadout_delete_mode {
+                            // Loadout names are the player's own: kept whole.
+                            let (del_lbl, del_shown) = built("Delete: {name}", &[name], &[name]);
                             items.push(
                                 MenuItem::option(
-                                    &format!("Delete: {name}"),
+                                    &del_lbl,
                                     Action::DeleteSavedWeaponLoadout(idx),
                                     "Press Enter twice (2-step confirm) to delete this saved weapon loadout JSON!",
                                     true,
                                 )
-                                .with_tag("[DELETE]"),
+                                .with_tag("[DELETE]")
+                                .label_shown(del_shown),
                             );
                         } else {
-                            items.push(MenuItem::option(
-                                name,
-                                Action::EquipSavedJsonLoadout(idx),
-                                "Equips this saved weapon loadout & ammo from menyooStuff/Loadouts/ in 1 click!",
-                                true,
-                            ));
+                            items.push(
+                                MenuItem::option(
+                                    name,
+                                    Action::EquipSavedJsonLoadout(idx),
+                                    "Equips this saved weapon loadout & ammo from menyooStuff/Loadouts/ in 1 click!",
+                                    true,
+                                )
+                                .keep_label(),
+                            );
                         }
                     }
                 }
@@ -521,6 +532,7 @@ impl MenyooState {
                 let rad = NPC_RADII[self.npc_weapon_radius_idx % NPC_RADII.len()];
                 let w4 = hook::wave4_status();
                 items.push(MenuItem::sep("---World NPC Weapon Assignment---"));
+                // Weapon names stay as the game writes them.
                 items.push(MenuItem::slider(
                     "Selected NPC Weapon",
                     wep_name.clone(),
@@ -531,7 +543,7 @@ impl MenyooState {
                         "Choose the firearm or melee weapon to hand to NPCs.".to_owned()
                     },
                     true,
-                ));
+                ).value_shown(wep_name.clone()));
                 items.push(MenuItem::slider(
                     "Target Search Radius",
                     format!("{rad:.0} m"),

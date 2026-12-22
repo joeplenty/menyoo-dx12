@@ -201,14 +201,17 @@ impl MenyooState {
                     .live_weathers
                     .iter()
                     .find(|w| w.id == self.engine_weather_id)
-                    .map_or_else(|| format!("Weather #{}", self.engine_weather_id), |w| w.name.clone());
+                    .map_or_else(
+                        || format!("Weather #{}", self.engine_weather_id),
+                        |w| crate::i18n::tr_in("Weather", &w.name).into_owned(),
+                    );
                 items.push(MenuItem::slider(
                     "Weather",
-                    sel_name,
+                    sel_name.clone(),
                     Action::AdjustEngineWeatherId,
                     "Select any weather condition (Left/Right applies immediately)!",
                     true,
-                ));
+                ).value_shown(sel_name));
                 items.push(MenuItem::toggle(
                     "Lock Weather",
                     self.engine_weather_locked,
@@ -275,20 +278,24 @@ impl MenyooState {
                         } else {
                             format!("Switch world weather to {}", w.name)
                         };
+                        // Weather names have keys of their own (`Weather: Clear`): `Clear` alone is
+                        // the menu command.
+                        let shown_name = crate::i18n::tr_in("Weather", &w.name).into_owned();
                         let sub_txt = if self.cfg.developer_mode {
                             format!("Weather ID #{}  •  {}", w.id, w.short_name)
                         } else {
-                            w.name.clone()
+                            shown_name.clone()
                         };
+                        // The English name stays the label (favourites find the row by it).
                         items.push(MenuItem::tick(
                             &w.name,
                             active,
                             Action::ApplyLiveWeather(idx),
                             &desc,
                             true,
-                        ).with_preview_spec(PreviewSpec {
+                        ).label_shown(shown_name.clone()).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Weather,
-                            title: w.name.clone(),
+                            title: shown_name.clone(),
                             subtitle: sub_txt,
                             badge: w_slug.to_ascii_uppercase(),
                             exact_slug: slugify(&w.name),
@@ -309,7 +316,8 @@ impl MenyooState {
                             true,
                         ).with_preview_spec(PreviewSpec {
                             kind: PreviewKind::Weather,
-                            title: p.name.to_owned(),
+                            // A mood preset has a menu name (translated), not a game name.
+                            title: crate::i18n::tr(p.name).into_owned(),
                             subtitle: p.desc.to_owned(),
                             badge: "LIGHTING".into(),
                             exact_slug: slugify(p.name),
@@ -559,13 +567,16 @@ impl MenyooState {
                     ));
                 }
                 items.push(MenuItem::sep("---Filter & Search---"));
-                items.push(MenuItem::slider(
-                    "Chapter Filter",
-                    chapter_lbl.to_owned(),
-                    Action::CycleMissionChapter,
-                    "Filter missions by chapter (dynamically loaded from external Schema v3 names.json)",
-                    true,
-                ));
+                items.push(
+                    MenuItem::slider(
+                        "Chapter Filter",
+                        chapter_lbl.to_owned(),
+                        Action::CycleMissionChapter,
+                        "Filter missions by chapter (dynamically loaded from external Schema v3 names.json)",
+                        true,
+                    )
+                    .value_shown(list_name("Mission Chapter", chapter_lbl).into_owned()),
+                );
                 let search_lbl = if self.mission_search.is_empty() {
                     "Search Missions...".into()
                 } else {
@@ -610,35 +621,37 @@ impl MenyooState {
                             let is_ft = m.description.contains("[Free-Roam Tutorial]")
                                 || m.name.starts_with("FT_");
                             let is_non_replay = m.description.contains("[Non-Replayable Scene]");
-                            let desc = truncate_menu_label(
-                                &if m.description.is_empty() {
-                                    if is_ft {
-                                        format!(
-                                            "[Free-Roam Tutorial] Seamless in-world tutorial trigger [0x{:08X}]",
-                                            m.script_hash
-                                        )
-                                    } else {
-                                        format!(
-                                            "Async stream & launch mission script 0x{:08X}",
-                                            m.script_hash
-                                        )
-                                    }
-                                } else if is_ft && !m.description.contains("[Free-Roam Tutorial]") {
-                                    format!(
-                                        "[Free-Roam Tutorial] {} [0x{:08X}]",
-                                        m.description, m.script_hash
+                            // Mission names and their story text are data (English); the chapter uses its
+                            // own key and the menu's words are translated.
+                            let hex = format!("{:08X}", m.script_hash);
+                            let (desc, desc_shown) = if m.description.is_empty() {
+                                if is_ft {
+                                    built(
+                                        "[Free-Roam Tutorial] Seamless in-world tutorial trigger [0x{:08X}]",
+                                        &[&hex],
+                                        &[&hex],
                                     )
                                 } else {
-                                    format!("{} [0x{:08X}]", m.description, m.script_hash)
-                                },
-                                90,
-                            );
+                                    built("Async stream & launch mission script 0x{:08X}", &[&hex], &[&hex])
+                                }
+                            } else if is_ft && !m.description.contains("[Free-Roam Tutorial]") {
+                                built(
+                                    "[Free-Roam Tutorial] {} [0x{:08X}]",
+                                    &[&m.description, &hex],
+                                    &[&m.description, &hex],
+                                )
+                            } else {
+                                let d = format!("{} [0x{:08X}]", m.description, m.script_hash);
+                                (d.clone(), d)
+                            };
                             let mut item = MenuItem::option(
                                 &format!("[{}] {}", m.chapter, m.name),
                                 Action::LaunchCatalogMission(orig_idx),
-                                &desc,
+                                &truncate_menu_label(&desc, 90),
                                 true,
-                            );
+                            )
+                            .label_shown(format!("[{}] {}", list_name("Mission Chapter", &m.chapter), m.name))
+                            .desc_shown(truncate_shown(&desc_shown, 90));
                             if is_ft {
                                 item = item.with_tag("Free-Roam");
                             } else if is_non_replay {
