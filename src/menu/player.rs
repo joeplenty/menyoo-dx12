@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// The Live Relationship value, in English and as the menu shows it (see [`built`]).
+fn live_relationship_text(w6: &hook::Wave6Status) -> (String, String) {
+    if !w6.rel_mgr_valid {
+        return built("Pending Refresh", &[], &[]);
+    }
+    let score = w6.rel_score.to_string();
+    let locked = if w6.rel_frozen { " [LOCKED]" } else { "" };
+    let locked_shown = crate::i18n::tr(locked);
+    if w6.rel_frosty {
+        return built("Frosty ({}){}", &[&score, locked], &[&score, &locked_shown]);
+    }
+    let tier = (w6.rel_tier + 1).clamp(1, 4).to_string();
+    built("{}/4 (Score {}){}", &[&tier, &score, locked], &[&tier, &score, &locked_shown])
+}
+
+/// The live criminal temperament value, in English and as the menu shows it (see [`built`]).
+fn live_temperament_text(w6: &hook::Wave6Status) -> (String, String) {
+    if w6.temp_active_char_key == 0 {
+        return built("Pending Refresh", &[], &[]);
+    }
+    let values = [
+        w6.temp_active_hud.to_string(),
+        format!("{:.0}", w6.temp_active_score),
+        if w6.temp_active_lock == 3 { " [L]".to_owned() } else { String::new() },
+        w6.temp_p0_hud.to_string(),
+        format!("{:.0}", w6.temp_p0_score),
+        w6.temp_p1_hud.to_string(),
+        format!("{:.0}", w6.temp_p1_score),
+    ];
+    let values: Vec<&str> = values.iter().map(String::as_str).collect();
+    built("Act HUD {} ({:.0}){} | P1 H{} ({:.0}) | P2 H{} ({:.0})", &values, &values)
+}
+
 impl MenyooState {
     pub(super) fn build_player_items(&self, sub: SubmenuId, _proxy: bool, _has_trainer: bool) -> Option<Vec<MenuItem>> {
         let mut items = Vec::with_capacity(24);
@@ -2376,22 +2409,7 @@ impl MenyooState {
                 } else {
                     format!("{} / 100", self.relationship_score)
                 };
-                let live_rel_lbl = if !w6.rel_mgr_valid {
-                    "Pending Refresh".into()
-                } else if w6.rel_frosty {
-                    format!(
-                        "Frosty ({}){}",
-                        w6.rel_score,
-                        if w6.rel_frozen { " [LOCKED]" } else { "" }
-                    )
-                } else {
-                    format!(
-                        "{}/4 (Score {}){}",
-                        (w6.rel_tier + 1).clamp(1, 4),
-                        w6.rel_score,
-                        if w6.rel_frozen { " [LOCKED]" } else { "" }
-                    )
-                };
+                let (live_rel_lbl, live_rel_shown) = live_relationship_text(&w6);
                 const TEMP_TARGETS: [&str; 4] = [
                     "Active Protagonist",
                     "Protagonist 1",
@@ -2406,20 +2424,7 @@ impl MenyooState {
                     4 => "4: Clean / Professional (HUD 4)",
                     _ => "Custom Raw Score",
                 };
-                let live_temp_lbl = if w6.temp_active_char_key != 0 {
-                    format!(
-                        "Act HUD {} ({:.0}){} | P1 H{} ({:.0}) | P2 H{} ({:.0})",
-                        w6.temp_active_hud,
-                        w6.temp_active_score,
-                        if w6.temp_active_lock == 3 { " [L]" } else { "" },
-                        w6.temp_p0_hud,
-                        w6.temp_p0_score,
-                        w6.temp_p1_hud,
-                        w6.temp_p1_score
-                    )
-                } else {
-                    "Pending Refresh".into()
-                };
+                let (live_temp_lbl, live_temp_shown) = live_temperament_text(&w6);
                 items.push(MenuItem::sep("---Body, Progression & Unlocks---"));
                 items.push(MenuItem::submenu(
                     "Body, Fat & Muscle Presets",
@@ -2574,7 +2579,7 @@ impl MenyooState {
                     live_rel_lbl,
                     "Current save-persisted relationship tier & score.",
                     true,
-                ));
+                ).value_shown(live_rel_shown));
                 items.push(MenuItem::slider(
                     "Relationship Status Mode",
                     rel_mode_lbl.into(),
@@ -2602,7 +2607,7 @@ impl MenyooState {
                     live_temp_lbl,
                     "Live Karma / Temperament HUD tier & score (HUD 0 = Irredeemable, HUD 4 = Clean)!",
                     true,
-                ));
+                ).value_shown(live_temp_shown));
                 items.push(MenuItem::toggle(
                     "Pin Karma to Selected Level",
                     self.cfg.karma_pin_enabled,
@@ -2692,22 +2697,7 @@ impl MenyooState {
                 } else {
                     format!("{} / 100", self.relationship_score)
                 };
-                let live_rel_lbl = if !w6.rel_mgr_valid {
-                    "Pending Refresh".into()
-                } else if w6.rel_frosty {
-                    format!(
-                        "Frosty ({}){}",
-                        w6.rel_score,
-                        if w6.rel_frozen { " [LOCKED]" } else { "" }
-                    )
-                } else {
-                    format!(
-                        "{}/4 (Score {}){}",
-                        (w6.rel_tier + 1).clamp(1, 4),
-                        w6.rel_score,
-                        if w6.rel_frozen { " [LOCKED]" } else { "" }
-                    )
-                };
+                let (live_rel_lbl, live_rel_shown) = live_relationship_text(&w6);
                 const TEMP_TARGETS: [&str; 4] = [
                     "Active Protagonist",
                     "Protagonist 1",
@@ -2723,27 +2713,14 @@ impl MenyooState {
                     4 => "4: Clean / Professional (HUD 4)",
                     _ => "Custom Raw Score",
                 };
-                let live_temp_lbl = if w6.temp_active_char_key != 0 {
-                    format!(
-                        "Act HUD {} ({:.0}){} | P1 H{} ({:.0}) | P2 H{} ({:.0})",
-                        w6.temp_active_hud,
-                        w6.temp_active_score,
-                        if w6.temp_active_lock == 3 { " [L]" } else { "" },
-                        w6.temp_p0_hud,
-                        w6.temp_p0_score,
-                        w6.temp_p1_hud,
-                        w6.temp_p1_score
-                    )
-                } else {
-                    "Pending Refresh".into()
-                };
+                let (live_temp_lbl, live_temp_shown) = live_temperament_text(&w6);
                 items.push(MenuItem::sep("---Relationship Status---"));
                 items.push(MenuItem::tag(
                     "Live Relationship",
                     live_rel_lbl,
                     "Current save-persisted relationship tier & score.",
                     true,
-                ));
+                ).value_shown(live_rel_shown));
                 items.push(MenuItem::slider(
                     "Relationship Status Mode",
                     rel_mode_lbl.into(),
@@ -2771,7 +2748,7 @@ impl MenyooState {
                     live_temp_lbl,
                     "Live Karma / Temperament HUD tier & score (HUD 0 = Irredeemable, HUD 4 = Clean)!",
                     true,
-                ));
+                ).value_shown(live_temp_shown));
                 items.push(MenuItem::toggle(
                     "Pin Karma to Selected Level",
                     self.cfg.karma_pin_enabled,

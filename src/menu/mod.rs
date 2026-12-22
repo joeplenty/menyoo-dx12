@@ -8322,13 +8322,16 @@ impl MenyooState {
                     self.push_toast(
                         "Character Appearance",
                         "Applying Outfit Hash",
-                        &format!(
+                        &crate::i18n::tr_fmt(
                             "Applying ped outfit hash 0x{outfit_hash:08X}{}...",
-                            if self.cfg.appearance_head_hair_only {
-                                " (Head + Hair Only)"
-                            } else {
-                                ""
-                            }
+                            &[
+                                &format!("{outfit_hash:08X}"),
+                                &crate::i18n::tr(if self.cfg.appearance_head_hair_only {
+                                    " (Head + Hair Only)"
+                                } else {
+                                    ""
+                                }),
+                            ],
                         ),
                         Duration::from_secs(4),
                         true,
@@ -8697,7 +8700,7 @@ impl MenyooState {
         sound::play(if n > 0 { MenuSound::Select } else { MenuSound::Error });
         self.push_toast(
             "Global Menu Search",
-            &format!("{n} Match{}", if n == 1 { "" } else { "es" }),
+            &crate::i18n::tr_fmt("{n} Match{}", &[&n.to_string(), if n == 1 { "" } else { "es" }]),
             &format!("Showing results for \"{q}\" — press Enter to jump right to any option!"),
             Duration::from_secs(3),
             false,
