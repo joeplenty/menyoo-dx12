@@ -140,6 +140,29 @@ jobs:
           print(f'PE EXPORTS VERIFIED: dxgi={len(dxgi_exp)}, version={len(ver_exp)}, asi={len(asi_exp)}')
           '@ | python -
 
+      # Early warning only: tells maintainers which binary to report to Microsoft as a false positive.
+      - name: Scan release binaries with Microsoft Defender (non-blocking)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $mp = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          if (-not (Test-Path -LiteralPath $mp)) {
+              Write-Host "::warning::Microsoft Defender is not available on this runner; binaries were not scanned."
+              exit 0
+          }
+          & $mp -SignatureUpdate
+          foreach ($f in @(Get-ChildItem release-dist -Recurse -File | Where-Object { $_.Extension -in '.dll', '.exe' })) {
+              $out = & $mp -Scan -ScanType 3 -File $f.FullName -DisableRemediation 2>&1 | Out-String
+              $code = $LASTEXITCODE
+              Write-Host $out
+              if ($code -eq 2 -and $out -match 'Threat\s*:\s*(.+)') {
+                  Write-Host "::warning::Defender flags $($f.Name) as $($Matches[1].Trim()). Submit it at https://www.microsoft.com/wdsi/filesubmission"
+              } elseif ($code -ne 0) {
+                  Write-Host "::warning::Defender could not scan $($f.Name) (exit $code)."
+              }
+          }
+          exit 0
+
       - name: Upload Windows release archives
         uses: actions/upload-artifact@v4
         with:

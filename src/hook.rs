@@ -29,7 +29,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE,
     PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS,
-    VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
+    PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect, VirtualQuery,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -8713,7 +8713,9 @@ fn process_pending_text_resolve(base: u64, rvas: &RvaTable) {
     let _ = req.reply.send(out);
 }
 
-/// Allocates a 4 KiB RWX page within signed 32-bit RIP-relative reach of `anchor`.
+/// Allocates a 4 KiB **read/write, non-executable** page within signed 32-bit RIP-relative reach
+/// of `anchor`. Write the stub code first, then call [`seal_code_page`] before anything can jump
+/// to it, so our own code pages are never writable and executable at the same time (W^X).
 fn alloc_near(anchor: usize) -> Option<*mut u8> {
     const STEP: usize = 0x10_0000; // 1 MiB strides
     const MAX_DIST: usize = 0x7000_0000; // 1.75 GiB (safely within ±2 GiB)
@@ -8724,13 +8726,13 @@ fn alloc_near(anchor: usize) -> Option<*mut u8> {
             if cand < 0x10000 {
                 continue;
             }
-            // SAFETY: requesting a new uncommitted executable page at hint `cand`.
+            // SAFETY: requesting a new non-executable page at hint `cand`.
             let ptr = unsafe {
                 VirtualAlloc(
                     cand as *const _,
                     4096,
                     MEM_COMMIT | MEM_RESERVE,
-                    PAGE_EXECUTE_READWRITE,
+                    PAGE_READWRITE,
                 )
             };
             if !ptr.is_null() {
@@ -8750,6 +8752,43 @@ fn alloc_near(anchor: usize) -> Option<*mut u8> {
     None
 }
 
+/// Flips a fully written stub/trampoline page from read/write to read/execute.
+///
+/// Returns `false` (with `mem` already released) when the OS refuses, in which case the caller
+/// MUST NOT patch any callsite to point at `mem`.
+#[must_use]
+fn seal_code_page(mem: *mut u8, len: usize) -> bool {
+    let mut old_prot = 0u32;
+    // SAFETY: `mem` is the base of a private allocation from `alloc_near` / `alloc_trampoline`
+    // that no other code references yet.
+    unsafe {
+        if VirtualProtect(mem.cast(), len, PAGE_EXECUTE_READ, &mut old_prot) == 0 {
+            let _ = VirtualFree(mem.cast(), 0, MEM_RELEASE);
+            return false;
+        }
+        let _ = FlushInstructionCache(GetCurrentProcess(), mem.cast(), len);
+    }
+    true
+}
+
+/// Allocates a private page anywhere, copies `code` into it, and seals it read/execute.
+fn alloc_trampoline(code: &[u8]) -> Option<*mut u8> {
+    // SAFETY: fresh private allocation of exactly `code.len()` bytes (rounded up to a page).
+    let mem = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            code.len(),
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        ) as *mut u8
+    };
+    if mem.is_null() {
+        return None;
+    }
+    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), mem, code.len()) };
+    seal_code_page(mem, code.len()).then_some(mem)
+}
+
 /// Writes the 33-byte Win64-aligned stub:
 /// ```asm
 /// sub rsp, 0x28
@@ -8760,7 +8799,9 @@ fn alloc_near(anchor: usize) -> Option<*mut u8> {
 /// add rsp, 0x28
 /// ret
 /// ```
-fn write_stub(dst: *mut u8, orig_target: usize, callback: usize) {
+/// and seals the page read/execute. Returns `false` (page released) if sealing failed.
+#[must_use]
+fn write_stub(dst: *mut u8, orig_target: usize, callback: usize) -> bool {
     let mut code = [0u8; 33];
     // sub rsp, 0x28
     code[0..4].copy_from_slice(&[0x48, 0x83, 0xEC, 0x28]);
@@ -8779,11 +8820,9 @@ fn write_stub(dst: *mut u8, orig_target: usize, callback: usize) {
     // ret
     code[32] = 0xC3;
 
-    // SAFETY: `dst` points to a fresh 4 KiB RWX page from `VirtualAlloc`.
-    unsafe {
-        std::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), dst.cast(), code.len());
-    }
+    // SAFETY: `dst` points to a fresh 4 KiB read/write page from `alloc_near`.
+    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len()) };
+    seal_code_page(dst, code.len())
 }
 
 /// Returns `true` when `addr` resides in committed, executable process memory (never guard/no-access).
@@ -10025,11 +10064,13 @@ fn install_pause_safe_hook(base: u64, rvas: &RvaTable) {
     let Some(stub_mem) = alloc_near(callsite) else {
         return;
     };
-    write_stub(
+    if !write_stub(
         stub_mem,
         expected_target,
         menyoo_pause_safe_tick_trampoline as *const () as usize,
-    );
+    ) {
+        return;
+    }
     let new_rel = (stub_mem as isize) - ((callsite + 5) as isize);
     let Ok(new_rel32) = i32::try_from(new_rel) else {
         unsafe {
@@ -10086,11 +10127,13 @@ fn install_cam_fov_hook(base: u64, rvas: &RvaTable) {
     let Some(stub_mem) = alloc_near(callsite) else {
         return;
     };
-    write_stub(
+    if !write_stub(
         stub_mem,
         expected_target,
         menyoo_cam_fov_post_update as *const () as usize,
-    );
+    ) {
+        return;
+    }
     let new_rel = (stub_mem as isize) - ((callsite + 5) as isize);
     let Ok(new_rel32) = i32::try_from(new_rel) else {
         unsafe {
@@ -10984,7 +11027,9 @@ fn patch_tail_jump_callsite(
     code[11] = 0xE0;
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub_mem, code.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), stub_mem.cast(), code.len());
+    }
+    if !seal_code_page(stub_mem, code.len()) {
+        return None;
     }
     let new_rel = (stub_mem as isize) - ((callsite + 5) as isize);
     let Ok(new_rel32) = i32::try_from(new_rel) else {
@@ -11146,7 +11191,9 @@ fn install_raw_callsite(
     guard: &mut Option<ActiveHook>,
 ) -> Result<(), &'static str> {
     let stub_mem = alloc_near(callsite).ok_or("Failed to allocate near ±2 GB executable stub")?;
-    write_stub(stub_mem, orig_target, callback);
+    if !write_stub(stub_mem, orig_target, callback) {
+        return Err("Could not mark hook stub page read/execute");
+    }
 
     let new_rel = (stub_mem as isize) - ((callsite + 5) as isize);
     let Ok(new_rel32) = i32::try_from(new_rel) else {
@@ -62266,27 +62313,15 @@ fn install_inline_hook_14(
         }
     }
 
-    // Allocate 64B RWX trampoline: [orig 14B] + [FF 25 00 00 00 00 <target+14 u64>]
-    let tramp = unsafe {
-        VirtualAlloc(
-            std::ptr::null(),
-            64,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        ) as *mut u8
-    };
-    if tramp.is_null() {
-        return Err("VirtualAlloc for 14B trampoline failed");
-    }
+    // Trampoline (written, then sealed read/execute): [orig 14B] + [FF 25 00 00 00 00 <target+14 u64>]
     let ret_addr = (target + 14) as u64;
     let mut tbuf = [0x90u8; 28];
     tbuf[0..14].copy_from_slice(expected_prologue);
     tbuf[14..20].copy_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
     tbuf[20..28].copy_from_slice(&ret_addr.to_le_bytes());
-    unsafe {
-        std::ptr::copy_nonoverlapping(tbuf.as_ptr(), tramp, tbuf.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), tramp.cast(), tbuf.len());
-    }
+    let Some(tramp) = alloc_trampoline(&tbuf) else {
+        return Err("Could not allocate 14B trampoline");
+    };
     trampoline_out.store(tramp as usize, Ordering::Release);
 
     let mut patch = [0u8; 14];
@@ -62407,27 +62442,15 @@ fn install_inline_hook_19(
         return Err("Target 19B prologue bytes mismatch");
     }
 
-    // Allocate 64B RWX trampoline: [orig 19B] + [FF 25 00 00 00 00 <target+19 u64>]
-    let tramp = unsafe {
-        VirtualAlloc(
-            std::ptr::null(),
-            64,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        ) as *mut u8
-    };
-    if tramp.is_null() {
-        return Err("VirtualAlloc for 19B trampoline failed");
-    }
+    // Trampoline (written, then sealed read/execute): [orig 19B] + [FF 25 00 00 00 00 <target+19 u64>]
     let ret_addr = (target + 19) as u64;
     let mut tbuf = [0x90u8; 33];
     tbuf[0..19].copy_from_slice(expected_prologue);
     tbuf[19..25].copy_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
     tbuf[25..33].copy_from_slice(&ret_addr.to_le_bytes());
-    unsafe {
-        std::ptr::copy_nonoverlapping(tbuf.as_ptr(), tramp, tbuf.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), tramp.cast(), tbuf.len());
-    }
+    let Some(tramp) = alloc_trampoline(&tbuf) else {
+        return Err("Could not allocate 19B trampoline");
+    };
     trampoline_out.store(tramp as usize, Ordering::Release);
 
     let mut patch = [0x90u8; 19];
@@ -75958,9 +75981,13 @@ fn install_scr_vm_ioffset_guard_at(site: usize, slot: &mut Option<ScrVmIoffsetGu
     patch[0] = 0xE9;
     patch[1..5].copy_from_slice(&jmp_rel.to_le_bytes());
     let mut old_prot: u32 = 0;
-    let prot_ok = unsafe {
+    unsafe {
         std::ptr::copy_nonoverlapping(stub_bytes.as_ptr(), stub_mem, stub_bytes.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), stub_mem.cast(), stub_bytes.len());
+    }
+    if !seal_code_page(stub_mem, stub_bytes.len()) {
+        return false;
+    }
+    let prot_ok = unsafe {
         VirtualProtect(site as *const _, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0
     };
     if !prot_ok {
@@ -76152,9 +76179,13 @@ fn install_scr_vm_method_call_guard_at(
     patch[1..5].copy_from_slice(&jmp_rel.to_le_bytes());
     patch[5] = 0x90;
     let mut old_prot: u32 = 0;
-    let prot_ok = unsafe {
+    unsafe {
         std::ptr::copy_nonoverlapping(stub_bytes.as_ptr(), stub_mem, stub_bytes.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), stub_mem.cast(), stub_bytes.len());
+    }
+    if !seal_code_page(stub_mem, stub_bytes.len()) {
+        return false;
+    }
+    let prot_ok = unsafe {
         VirtualProtect(site as *const _, 6, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0
     };
     if !prot_ok {
@@ -78399,6 +78430,7 @@ fn rainbo_next_rand() -> u64 {
 }
 
 /// Writes a 12-byte Win64 tail-jump stub (`mov rax, target; jmp rax`) at `dst` (preserving all ABI registers).
+/// `dst` must still be read/write; call [`seal_code_page`] once the page is complete.
 fn write_tail_jump_stub_12(dst: *mut u8, target: usize) {
     let mut code = [0u8; 12];
     code[0..2].copy_from_slice(&[0x48, 0xB8]);
@@ -78406,7 +78438,6 @@ fn write_tail_jump_stub_12(dst: *mut u8, target: usize) {
     code[10..12].copy_from_slice(&[0xFF, 0xE0]);
     unsafe {
         std::ptr::copy_nonoverlapping(code.as_ptr(), dst, code.len());
-        let _ = FlushInstructionCache(GetCurrentProcess(), dst.cast(), code.len());
     }
 }
 
@@ -78490,7 +78521,7 @@ fn ensure_rainbo_stub_page_locked(st: &mut RainboHookState, anchor: usize) -> Op
         return Some(st.stub_page);
     }
     let page = alloc_near(anchor)?;
-    // Lay out 4 clean 16-byte-aligned 12B tail-jump stubs inside one 4 KiB RWX page:
+    // Lay out 4 clean 16-byte-aligned 12B tail-jump stubs inside one 4 KiB page:
     //   +0x00 -> rainbo_veh_create_detour
     //   +0x10 -> rainbo_ped_street_detour (street, scenario & ambient crowd NPCs; optional animals)
     //   +0x20 -> rainbo_ped_driver_detour (vehicle drivers & passengers; strictly human-only!)
@@ -78508,6 +78539,9 @@ fn ensure_rainbo_stub_page_locked(st: &mut RainboHookState, anchor: usize) -> Op
         unsafe { page.add(0x30) },
         rainbo_ped_inline_detour as *const () as usize,
     );
+    if !seal_code_page(page, 4096) {
+        return None;
+    }
     st.stub_page = page as usize;
     Some(st.stub_page)
 }
@@ -98174,27 +98208,15 @@ fn install_inline_hook_n<const N: usize>(
     if &cur != expected_prologue {
         return Err("Target prologue bytes mismatch");
     }
-    let tramp = unsafe {
-        VirtualAlloc(
-            std::ptr::null(),
-            64,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_EXECUTE_READWRITE,
-        ) as *mut u8
-    };
-    if tramp.is_null() {
-        return Err("VirtualAlloc for trampoline failed");
-    }
     let ret_addr = (target + N) as u64;
     let mut tbuf = [0x90u8; 48];
     tbuf[0..N].copy_from_slice(expected_prologue);
     tbuf[N..N + 6].copy_from_slice(&[0xFF, 0x25, 0x00, 0x00, 0x00, 0x00]);
     tbuf[N + 6..N + 14].copy_from_slice(&ret_addr.to_le_bytes());
     let total_len = N + 14;
-    unsafe {
-        std::ptr::copy_nonoverlapping(tbuf.as_ptr(), tramp, total_len);
-        let _ = FlushInstructionCache(GetCurrentProcess(), tramp.cast(), total_len);
-    }
+    let Some(tramp) = alloc_trampoline(&tbuf[..total_len]) else {
+        return Err("Could not allocate trampoline");
+    };
     trampoline_out.store(tramp as usize, Ordering::Release);
 
     let mut patch = [0x90u8; N];
@@ -103384,7 +103406,7 @@ fn ensure_appearance_hooks_installed_locked(
     let Some(page) = alloc_near(anchor) else {
         return;
     };
-    // Three 16-byte-aligned 12B tail-jump stubs inside one 4 KiB RWX page (preserves all regs/stack!):
+    // Three 16-byte-aligned 12B tail-jump stubs inside one 4 KiB page (preserves all regs/stack!):
     write_tail_jump_stub_12(page, appearance_dress_ped_detour as *const () as usize);
     write_tail_jump_stub_12(
         unsafe { page.add(0x10) },
@@ -103394,6 +103416,9 @@ fn ensure_appearance_hooks_installed_locked(
         unsafe { page.add(0x20) },
         appearance_session_reset_detour as *const () as usize,
     );
+    if !seal_code_page(page, 4096) {
+        return;
+    }
     let page_addr = page as usize;
     st.stub_page = page_addr;
 
@@ -115398,6 +115423,39 @@ mod tests {
         CB_HITS.fetch_add(1, Ordering::Relaxed);
     }
 
+    fn page_protection(addr: *const u8) -> u32 {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        let n = unsafe {
+            VirtualQuery(
+                addr.cast(),
+                &mut mbi,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        assert_ne!(n, 0);
+        mbi.Protect
+    }
+
+    /// Our own code pages must be writable or executable, never both.
+    #[test]
+    fn code_pages_are_never_writable_and_executable() {
+        let near = alloc_near(dummy_cb as *const () as usize).expect("near page");
+        assert_eq!(page_protection(near), PAGE_READWRITE);
+        write_tail_jump_stub_12(near, dummy_cb as *const () as usize);
+        assert!(seal_code_page(near, 12));
+        assert_eq!(page_protection(near), PAGE_EXECUTE_READ);
+
+        // mov eax, 42; ret
+        let tramp = alloc_trampoline(&[0xB8, 42, 0, 0, 0, 0xC3]).expect("trampoline");
+        assert_eq!(page_protection(tramp), PAGE_EXECUTE_READ);
+        let f: extern "system" fn() -> u32 = unsafe { std::mem::transmute(tramp) };
+        assert_eq!(f(), 42);
+        unsafe {
+            let _ = VirtualFree(near.cast(), 0, MEM_RELEASE);
+            let _ = VirtualFree(tramp.cast(), 0, MEM_RELEASE);
+        }
+    }
+
     /// Real x64 execution test: synthesizes an authentic `CALL rel32` caller in executable
     /// memory, patches it with our 5-byte call-site hook, proves BOTH `dummy_orig` and
     /// `dummy_cb` fire cleanly with valid stack alignment, then restores the exact original bytes!
@@ -115454,6 +115512,7 @@ mod tests {
         )
         .expect("install_raw_callsite");
         let h = slot.expect("active hook");
+        assert_eq!(page_protection(h.stub_mem), PAGE_EXECUTE_READ, "hook stub must be W^X");
 
         caller();
         assert_eq!(ORIG_HITS.load(Ordering::Relaxed), 2);
@@ -115919,7 +115978,7 @@ mod tests {
         extern "system" fn dummy_hook() -> u32 {
             42
         }
-        let page = alloc_near(dummy_orig as *const () as usize).expect("near RWX page");
+        let page = alloc_near(dummy_orig as *const () as usize).expect("near page");
         let target_stub = unsafe { page.add(0x40) };
         let hook_stub = unsafe { page.add(0x80) };
         write_tail_jump_stub_12(target_stub, dummy_orig as *const () as usize);
@@ -115936,8 +115995,8 @@ mod tests {
         caller[13] = 0xC3;
         unsafe {
             std::ptr::copy_nonoverlapping(caller.as_ptr(), page, caller.len());
-            let _ = FlushInstructionCache(GetCurrentProcess(), page.cast(), caller.len());
         }
+        assert!(seal_code_page(page, 4096));
         let run_caller: extern "system" fn() -> u32 = unsafe { std::mem::transmute(page) };
         assert_eq!(run_caller(), 11);
 

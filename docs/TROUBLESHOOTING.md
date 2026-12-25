@@ -55,7 +55,11 @@ As of `v4.1.0`, `controller_support = true` heap-corruption (`0xC0000374`) crash
 ## 5. Menu Doesn't Open, Missing `dxgi.dll` or Missing Catalog Names
 
 1. **Ran Inside `.zip`:** Right-click the Release `.zip` -> **Extract All** first; never double-click `Install-Menyoo.cmd` inside Windows Explorer's `.zip` preview.
-2. **Windows Defender / Antivirus Quarantine:** If `menyooStuff\` exists next to `Install-Menyoo.cmd` but `dxgi.dll` vanished, open **Windows Security -> Virus & threat protection -> Protection history -> Restore `dxgi.dll`** (or add a folder exclusion and re-extract).
+2. **Windows Defender / Antivirus Quarantine:** If `menyooStuff\` exists next to `Install-Menyoo.cmd` but `dxgi.dll` vanished, your antivirus most likely removed it. Release binaries are not code-signed yet, and an overlay that loads as `dxgi.dll` and hooks a game looks similar to malware to a heuristic scanner. Work through these in order:
+   - **Verify first:** run `Get-FileHash .\Menyoo-DX12-vX.Y.Z-Windows-x64.zip` and compare it with `SHA256SUMS.txt` on the Releases page. If it differs, delete the file and restore nothing.
+   - **Update Defender** (**Virus & threat protection -> Protection updates**) and extract the `.zip` again; detections are often withdrawn within days.
+   - **Report it:** submit `dxgi.dll` as *incorrectly detected* at <https://www.microsoft.com/wdsi/filesubmission>, with the detection name from Protection history. That fixes it for everyone, not only your PC.
+   - **Restore one file:** if the hash matched and you trust the build, restore only `dxgi.dll` from Protection history. Do not turn antivirus off, exclude whole folders, or run `MpCmdRun -Restore -All` (it also releases real malware).
 3. **Updated Your DX12 Runner:** Auto-updaters often replace or clear `dxgi.dll`. Re-run **`Install-Menyoo.cmd`** after any runner update.
 4. **Check `menyooStuff\menyoo_proxy.log`:**
    - File missing -> `dxgi.dll` is in the wrong folder (must sit next to your Windows DirectX 12 `.exe`, NOT raw game-data files or a `*launcher.exe` GUI wrapper).

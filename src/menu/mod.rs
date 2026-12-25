@@ -30732,6 +30732,9 @@ mod tests {
         //    Reset state first so descriptions are deterministic baseline values.
         s.reset_all_to_vanilla();
         s.cfg.developer_mode = true;
+        // The steps above lazily create the global runtime, which reloads language packs from the
+        // (empty) folder next to the test binary, so load this test's packs again.
+        crate::i18n::init_languages(&dir, "en");
         // Re-collect all BFS-reachable submenus including developer_mode=true.
         let mut all_reachable: Vec<SubmenuId> = vec![SubmenuId::MainMenu];
         let mut rq: std::collections::VecDeque<SubmenuId> = std::collections::VecDeque::new();

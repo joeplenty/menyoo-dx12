@@ -21,6 +21,10 @@ param(
     [string]$ChaosPackDll = "",
     [string]$LauncherExe = "",
     [string]$ServerExe = "",
+    # Thumbprint of an Authenticode code-signing certificate in the Windows certificate store.
+    # When set, every packaged .dll/.exe is signed and timestamped before hashing and zipping.
+    [string]$SignCertThumbprint = "",
+    [string]$TimestampUrl = "http://timestamp.digicert.com",
     [switch]$BuildAllModes,
     [switch]$PackageOnlineStandalone,
     [switch]$OnlineOnly,
@@ -34,6 +38,32 @@ if (-not $OutDir) { $OutDir = Join-Path $RepoRoot "dist" }
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Complete-StagedBinaries([string]$StageDir) {
+    # Signs (optional) all staged binaries, then writes BINARIES.sha256 so the installer and users
+    # can tell a genuine file from a corrupted or modified one.
+    $stageFull = (Resolve-Path -LiteralPath $StageDir).Path.TrimEnd('\', '/')
+    $bins = @(Get-ChildItem -LiteralPath $stageFull -Recurse -File -Force |
+        Where-Object { $_.Extension -match '^\.(dll|exe)$' } | Sort-Object FullName)
+    if ($SignCertThumbprint) {
+        $cert = Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My -CodeSigningCert |
+            Where-Object { $_.Thumbprint -ieq $SignCertThumbprint } | Select-Object -First 1
+        if (-not $cert) { throw "Code-signing certificate not found in the certificate store: $SignCertThumbprint" }
+        foreach ($b in $bins) {
+            $sig = Set-AuthenticodeSignature -LiteralPath $b.FullName -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $TimestampUrl
+            if ($sig.Status -ne 'Valid') { throw "Signing failed for $($b.Name): $($sig.StatusMessage)" }
+        }
+        Write-Host "[Sign] Signed $($bins.Count) binaries as $($cert.Subject)." -ForegroundColor Green
+    } else {
+        Write-Host "[Sign] Binaries are UNSIGNED (pass -SignCertThumbprint). SmartScreen and antivirus trust unsigned files less." -ForegroundColor Yellow
+    }
+    $lines = foreach ($b in $bins) {
+        $rel = $b.FullName.Substring($stageFull.Length).TrimStart('\', '/').Replace('\', '/')
+        "$((Get-FileHash -LiteralPath $b.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $rel"
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $stageFull "BINARIES.sha256"), ((@($lines) -join "`n") + "`n"), $utf8NoBom)
+}
 
 function New-PosixZipFromStage([string]$StageDir, [string]$PkgRootName, [string]$ZipPath) {
     if (Test-Path -LiteralPath $ZipPath) {
@@ -630,6 +660,7 @@ if (Test-Path -LiteralPath "$stage\bins\both\dxgi.dll") {
     throw "Refusing to bundle redundant duplicate bins\both\dxgi.dll (root dxgi.dll is already the combined proxy-dxgi build)."
 }
 
+Complete-StagedBinaries $stage
 $entryCount = New-PosixZipFromStage -StageDir $stage -PkgRootName $pkgName -ZipPath $zipPath
 $szMB = [math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
 Write-Host "Packaged POSIX Release ZIP: $zipPath ($szMB MB, $entryCount entries, 0 backslashes)" -ForegroundColor Green
@@ -720,6 +751,7 @@ QUICK START (SERVER HOSTS):
 Community & support: https://discord.gg/P5yrCNCDFT
 "@ | Set-Content -LiteralPath "$onlineStage\README.txt" -Encoding ASCII
 
+    Complete-StagedBinaries $onlineStage
     $onlineEntries = New-PosixZipFromStage -StageDir $onlineStage -PkgRootName $onlinePkgName -ZipPath $onlineZipPath
     $onlineSzMB = [math]::Round((Get-Item -LiteralPath $onlineZipPath).Length / 1MB, 2)
     Write-Host "Packaged POSIX Online Standalone ZIP: $onlineZipPath ($onlineSzMB MB, $onlineEntries entries, 0 backslashes)" -ForegroundColor Green

@@ -23,6 +23,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "try {" ^
   "  Write-Host 'Downloading update...' -ForegroundColor Cyan;" ^
   "  Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -Headers @{ 'User-Agent' = 'Menyoo-Online-Updater' };" ^
+  "  if ([string]$asset.digest -notmatch '^sha256:[0-9a-fA-F]{64}$') { throw 'GitHub published no SHA-256 for this file, so it cannot be verified.' };" ^
+  "  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine ([string]$asset.digest).Substring(7)) { throw 'SHA-256 mismatch: the download is corrupted or was tampered with. Nothing was changed.' };" ^
   "  Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force;" ^
   "  $inner = Get-ChildItem -LiteralPath $tmp -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'menyoo-online-launcher.exe') } | Select-Object -First 1;" ^
   "  if (-not $inner) { throw 'Extracted archive did not contain menyoo-online-launcher.exe.' };" ^

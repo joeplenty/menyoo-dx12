@@ -74,6 +74,78 @@ function Unblock-MenyooFiles([string]$RootDir) {
     } catch {}
 }
 
+function Get-BinaryChecksumProblems([string]$RootDir) {
+    # Compares the binaries in an extracted Release folder with its BINARIES.sha256 list.
+    # Returns @{ Missing; Changed }; both are empty when the folder has no list (source checkout, older Release).
+    $missing = @()
+    $changed = @()
+    $listPath = Join-Path $RootDir "BINARIES.sha256"
+    if (Test-Path -LiteralPath $listPath -PathType Leaf) {
+        foreach ($line in @(Get-Content -LiteralPath $listPath)) {
+            if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') { continue }
+            $want = $Matches[1]
+            $rel  = $Matches[2].Trim()
+            $path = Join-Path $RootDir $rel
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $missing += $rel; continue }
+            $have = ""
+            try { $have = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash } catch {}
+            if ($have -ine $want) { $changed += $rel }
+        }
+    }
+    return [PSCustomObject]@{ Missing = $missing; Changed = $changed }
+}
+
+function Assert-ReleaseBinariesUnmodified([string]$RootDir) {
+    $p = Get-BinaryChecksumProblems $RootDir
+    if ($p.Changed.Count -gt 0) {
+        throw "These files do not match BINARIES.sha256 (corrupted, modified, or locked by antivirus): $($p.Changed -join ', '). Nothing was installed. Delete this folder and extract a fresh Release .zip from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+    }
+    if ($p.Missing.Count -gt 0) {
+        Write-Host "  [!] Missing from this Release folder: $($p.Missing -join ', ')" -ForegroundColor Yellow
+        Write-Host "      Antivirus may have quarantined them. See docs\TROUBLESHOOTING.md section 5." -ForegroundColor Yellow
+    }
+}
+
+function Get-DefenderDetectionNames([string]$RootDir) {
+    # Read-only: names of recent Microsoft Defender detections for files under $RootDir.
+    # Returns nothing when Defender is not in use or its history cannot be read.
+    try {
+        $names = @{}
+        foreach ($t in @(Get-MpThreat -ErrorAction Stop)) { $names["$($t.ThreatID)"] = "$($t.ThreatName)" }
+        return @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
+            @($_.Resources | Where-Object { "$_".IndexOf($RootDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+        } | ForEach-Object {
+            $id = "$($_.ThreatID)"
+            if ($names[$id]) { $names[$id] } else { "ThreatID $id" }
+        } | Select-Object -Unique)
+    } catch { return @() }
+}
+
+function Assert-DownloadMatchesRelease($Release, $Asset, [string]$ZipFile) {
+    # Verifies a downloaded Release .zip against GitHub's own asset digest, or SHA256SUMS.txt if absent.
+    $want = ""
+    if ("$($Asset.digest)" -match '^sha256:([0-9a-fA-F]{64})$') {
+        $want = $Matches[1]
+    } else {
+        $sums = @($Release.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1)
+        if ($sums.Count -gt 0 -and (Test-OfficialMenyooReleaseUrl "$($sums[0].browser_download_url)")) {
+            $wc = New-Object System.Net.WebClient
+            try {
+                $wc.Headers.Add("User-Agent", "Menyoo-DX12-Updater")
+                $text = $wc.DownloadString("$($sums[0].browser_download_url)")
+            } finally { $wc.Dispose() }
+            if ($text -match ('(?m)^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape("$($Asset.name)") + '\s*$')) { $want = $Matches[1] }
+        }
+    }
+    if (-not $want) {
+        throw "No published SHA-256 was found for '$($Asset.name)', so the download cannot be verified. Download it manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+    }
+    $have = (Get-FileHash -LiteralPath $ZipFile -Algorithm SHA256).Hash
+    if ($have -ine $want) {
+        throw "SHA-256 mismatch for '$($Asset.name)' (expected $want, got $have). The download is corrupted or was tampered with; nothing was installed."
+    }
+}
+
 function Copy-FileSafeHotSwap([string]$SrcPath, [string]$DstPath, [string]$TargetDir = "") {
     if (-not $SrcPath -or (-not $DstPath)) { return $false }
     $destDir = if ($TargetDir) { $TargetDir } else { Split-Path -Parent $DstPath }
@@ -383,20 +455,30 @@ function Throw-MissingDxgiDiagnosis {
     if ($hasExtractedReleaseMarkers) {
         Write-Host ""
         Write-Host "  ==========================================================================" -ForegroundColor Red
-        Write-Host "   [!] Windows Defender / your antivirus quarantined 'dxgi.dll' after extracting!" -ForegroundColor Red
+        Write-Host "   [!] 'dxgi.dll' is missing -- most likely quarantined by your antivirus." -ForegroundColor Red
         Write-Host "  ==========================================================================" -ForegroundColor Red
         Write-Host "   Your extracted Release folder has menyooStuff\ / Uninstall-Menyoo.cmd, so" -ForegroundColor White
-        Write-Host "   you downloaded the right .zip -- but your antivirus removed 'dxgi.dll'." -ForegroundColor White
+        Write-Host "   you downloaded the right .zip, but 'dxgi.dll' is no longer in it." -ForegroundColor White
+        $detections = @(Get-DefenderDetectionNames $RepoRoot)
+        if ($detections.Count -gt 0) {
+            Write-Host "   Microsoft Defender reported: $($detections -join ', ')" -ForegroundColor White
+        }
         Write-Host ""
-        Write-Host "   Fix in 3 quick steps:" -ForegroundColor Yellow
-        Write-Host "     1. Open Windows Security -> Virus & threat protection -> Protection history" -ForegroundColor Cyan
-        Write-Host "     2. Find the blocked 'dxgi.dll' entry -> click Actions -> Restore" -ForegroundColor Cyan
-        Write-Host "     3. Or add a folder exclusion for '$RepoRoot' and re-extract the .zip" -ForegroundColor Cyan
+        Write-Host "   What to do:" -ForegroundColor Yellow
+        Write-Host "     1. Check the .zip you downloaded against SHA256SUMS.txt on the Releases page:" -ForegroundColor Cyan
+        Write-Host "          Get-FileHash <path to the .zip>" -ForegroundColor Cyan
+        Write-Host "        If the hash differs, delete the .zip. Do NOT restore anything." -ForegroundColor Cyan
+        Write-Host "     2. Update Defender (Windows Security -> Virus & threat protection ->" -ForegroundColor Cyan
+        Write-Host "        Protection updates), then extract the .zip again." -ForegroundColor Cyan
+        Write-Host "     3. Still blocked? Report the false positive to Microsoft so it is fixed for" -ForegroundColor Cyan
+        Write-Host "        everyone: https://www.microsoft.com/wdsi/filesubmission" -ForegroundColor Cyan
+        Write-Host "     4. If the hash matched and you trust this build, restore only 'dxgi.dll' from" -ForegroundColor Cyan
+        Write-Host "        Protection history. Do not turn antivirus off or exclude whole folders." -ForegroundColor Cyan
         Write-Host ""
         Write-Host "   You can also grab the latest release anytime from:" -ForegroundColor Gray
         Write-Host "     -> $releasesUrl" -ForegroundColor Cyan
         Write-Host ""
-        throw "Windows Defender / your antivirus quarantined 'dxgi.dll' in '$RepoRoot'! Open Windows Security -> Virus & threat protection -> Protection history -> Restore 'dxgi.dll' (or add a folder exclusion and re-extract the Release .zip from $releasesUrl)."
+        throw "'dxgi.dll' is missing from '$RepoRoot' (most likely quarantined by antivirus). Follow the steps above, or see docs\TROUBLESHOOTING.md section 5."
     }
 
     Write-Host ""
@@ -2246,7 +2328,8 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     }
     $Dir = (Resolve-Path -LiteralPath $Dir).Path
 
-    # Clear Windows Mark-of-the-Web (Zone.Identifier) on downloaded Release binaries so SmartScreen/LoadLibrary never blocks dxgi.dll.
+    # Refuse corrupted or modified Release binaries BEFORE clearing their Mark-of-the-Web (Zone.Identifier).
+    Assert-ReleaseBinariesUnmodified $RepoRoot
     Unblock-MenyooFiles $RepoRoot
 
     # Hard guard: NEVER silently install dxgi.dll into a raw game-data folder (MicrosoftGame.Config / *.rpf with no Windows DX12 .exe).
@@ -4156,6 +4239,8 @@ function Test-ExtractedMenyooPackageIntegrity([string]$PkgRoot) {
 
 function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [string]$ReleaseTag) {
     # Updates an extracted Release installer folder while preserving 100% of user data inside menyooStuff\.
+    # Drop the old checksum list first: an interrupted update must not leave it describing new binaries.
+    Remove-Item -LiteralPath (Join-Path $DestRoot "BINARIES.sha256") -Force -ErrorAction SilentlyContinue
     foreach ($fName in @("dxgi.dll", "menyoo-preview.exe", "Install-Menyoo.cmd", "Uninstall-Menyoo.cmd", "Update-Menyoo.cmd", "README.md", "README.txt", "CHANGELOG.md", "LICENSE")) {
         $srcF = Join-Path $PkgRoot $fName
         if (Test-Path -LiteralPath $srcF -PathType Leaf) {
@@ -4178,6 +4263,10 @@ function Sync-ExtractedPackageIntoDir([string]$PkgRoot, [string]$DestRoot, [stri
     $destStuff = Join-Path $DestRoot "menyooStuff"
     Stage-StuffDir $destStuff $PkgRoot -SkipSeedUserConfig
     Write-MenyooVersionFile $destStuff $ReleaseTag
+    $srcList = Join-Path $PkgRoot "BINARIES.sha256"
+    if (Test-Path -LiteralPath $srcList -PathType Leaf) {
+        Copy-Item -LiteralPath $srcList -Destination (Join-Path $DestRoot "BINARIES.sha256") -Force
+    }
     Unblock-MenyooFiles $DestRoot
     Write-Host "[Update] Updated extracted Menyoo DX12 folder to ${ReleaseTag}: $DestRoot" -ForegroundColor Green
 }
@@ -4387,6 +4476,9 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
             throw "Downloaded archive '$assetName' is missing or truncated. Please try again."
         }
 
+        Assert-DownloadMatchesRelease $release $asset[0] $zipFile
+        Write-Host "  [Verify] SHA-256 matches the published release." -ForegroundColor Green
+
         Write-Host "  [Extract] Extracting $assetName..." -ForegroundColor Cyan
         Add-Type -AssemblyName System.IO.Compression
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -4400,6 +4492,7 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
         if (-not $integrity.Ok) {
             throw "Integrity check failed on extracted update ('$assetName'): $($integrity.Reason). Antivirus may have quarantined dxgi.dll or the download was incomplete."
         }
+        Assert-ReleaseBinariesUnmodified $pkgRoot
         Write-Host "  [Verify] Integrity verified (dxgi.dll $([math]::Round($integrity.DllSize / 1MB, 2)) MB + $($integrity.Anchor) present)." -ForegroundColor Green
 
         if ($isRunnerSelfMode -and $resolvedTarget) {

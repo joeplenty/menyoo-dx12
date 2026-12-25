@@ -2,6 +2,17 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [Unreleased]
+
+### Antivirus False Positives & Release Integrity
+- **No more writable + executable memory of our own:** Hook stubs and trampolines are written to read/write pages and switched to read/execute before use, instead of living in permanently RWX pages.
+- **No hidden `curl.exe`:** The Online Launcher checks for updates through the Windows HTTP API instead of starting a hidden helper process.
+- **Verified updates:** `Update-Menyoo.cmd` and `Update-Menyoo-Online.cmd` now check the download's SHA-256 against the published release before extracting it, and the installer refuses binaries that do not match the new `BINARIES.sha256` list.
+- **Code-signing support:** `package-release.ps1 -SignCertThumbprint <thumbprint>` signs and timestamps every packaged `.dll` / `.exe`.
+- **Safer quarantine help:** The installer shows Defender's detection name and explains how to verify, report and restore a single file; it no longer suggests excluding a folder.
+
+---
+
 ## [4.3.2] - 2026-12-18
 
 ### Installer & Uninstall
