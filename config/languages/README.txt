@@ -8,12 +8,13 @@ HOW TO SWITCH LANGUAGES:
 - Your choice is saved automatically in menyooStuff\menyooConfig.ini (`[ui] language`).
 - Press Ctrl + F7 at any time to hot-reload edited or newly added language packs.
 
-INCLUDED LANGUAGE PACKS (10 LANGUAGES TOTAL):
+INCLUDED LANGUAGE PACKS (11 LANGUAGES TOTAL):
 - en-US.json  -> English Complete Master Template (leave untouched for 0.00 ms built-in English)
 - de-DE.json  -> Deutsch
 - es-ES.json  -> Español
 - fr-FR.json  -> Français
 - it-IT.json  -> Italiano
+- ko-KR.json  -> 한국어
 - pt-BR.json  -> Português (BR)
 - ru-RU.json  -> Русский (RU)
 - tr-TR.json  -> Türkçe
