@@ -36,6 +36,10 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use super::menu::BRIDGE;
 use super::trainer::{self, RvaTable};
 
+#[path = "family.rs"]
+mod family;
+pub use family::{family_status_text, request_family_total, set_family_total_target};
+
 /// Bitmask flags for continuous per-frame / periodic main-thread trainer loops.
 pub const LOOP_PLAYER_GOD: u64 = 1 << 0;
 pub const LOOP_NEVER_WANTED: u64 = 1 << 1;
@@ -993,7 +997,7 @@ pub enum MainThreadCmd {
     SetUnlockCashCaps(bool),
     /// v3.3.2 (`#39`): Sets a custom Story Mode cash cap (`$1,000..=$250,000,000`) across all 4 cap layers.
     SetCustomCashCap(i64),
-    /// v3.3.4 (`#39`): Sets a dedicated Phone Savings (`0x54A4FBDB`) cap override (`0` = follow `SetCustomCashCap`).
+    /// Set the account-wide Phone Savings limit (0 restores story progression).
     SetCustomSavingsCap(i64),
     /// v3.1.3 Community: 1-click Become Nearest NPC (resolves live nearest NPC model hash64 & swaps player ped!).
     BecomeNearestNpc,
@@ -5010,9 +5014,7 @@ pub(crate) fn compute_master_cash_override_budget(cash_target: i64, savings_targ
 }
 /// Active custom/unlocked cash cap target (`$1,000..=$25,000,000`, default `$25M` per leaf slot).
 static CASH_CAP_TARGET_I64: AtomicI64 = AtomicI64::new(CASH_CAP_UNLOCKED_I64);
-/// Optional dedicated Phone Savings (`0x54A4FBDB`) cap override (`0` = follow `CASH_CAP_TARGET_I64`).
-static SAVINGS_CAP_TARGET_I64: AtomicI64 = AtomicI64::new(0);
-/// Persisted flag (`menyooConfig.ini` `[gameplay] keep_custom_cash_caps`): auto-apply custom Cash/Savings caps on boot.
+/// Apply the regular cash caps on boot. Phone Savings has a separate target.
 static KEEP_CUSTOM_CASH_CAPS_ON_BOOT: AtomicBool = AtomicBool::new(false);
 /// Exact verified `CURRENCY_CASH` leaf slot hashes belonging to Phone Savings (`0x54A4FBDB`):
 /// Ch1 `$5K` (`0x937A1270`), Ch2 `+$95K` (`0x788D0627`), Ch3 `+$400K` (`0xA4373F43`),
@@ -5160,29 +5162,7 @@ pub fn set_cash_cap_target(cap: i64) {
     );
 }
 
-/// Returns the optional dedicated Phone Savings cap target (`0` = follow `cash_cap_target()`).
-#[inline]
-pub fn savings_cap_target() -> i64 {
-    let v = SAVINGS_CAP_TARGET_I64.load(Ordering::Relaxed);
-    if v <= 0 {
-        0
-    } else {
-        v.clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_CAP_UNLOCKED_I64)
-    }
-}
-
-/// Sets the optional dedicated Phone Savings cap target (`0` = follow `cash_cap_target()`, or `$1,000..=$250M`).
-#[inline]
-pub fn set_savings_cap_target(cap: i64) {
-    let norm = if cap <= 0 {
-        0
-    } else {
-        cap.clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_CAP_UNLOCKED_I64)
-    };
-    SAVINGS_CAP_TARGET_I64.store(norm, Ordering::Relaxed);
-}
-
-/// Controls whether configured custom Cash / Phone Savings caps auto-apply on boot (`menyooConfig.ini`).
+/// Controls whether non-family cash caps auto-apply on boot.
 #[inline]
 pub fn set_keep_custom_cash_caps(enable: bool) {
     KEEP_CUSTOM_CASH_CAPS_ON_BOOT.store(enable, Ordering::Relaxed);
@@ -12141,6 +12121,7 @@ extern "system" fn menyoo_main_tick_trampoline() {
         || ONE_HIT_KILL_ACTIVE.load(Ordering::Relaxed)
         || WEP_DMG_OVERRIDE_WAS_ACTIVE.load(Ordering::Relaxed)
         || HAS_PENDING_BAG_GUID.load(Ordering::Relaxed)
+        || family::due(tick)
         || (CASH_CAPS_AUTO_UNLOCKED.load(Ordering::Relaxed) && tick % 120 == 0)
         || (KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Relaxed)
             && !CASH_EARLY_BOOT_CATALOG_APPLIED.load(Ordering::Relaxed)
@@ -18861,6 +18842,9 @@ fn step_extra_powers_and_photo_freeze(
             let _ = ensure_cash_caps_raised(base, rvas, &invs);
         }
     }
+    if family::due(tick) {
+        family::step(base, rvas, tick);
+    }
     if PENDING_WEP_REMOVE_RETRY_TICKS.load(Ordering::Relaxed) > 0 {
         step_pending_weapon_remove_retry(base, rvas);
     }
@@ -20691,6 +20675,7 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
         }
         MainThreadCmd::RefreshCashBalances => {
             refresh_cash_balances(base, rvas);
+            family::refresh_story(base, rvas);
         }
         MainThreadCmd::SetPedWardrobeSeed(seed) => {
             apply_ped_wardrobe_seed(base, rvas, seed);
@@ -21966,13 +21951,7 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
                 CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
                 let invs = collect_cash_cap_inventories(base, rvas);
                 if !invs.is_empty() {
-                    let _ = ensure_cash_caps_set_to_ex(
-                        base,
-                        rvas,
-                        &invs,
-                        cash_cap_target(),
-                        savings_cap_target(),
-                    );
+                    let _ = ensure_cash_caps_set_to_ex(base, rvas, &invs, cash_cap_target());
                 }
             } else {
                 restore_cash_caps_vanilla_safe(base, rvas);
@@ -21984,29 +21963,11 @@ fn run_cmd_on_main_thread(base: u64, rvas: &RvaTable, cmd: MainThreadCmd) {
             CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
             let invs = collect_cash_cap_inventories(base, rvas);
             if !invs.is_empty() {
-                let _ = ensure_cash_caps_set_to_ex(
-                    base,
-                    rvas,
-                    &invs,
-                    clamped,
-                    savings_cap_target(),
-                );
+                let _ = ensure_cash_caps_set_to_ex(base, rvas, &invs, clamped);
             }
         }
         MainThreadCmd::SetCustomSavingsCap(cap) => {
-            set_savings_cap_target(cap);
-            let eff_sav = savings_cap_target();
-            CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
-            let invs = collect_cash_cap_inventories(base, rvas);
-            if !invs.is_empty() {
-                let _ = ensure_cash_caps_set_to_ex(
-                    base,
-                    rvas,
-                    &invs,
-                    cash_cap_target(),
-                    eff_sav,
-                );
-            }
+            let _ = request_family_total(cap);
         }
         MainThreadCmd::BecomeNearestNpc => {
             apply_become_nearest_npc(base, rvas);
@@ -34205,6 +34166,22 @@ pub(crate) fn is_non_npc_live_inv_id(inv_id: u32) -> bool {
 /// `fn_inv_lookup_slot_chain`) to append every Checking, Family Savings, Pocket, and Safe leaf hash
 /// (including wildcard-backed leaves) into `cash_leaves` so Cap #3 & Repair never skip a container!
 fn expand_cash_leaves_from_slot_defs(base: u64, rvas: &RvaTable, cash_leaves: &mut Vec<u32>) {
+    collect_slot_leaves(
+        base,
+        rvas,
+        cash_leaves,
+        &[
+            rvas.cash_pocket_slot,
+            rvas.cash_wallet_slot,
+            rvas.cash_atm_alt_slot,
+            rvas.cash_safe_slot,
+            rvas.cash_holding_slot,
+            rvas.cash_bank_slot,
+        ],
+    );
+}
+
+fn collect_slot_leaves(base: u64, rvas: &RvaTable, cash_leaves: &mut Vec<u32>, all_defs: &[u32]) {
     if base <= 0x10000 || rvas.fn_inv_lookup_slot_def == 0 || rvas.fn_inv_lookup_slot_chain == 0 {
         return;
     }
@@ -34212,16 +34189,8 @@ fn expand_cash_leaves_from_slot_defs(base: u64, rvas: &RvaTable, cash_leaves: &m
         unsafe { std::mem::transmute((base + rvas.fn_inv_lookup_slot_def) as usize) };
     let lookup_chain: extern "system" fn(u32) -> u64 =
         unsafe { std::mem::transmute((base + rvas.fn_inv_lookup_slot_chain) as usize) };
-    let all_defs = [
-        rvas.cash_pocket_slot,
-        rvas.cash_wallet_slot,
-        rvas.cash_atm_alt_slot,
-        rvas.cash_safe_slot,
-        rvas.cash_holding_slot,
-        rvas.cash_bank_slot,
-    ];
     let mut reader = trainer::FastSafeReader::new();
-    for &def_hash in &all_defs {
+    for &def_hash in all_defs {
         if def_hash == 0 {
             continue;
         }
@@ -34323,9 +34292,8 @@ const SLOTID_CURRENCY_CASH_CONTAINER: u32 = 0x58dd_14da;
 const BANK_CHECKING_TIER1_ITEM: u32 = 0x2645_7c8e;
 /// Verified Tier-1 Story Savings capacity child item (`0xcfefdcf1`, `$5,000` leaf `0x937a1270`).
 const BANK_SAVINGS_TIER1_ITEMS: [u32; 1] = [0xcfef_dcf1];
-/// Legacy alternate/duplicate bank tier-1 items detected & losslessly merged ONLY by `Repair BuckMe Accounts`.
+/// Legacy Checking container handled by Repair BuckMe Accounts.
 const LEGACY_DUP_CHECKING_ITEM: u32 = 0xd087_f6e2;
-const LEGACY_DUP_SAVINGS_ITEM: u32 = 0x2a94_93cc;
 
 /// Pure `v4.1.1` (RE-1A): Preserves ALL existing `CUnlockManager` flag bits (`0x01`/`0x08`/`0x10`/`0x80`)
 /// instead of raw `0x06` overwrite!
@@ -34482,59 +34450,69 @@ pub(crate) fn compute_exact_master_cash_override_budget(
     Some(sum.clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_MASTER_OVERRIDE_MAX_I64))
 }
 
-fn compute_inv_exact_master_cash_budget(
+// An inventory can contain story tiers that differ from the base catalog.
+// Read a consistent set of finite amounts for both the master and manual UI.
+fn read_inv_cash_limits(
     inv: u64,
     currency_cash_hash: u32,
     cash_target: i64,
-    savings_target: i64,
-    extra_leaves: usize,
-) -> Option<i64> {
+) -> Option<(i64, [i64; 5])> {
     if inv <= 0x10000 || currency_cash_hash == 0 {
         return None;
     }
     let mut reader = trainer::FastSafeReader::new();
-    let mut leaves: Vec<u32> = Vec::new();
-    if let (Some(groups), Some(table)) = (
-        reader.read::<u32>((inv + 0x178) as usize),
-        reader.read::<u64>((inv + 0x180) as usize),
-    ) && groups > 0
-        && groups <= 4096
-        && table > 0x10000
-    {
-        for g in 0..u64::from(groups) {
-            let g_addr = table + g * 0x190;
-            let Some(ctrl) = reader.read::<[u8; 16]>(g_addr as usize) else {
-                break;
-            };
-            for (s, &c) in ctrl.iter().enumerate() {
-                if (c & 0x80) != 0 {
+    let groups = reader.read::<u32>((inv + 0x178) as usize)?;
+    let table = reader.read::<u64>((inv + 0x180) as usize)?;
+    if !(1..=4096).contains(&groups) || table <= 0x10000 {
+        return None;
+    }
+    let mut sum = 0i64;
+    let mut family = [0i64; 5];
+    for g in 0..u64::from(groups) {
+        let group = table.checked_add(g * 0x190)?;
+        let ctrl = reader.read::<[u8; 16]>(group as usize)?;
+        for (s, &c) in ctrl.iter().enumerate() {
+            if (c & 0x80) != 0 {
+                continue;
+            }
+            let slot = group.checked_add(0x10 + (s as u64) * 0x18)?;
+            if reader.read::<u32>(slot as usize)? != currency_cash_hash {
+                continue;
+            }
+            let entries = reader.read::<u64>(slot.checked_add(0x08)? as usize)?;
+            let count = reader.read::<u16>(slot.checked_add(0x10)? as usize)?;
+            if entries <= 0x10000 || !(1..=256).contains(&count) {
+                return None;
+            }
+            for k in 0..u64::from(count) {
+                let hash = reader.read::<u32>(entries.checked_add(k * 0x20 + 0x10)? as usize)?;
+                let live = reader.read::<i64>(entries.checked_add(k * 0x20 + 0x18)? as usize)?;
+                if live == -1 {
                     continue;
                 }
-                let slot_addr = g_addr + 0x10 + (s as u64) * 0x18;
-                if reader.read::<u32>(slot_addr as usize) != Some(currency_cash_hash) {
-                    continue;
+                if !(0..=CASH_CAP_UNLOCKED_I64).contains(&live) {
+                    return None;
                 }
-                if let (Some(entries), Some(count)) = (
-                    reader.read::<u64>((slot_addr + 0x08) as usize),
-                    reader.read::<u16>((slot_addr + 0x10) as usize),
-                ) && entries > 0x10000
+                let floor = if let Some(i) = SAVINGS_CASH_LEAF_SLOTS.iter().position(|&h| h == hash)
                 {
-                    for k in 0..u64::from(count.min(256)) {
-                        let lh = reader
-                            .read::<u32>((entries + k * 0x20 + 0x10) as usize)
-                            .unwrap_or(0);
-                        leaves.push(lh);
-                    }
-                }
+                    family[i] = family[i].max(live);
+                    live
+                } else if is_known_finite_cash_leaf(hash) {
+                    live.max(cash_target)
+                } else {
+                    live
+                };
+                sum = sum.checked_add(floor)?;
             }
         }
     }
-    compute_exact_master_cash_override_budget_tier_safe(
-        &leaves,
-        cash_target,
-        savings_target,
-        extra_leaves,
-    )
+    (1..=CASH_MASTER_OVERRIDE_MAX_I64)
+        .contains(&sum)
+        .then_some((sum, family))
+}
+
+fn compute_inv_exact_master_cash_budget(inv: u64, hash: u32, cash_target: i64) -> Option<i64> {
+    read_inv_cash_limits(inv, hash, cash_target).map(|v| v.0)
 }
 
 fn query_inv_currency_balance(base: u64, rvas: &RvaTable, inv: u64, slot_hash: u32) -> i64 {
@@ -35229,8 +35207,15 @@ fn scan_and_dedupe_bank_containers(
         .collect();
     let dup_checking =
         plan_cross_parent_bank_container_removals_with_cash(&checking_entries, inner_root_found);
-    let dup_savings =
+    // A populated savings container can represent story progression. Never
+    // remove it just because another container has more children.
+    let mut dup_savings =
         plan_cross_parent_bank_container_removals_with_cash(&savings_entries, inner_root_found);
+    dup_savings.retain(|id| {
+        savings_entries.iter().any(|(guid, _, children, cash, owned)| {
+            guid == id && *owned && *children == 0 && *cash == 0
+        })
+    });
     if (!dup_checking.is_empty() || !dup_savings.is_empty())
         && rvas.fn_inv_remove_item_by_guid != 0
     {
@@ -35417,10 +35402,12 @@ fn step_buckme_async_bootstrap(base: u64, rvas: &RvaTable, tick: u64) {
     } else {
         1
     };
-    let live_cap_any = if chk_cap != 0 { chk_cap } else { sav_cap };
-    let has_guid = scan.kept_checking_guid.is_some() || scan.kept_savings_guid.is_some();
+    // A ready checking account says nothing about a pending savings account.
+    let both_ready = chk_cap != 0 && sav_cap != 0;
+    let has_guid = (chk_cap != 0 || scan.kept_checking_guid.is_some())
+        && (sav_cap != 0 || scan.kept_savings_guid.is_some());
     let (next_stage, submit_tier1, finish_and_credit) =
-        advance_buckme_bootstrap_stage(stage, has_guid, live_cap_any, ticks_waited);
+        advance_buckme_bootstrap_stage(stage, has_guid, i64::from(both_ready), ticks_waited);
 
     if submit_tier1 {
         if chk_cap == 0
@@ -35514,7 +35501,6 @@ fn apply_unlock_bank_and_workshops(base: u64, rvas: &RvaTable) {
 
     if is_cash_caps_unlock_active() && !invs.is_empty() {
         let cash_t = cash_cap_target();
-        let sav_t = savings_cap_target();
         for &inv in &invs {
             if !is_primary_protagonist_bank_inv(inv, primary_inv) {
                 continue;
@@ -35523,8 +35509,6 @@ fn apply_unlock_bank_and_workshops(base: u64, rvas: &RvaTable) {
                 inv,
                 rvas.currency_cash_hash,
                 cash_t,
-                sav_t,
-                2,
             ) {
                 let _ = set_cap2_inv_master_override_table(inv, rvas.currency_cash_hash, master_budget);
             }
@@ -36103,6 +36087,7 @@ pub(crate) fn target_cash_slot_for_account(rvas: &RvaTable, account: u8) -> u32 
 /// Pure selector (`v3.3.4`): routes dedicated Phone Savings leaf slots (`SAVINGS_CASH_LEAF_SLOTS`)
 /// to `savings_target` when configured (`> 0`), otherwise follows `cash_target`!
 #[inline]
+#[cfg(test)]
 pub(crate) fn target_cap_for_cash_leaf(leaf_slot_hash: u32, cash_target: i64, savings_target: i64) -> i64 {
     if savings_target > 0 && SAVINGS_CASH_LEAF_SLOTS.contains(&leaf_slot_hash) {
         savings_target
@@ -36134,6 +36119,7 @@ pub(crate) fn target_cap_for_cash_leaf_tier_safe(
 }
 
 /// Tier-safe variant of `compute_exact_master_cash_override_budget` matching `target_cap_for_cash_leaf_tier_safe`.
+#[cfg(test)]
 pub(crate) fn compute_exact_master_cash_override_budget_tier_safe(
     leaf_hashes: &[u32],
     cash_target: i64,
@@ -36191,6 +36177,7 @@ pub(crate) fn plan_savings_tier_deposits(
 /// vanilla tier cap (`$5k / $95k / $400k / $500k / $1M`), spills the excess into subsequent unlocked
 /// Savings tiers that have headroom, and returns `(updated_tier_qtys, leftover_to_pocket_cash)`
 /// with `$0` lost!
+#[cfg(test)]
 pub(crate) fn plan_savings_tier_rebalance(stacks: &[(u32, i64)]) -> (Vec<(usize, i64)>, i64) {
     let mut qtys: Vec<i64> = stacks.iter().map(|&(_, q)| q.max(0)).collect();
     let caps: Vec<i64> = stacks
@@ -36406,7 +36393,7 @@ pub(crate) fn repair_target_for_cash_leaf(
     savings_target: i64,
 ) -> i64 {
     if caps_unlocked {
-        target_cap_for_cash_leaf(leaf_hash, cash_target, savings_target)
+        target_cap_for_cash_leaf_tier_safe(leaf_hash, cash_target, savings_target)
             .clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_CAP_UNLOCKED_I64)
     } else {
         vanilla_cash_leaf_cap(leaf_hash)
@@ -36475,14 +36462,10 @@ fn apply_repair_overflowed_cash_caps(base: u64, rvas: &RvaTable) -> u32 {
     if cur_tgt > CASH_CAP_UNLOCKED_I64 {
         CASH_CAP_TARGET_I64.store(CASH_CAP_UNLOCKED_I64, Ordering::Relaxed);
     }
-    let sav_tgt = SAVINGS_CAP_TARGET_I64.load(Ordering::Relaxed);
-    if sav_tgt > CASH_CAP_UNLOCKED_I64 {
-        SAVINGS_CAP_TARGET_I64.store(CASH_CAP_UNLOCKED_I64, Ordering::Relaxed);
-    }
-
     let caps_unlocked = is_cash_caps_unlock_active();
     let cash_t = cash_cap_target();
-    let sav_t = savings_cap_target();
+    // The family account is never repaired to a per-slot cash target.
+    let sav_t = 0;
     let invs = collect_cash_cap_inventories(base, rvas);
     let primary_inv = invs.first().copied().unwrap_or(0);
     let mut fixed = 0u32;
@@ -36498,8 +36481,6 @@ fn apply_repair_overflowed_cash_caps(base: u64, rvas: &RvaTable) -> u32 {
             inv,
             rvas.currency_cash_hash,
             cash_t,
-            sav_t,
-            0,
         );
         let repair_to = if caps_unlocked {
             exact_budget.unwrap_or_else(|| compute_master_cash_override_budget(cash_t, sav_t))
@@ -36823,9 +36804,9 @@ fn apply_repair_overflowed_cash_caps(base: u64, rvas: &RvaTable) -> u32 {
     }
     // 6. Post-Tier-1 sync: if `Unlock Cash Caps` is ON (or Tier-1 container grants fired
     //    `CapOverrideObserver`), re-raise/re-rescue `inv+0x178/+0x180` & Cap #3 cleanly so no
-    //    newly granted Checking or Family Savings leaf stays stranded at `$15K` or `$0K`!
+    //    newly granted Checking leaf stays stranded at a zero limit.
     if caps_unlocked {
-        fixed = fixed.saturating_add(ensure_cash_caps_set_to_ex(base, rvas, &invs, cash_t, sav_t));
+        fixed = fixed.saturating_add(ensure_cash_caps_set_to_ex(base, rvas, &invs, cash_t));
     } else if granted_any_tier1 {
         for &inv in &invs {
             if let (Some(groups), Some(table)) = (
@@ -36914,16 +36895,9 @@ fn apply_repair_overflowed_cash_caps(base: u64, rvas: &RvaTable) -> u32 {
     fixed
 }
 
-/// Explicit-click `Repair BuckMe Accounts` (`v4.3.2`):
-/// 1. Scans each primary Story protagonist inventory (`0xc000_0002` / `0xc000_0003`) for legacy
-///    duplicate Checking (`0xd087_f6e2`) / Savings (`0x2a94_93cc`) tier containers alongside real
-///    Story Checking (`0x2645_7c8e`) / Savings (`0xcfef_dcf1`) containers, removing duplicate
-///    containers and crediting every single dollar of their child cash stacks losslessly to Pocket!
-/// 2. Rebalances any over-cap Savings tier stacks (`0x937A1270`..`0x3AFC3978`) down to their exact
-///    vanilla tier caps (`$5k / $95k / $400k / $500k / $1M`), spilling excess into subsequent
-///    unlocked Savings tiers and crediting any remaining surplus to Pocket (`$0` lost!).
-/// 3. Restores static vanilla Savings tier caps (when no explicit custom Savings Cap is set),
-///    runs `apply_repair_overflowed_cash_caps`, and publishes Phone Banking UI balances cleanly!
+/// Repair legacy Checking duplicates and malformed cash limits. Savings
+/// containers can represent new story tiers. Do not remove them or move
+/// deposits to Pocket based on the static chapter table.
 fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
     if base <= 0x10000 || rvas.currency_cash_hash == 0 {
         return 0;
@@ -36954,13 +36928,10 @@ fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
         if !is_primary_protagonist_bank_inv(inv, primary_inv) {
             continue;
         }
-        // 1. Detect legacy duplicate Checking/Savings tier containers (`0xd087_f6e2`, `0x2a94_93cc`)
-        //    when the real Story container (`0x2645_7c8e`, `0xcfef_dcf1`) is also present.
+        // Repair Checking only where its real story container is present.
         let mut reader = trainer::FastSafeReader::new();
         let mut has_real_chk = false;
-        let mut has_real_sav = false;
         let mut dup_chk_containers: Vec<(u64, [u64; 2])> = Vec::new();
-        let mut dup_sav_containers: Vec<(u64, [u64; 2])> = Vec::new();
         let mut all_cash_nodes: Vec<(u64, [u64; 2], i64)> = Vec::new();
         if let Some(inner) = reader.read::<u64>((inv + 0x10) as usize).filter(|&p| p > 0x10000)
             && let (Some(groups), Some(table)) = (
@@ -37000,20 +36971,11 @@ fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
                         if h1 == BANK_CHECKING_TIER1_ITEM || h2 == BANK_CHECKING_TIER1_ITEM {
                             has_real_chk = true;
                         }
-                        if h1 == BANK_SAVINGS_TIER1_ITEMS[0] || h2 == BANK_SAVINGS_TIER1_ITEMS[0] {
-                            has_real_sav = true;
-                        }
                         if (h1 == LEGACY_DUP_CHECKING_ITEM || h2 == LEGACY_DUP_CHECKING_ITEM)
                             && (guid[0] != 0 || guid[1] != 0)
                             && !dup_chk_containers.iter().any(|&(p, _)| p == item_ptr)
                         {
                             dup_chk_containers.push((item_ptr, guid));
-                        }
-                        if (h1 == LEGACY_DUP_SAVINGS_ITEM || h2 == LEGACY_DUP_SAVINGS_ITEM)
-                            && (guid[0] != 0 || guid[1] != 0)
-                            && !dup_sav_containers.iter().any(|&(p, _)| p == item_ptr)
-                        {
-                            dup_sav_containers.push((item_ptr, guid));
                         }
                         if (h1 == rvas.currency_cash_hash || h2 == rvas.currency_cash_hash)
                             && !all_cash_nodes.iter().any(|&(p, _, _)| p == item_ptr)
@@ -37027,9 +36989,6 @@ fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
             let mut to_remove_containers: Vec<(u64, [u64; 2])> = Vec::new();
             if has_real_chk {
                 to_remove_containers.extend(dup_chk_containers);
-            }
-            if has_real_sav {
-                to_remove_containers.extend(dup_sav_containers);
             }
             if let Some(rem_guid) = rem_guid_opt
                 && !to_remove_containers.is_empty()
@@ -37073,37 +37032,9 @@ fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
                 }
             }
         }
-
-        // 2. Rebalance any over-cap Savings tier stacks losslessly across unlocked Savings tiers,
-        //    spilling any excess into Pocket Cash (`$0` lost!).
-        if savings_cap_target() == 0 {
-            let mut sav_stacks = locate_primary_account_cash_stacks(base, rvas, inv, 2);
-            sav_stacks.sort_by_key(|s| {
-                SAVINGS_CASH_LEAF_SLOTS
-                    .iter()
-                    .position(|&h| h == s.slot_h)
-                    .unwrap_or(SAVINGS_CASH_LEAF_SLOTS.len())
-            });
-            let pairs: Vec<(u32, i64)> = sav_stacks
-                .iter()
-                .map(|s| (s.slot_h, s.cur_val))
-                .collect();
-            let (updates, leftover) = plan_savings_tier_rebalance(&pairs);
-            for (idx, new_qty) in updates {
-                if let Some(st) = sav_stacks.get(idx)
-                    && st.item_ptr > 0x10000
-                    && trainer::safe_write::<i64>((st.item_ptr + 0x18) as usize, new_qty)
-                {
-                    ops = ops.saturating_add(1);
-                }
-            }
-            if leftover > 0 {
-                total_rescued_cash = total_rescued_cash.saturating_add(leftover);
-            }
-        }
     }
 
-    // 3. Losslessly credit any rescued duplicate-container or Savings-overflow cash to Pocket Cash!
+    // Credit cash from duplicate Checking containers to Pocket Cash.
     if total_rescued_cash > 0 {
         let pocket_stacks = locate_primary_account_cash_stacks(base, rvas, primary_inv, 0);
         if let Some(first_pocket) = pocket_stacks.first()
@@ -37132,10 +37063,7 @@ fn apply_repair_buckme_accounts(base: u64, rvas: &RvaTable) -> u32 {
         }
     }
 
-    // 4. Restore static vanilla Savings caps if no custom Savings cap is set, then run cap repair & UI refresh.
-    if savings_cap_target() == 0 {
-        restore_vanilla_cash_leaf_table(base, rvas, &invs);
-    }
+    // Preserve the existing story savings hierarchy while repairing malformed limits.
     ops = ops.saturating_add(apply_repair_overflowed_cash_caps(base, rvas));
     if primary_inv > 0x10000 {
         publish_phone_bank_ui(base, rvas, primary_inv);
@@ -37198,18 +37126,34 @@ pub(crate) fn set_cap2_inv_master_override_table(
 /// Cap #2 Priority 1: walks BOTH `CInventory`'s master `CapOverrideObserver` (`[inv+0x168/0x170]`)
 /// AND active per-inventory override SwissTable (`[inv+0x178/0x180]`) and applies non-shrinking
 /// `cash_target` / `savings_target` cleanly!
+#[cfg(test)]
 pub(crate) fn set_cap2_inv_override_table_ex(
     inv: u64,
     currency_cash_hash: u32,
     cash_target: i64,
     savings_target: i64,
 ) -> u32 {
+    set_cap2_inv_scoped(
+        inv,
+        currency_cash_hash,
+        cash_target,
+        family::Scope::Cash(savings_target),
+    )
+}
+
+fn set_cap2_inv_scoped(
+    inv: u64,
+    currency_cash_hash: u32,
+    cash_target: i64,
+    scope: family::Scope,
+) -> u32 {
     if inv <= 0x10000 || currency_cash_hash == 0 {
         return 0;
     }
     let mut raised = 0u32;
     let mut reader = trainer::FastSafeReader::new();
-    let mut live_leaves: Vec<u32> = Vec::new();
+    let mut budget = 0i64;
+    let mut complete = true;
     if let (Some(groups), Some(table)) = (
         reader.read::<u32>((inv + 0x178) as usize),
         reader.read::<u64>((inv + 0x180) as usize),
@@ -37220,6 +37164,7 @@ pub(crate) fn set_cap2_inv_override_table_ex(
         for g in 0..u64::from(groups) {
             let g_addr = table + g * 0x190;
             let Some(ctrl) = reader.read::<[u8; 16]>(g_addr as usize) else {
+                complete = false;
                 break;
             };
             for (s, &c) in ctrl.iter().enumerate() {
@@ -37227,25 +37172,39 @@ pub(crate) fn set_cap2_inv_override_table_ex(
                     continue;
                 }
                 let slot_addr = g_addr + 0x10 + (s as u64) * 0x18;
-                if reader.read::<u32>(slot_addr as usize) != Some(currency_cash_hash) {
+                let Some(hash) = reader.read::<u32>(slot_addr as usize) else {
+                    complete = false;
+                    continue;
+                };
+                if hash != currency_cash_hash {
                     continue;
                 }
                 let (Some(entries), Some(count)) = (
                     reader.read::<u64>((slot_addr + 0x08) as usize),
                     reader.read::<u16>((slot_addr + 0x10) as usize),
                 ) else {
+                    complete = false;
                     continue;
                 };
-                if entries <= 0x10000 || count == 0 {
+                if entries <= 0x10000 || count == 0 || count > 256 {
+                    complete = false;
                     continue;
                 }
                 for k in 0..u64::from(count.min(256)) {
                     let entry_base = entries + k * 0x20;
-                    let leaf_h = reader.read::<u32>((entry_base + 0x10) as usize).unwrap_or(0);
-                    live_leaves.push(leaf_h);
-                    let eff_target =
-                        target_cap_for_cash_leaf_tier_safe(leaf_h, cash_target, savings_target);
+                    let Some(leaf_h) = reader.read::<u32>((entry_base + 0x10) as usize) else {
+                        complete = false;
+                        continue;
+                    };
                     let val_addr = (entry_base + 0x18) as usize;
+                    let Some(eff_target) = scope.target(leaf_h, cash_target) else {
+                        match reader.read::<i64>(val_addr) {
+                            Some(v) if v > 0 => budget = budget.saturating_add(v),
+                            Some(0 | -1) => (),
+                            _ => complete = false,
+                        }
+                        continue;
+                    };
                     // `#1438` Fix 2: rescue stale `-1` entries on known FINITE cash leaves while
                     // NEVER mutating the 3 vanilla `-1` unlimited leaves (`0xce548cf5`/`0x8cb0ee3f`/`0x89b0cc4e`)!
                     if is_known_finite_cash_leaf(leaf_h) && reader.read::<i64>(val_addr) == Some(-1) {
@@ -37270,17 +37229,18 @@ pub(crate) fn set_cap2_inv_override_table_ex(
                     ) {
                         raised += 1;
                     }
+                    match trainer::safe_read::<i64>(val_addr) {
+                        Some(v) if v > 0 => budget = budget.saturating_add(v),
+                        Some(0 | -1) => (),
+                        _ => complete = false,
+                    }
                 }
             }
         }
     }
-    if let Some(exact_budget) = compute_exact_master_cash_override_budget_tier_safe(
-        &live_leaves,
-        cash_target,
-        savings_target,
-        0,
-    ) {
-        raised += set_cap2_inv_master_override_table(inv, currency_cash_hash, exact_budget);
+    // Keep the shared observer consistent with the actual limits of untouched accounts.
+    if complete && (1..=CASH_MASTER_OVERRIDE_MAX_I64).contains(&budget) && raised > 0 {
+        raised += set_cap2_inv_master_override_table(inv, currency_cash_hash, budget);
     }
     raised
 }
@@ -37296,10 +37256,19 @@ pub(crate) fn raise_cap2_inv_override_table(inv: u64, currency_cash_hash: u32) -
 /// count, stride `0x10`: `+0x00: i64 max_qty`, `+0x08: u32 slot_hash`) for `currency_cash_hash`,
 /// applying non-shrinking `savings_target` to `SAVINGS_CASH_LEAF_SLOTS` and `cash_target` to all
 /// other finite cash leaf tiers! Returns `(raised_count, cash_leaf_hashes)` for Cap #3 coverage.
+#[cfg(test)]
 pub(crate) fn set_cap2_catalog_item_info_ex(
     item_info: u64,
     cash_target: i64,
     savings_target: i64,
+) -> (u32, Vec<u32>) {
+    set_cap2_catalog_scoped(item_info, cash_target, family::Scope::Cash(savings_target))
+}
+
+fn set_cap2_catalog_scoped(
+    item_info: u64,
+    cash_target: i64,
+    scope: family::Scope,
 ) -> (u32, Vec<u32>) {
     let mut leaf_hashes = Vec::new();
     if item_info <= 0x10000 {
@@ -37321,8 +37290,15 @@ pub(crate) fn set_cap2_catalog_item_info_ex(
         if leaf_h != 0 && !leaf_hashes.contains(&leaf_h) {
             leaf_hashes.push(leaf_h);
         }
-        let eff_target =
-            target_cap_for_cash_leaf_tier_safe(leaf_h, cash_target, savings_target);
+        let Some(eff_target) = scope.target(leaf_h, cash_target) else {
+            continue;
+        };
+        if matches!(scope, family::Scope::SavedMinimum(_))
+            && !trainer::safe_read::<i64>(entry_addr)
+                .is_some_and(|live| live > 0 && live < eff_target)
+        {
+            continue;
+        }
         if backup_and_set_cap_i64(0, entry_addr, eff_target) {
             raised += 1;
         }
@@ -37441,7 +37417,7 @@ fn set_cap3_all_cash_containers(
     inv: u64,
     cash_leaf_hashes: &[u32],
     cash_target: i64,
-    savings_target: i64,
+    scope: family::Scope,
 ) -> u32 {
     if inv <= 0x10000 || cash_leaf_hashes.is_empty() {
         return 0;
@@ -37507,7 +37483,10 @@ fn set_cap3_all_cash_containers(
                 if !cash_leaf_hashes.contains(&slot_h) {
                     continue;
                 }
-                let eff_t = target_cap_for_cash_leaf_tier_safe(slot_h, cash_target, savings_target)
+                let Some(value) = scope.target(slot_h, cash_target) else {
+                    continue;
+                };
+                let eff_t = value
                     .clamp(crate::config::CUSTOM_CASH_CAP_MIN, i64::from(CASH_CAP_UNLOCKED_I32))
                     as i32;
                 if backup_and_set_cap_i32(0, entry_addr + 0x08, eff_t) {
@@ -37528,7 +37507,7 @@ fn set_cap3_catalog_db_cash_containers(
     rvas: &RvaTable,
     cash_leaf_hashes: &[u32],
     cash_target: i64,
-    savings_target: i64,
+    scope: family::Scope,
 ) -> u32 {
     if base <= 0x10000 || rvas.inv_catalog_db == 0 || cash_leaf_hashes.is_empty() {
         return 0;
@@ -37569,7 +37548,10 @@ fn set_cap3_catalog_db_cash_containers(
             if !cash_leaf_hashes.contains(&slot_h) {
                 continue;
             }
-            let eff_t = target_cap_for_cash_leaf_tier_safe(slot_h, cash_target, savings_target)
+            let Some(value) = scope.target(slot_h, cash_target) else {
+                continue;
+            };
+            let eff_t = value
                 .clamp(crate::config::CUSTOM_CASH_CAP_MIN, i64::from(CASH_CAP_UNLOCKED_I32))
                 as i32;
             if backup_and_set_cap_i32(0, entry_addr + 0x08, eff_t) {
@@ -37667,26 +37649,22 @@ fn sync_cash_caps_raised_diag() {
     CASH_CAPS_RAISED_COUNT.store((c64 + c32).min(u32::MAX as usize) as u32, Ordering::Relaxed);
 }
 
-/// Sets ALL 3 engine cash cap layers (Cap #2 Inv Override SwissTable across BOTH protagonists,
-/// Cap #2 Catalog `CItemInfo`, and Cap #3 Container Slot Max Qty via direct SwissTable walk +
-/// `InlineCashSlotVec12`) cleanly with non-shrinking `target.max(orig)` and optional dedicated
-/// `savings_cap` (`0` = follow `cash_cap`) for Phone Savings (`0x54A4FBDB`)!
+/// Set regular cash limits across all three layers without modifying the family account.
 fn ensure_cash_caps_set_to_ex(
     base: u64,
     rvas: &RvaTable,
     invs: &[u64],
     cash_cap: i64,
-    savings_cap: i64,
 ) -> u32 {
     if rvas.currency_cash_hash == 0 {
         return 0;
     }
     let cash64 = cash_cap.clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_CAP_UNLOCKED_I64);
-    let sav64 = if savings_cap > 0 {
-        savings_cap.clamp(crate::config::CUSTOM_CASH_CAP_MIN, CASH_CAP_UNLOCKED_I64)
-    } else {
-        0
-    };
+    // The family tree can acquire leaves unknown to the static catalog after a
+    // story milestone. Exclude their runtime hashes at every layer.
+    let mut family_leaves = Vec::new();
+    collect_slot_leaves(base, rvas, &mut family_leaves, &[rvas.cash_atm_alt_slot]);
+    let scope = family::Scope::OtherAccounts(&family_leaves);
     // Prune any stale per-inventory backup pointers from previously unloaded saves/chapters!
     if let Ok(mut bk) = CASH_CAPS_I64_BACKUP.lock() {
         bk.retain(|&(owner, _, _)| owner == 0 || invs.contains(&owner));
@@ -37694,10 +37672,10 @@ fn ensure_cash_caps_set_to_ex(
     let mut raised = 0u32;
     // 1. Cap #2 Priority 1: per-inventory override SwissTable on every protagonist inventory.
     for &inv in invs {
-        raised += set_cap2_inv_override_table_ex(inv, rvas.currency_cash_hash, cash64, sav64);
+        raised += set_cap2_inv_scoped(inv, rvas.currency_cash_hash, cash64, scope);
     }
     // 2. Cap #2 Priority 2: catalog `CItemInfo` default cap array + dynamic `CInventorySlotDef`
-    //    chain walk so EVERY Checking/Savings/Pocket/Safe leaf (including wildcard-backed leaves)
+    //    chain walk so each regular cash leaf (including wildcard-backed leaves)
     //    is covered by Cap #3 even when containers are 100% full!
     let mut cash_leaves: Vec<u32> = VANILLA_CASH_LEAF_CAPS
         .iter()
@@ -37712,7 +37690,7 @@ fn ensure_cash_caps_set_to_ex(
                 std::mem::transmute((base + rvas.fn_inv_lookup_catalog_item) as usize)
             };
             let item_info = lookup_cat(cat_db, rvas.currency_cash_hash);
-            let (cat_raised, leaves) = set_cap2_catalog_item_info_ex(item_info, cash64, sav64);
+            let (cat_raised, leaves) = set_cap2_catalog_scoped(item_info, cash64, scope);
             raised += cat_raised;
             for lh in leaves {
                 if !cash_leaves.contains(&lh) {
@@ -37723,13 +37701,13 @@ fn ensure_cash_caps_set_to_ex(
     }
     // 3a. Cap #3 direct container walk: covers ALL owned cash containers (including full `$5K/$5K` ones!).
     for &inv in invs {
-        raised += set_cap3_all_cash_containers(inv, &cash_leaves, cash64, sav64);
+        raised += set_cap3_all_cash_containers(inv, &cash_leaves, cash64, scope);
     }
     // 3a-cat. Cap #3 catalog-wide walk (`[g_InvCatalogDb + 0x08]`, count `[cat_db + 0x10]` u16,
     //         stride `0x38`, `[def + 0x18]` ptr / `[def + 0x20]` u16 cnt, stride `0x0C`) so
     //         `_ITEMDATABASE_GET_HAS_SLOT_INFO` (`0x020a05d0`) read by BuckMe sees raised caps (`#1438` Fix 3)!
-    raised += set_cap3_catalog_db_cash_containers(base, rvas, &cash_leaves, cash64, sav64);
-    // 3b. Cap #3 `InlineCashSlotVec12` belt-and-suspenders pass across all 6 cash SlotDefs.
+    raised += set_cap3_catalog_db_cash_containers(base, rvas, &cash_leaves, cash64, scope);
+    // 3b. Cap #3 `InlineCashSlotVec12` pass for non-family cash slot definitions.
     if base > 0x10000 && rvas.fn_inv_lookup_slot_def != 0 && rvas.fn_inv_find_slots_for_item != 0 {
         let all_defs = [
             rvas.cash_pocket_slot,
@@ -37737,7 +37715,6 @@ fn ensure_cash_caps_set_to_ex(
             rvas.cash_safe_slot,
             rvas.cash_bank_slot,
             rvas.cash_holding_slot,
-            rvas.cash_atm_alt_slot,
         ];
         let lookup_slot_def: extern "system" fn(u32) -> u64 =
             unsafe { std::mem::transmute((base + rvas.fn_inv_lookup_slot_def) as usize) };
@@ -37766,7 +37743,10 @@ fn ensure_cash_caps_set_to_ex(
                             trainer::safe_read::<[u8; 16]>(entry_addr).unwrap_or([0u8; 16]);
                         let leaf_h = trainer::safe_read::<u32>(entry_addr + 0x30).unwrap_or(0);
                         if leaf_h != 0 && p_guid.iter().any(|&b| b != 0) {
-                            let eff32 = target_cap_for_cash_leaf_tier_safe(leaf_h, cash64, sav64)
+                            let Some(value) = scope.target(leaf_h, cash64) else {
+                                continue;
+                            };
+                            let eff32 = value
                                 .clamp(
                                     crate::config::CUSTOM_CASH_CAP_MIN,
                                     i64::from(CASH_CAP_UNLOCKED_I32),
@@ -37789,9 +37769,9 @@ fn ensure_cash_caps_set_to_ex(
     raised
 }
 
-/// Raises ALL 3 engine cash cap layers to the configured `cash_cap_target()` & `savings_cap_target()`.
+/// Raise all three regular cash layers to the configured per-slot target.
 fn ensure_cash_caps_raised(base: u64, rvas: &RvaTable, invs: &[u64]) -> u32 {
-    ensure_cash_caps_set_to_ex(base, rvas, invs, cash_cap_target(), savings_cap_target())
+    ensure_cash_caps_set_to_ex(base, rvas, invs, cash_cap_target())
 }
 
 /// Pure chapter-safe floor helper (kept for unit-test coverage of historical restore logic).
@@ -37832,6 +37812,7 @@ fn restore_vanilla_cash_leaf_table(base: u64, rvas: &RvaTable, invs: &[u64]) {
                 for i in 0..u64::from(cnt.min(256)) {
                     let ea = (arr + i * 0x10) as usize;
                     if let Some(lh) = trainer::safe_read::<u32>(ea + 8)
+                        && !SAVINGS_CASH_LEAF_SLOTS.contains(&lh)
                         && let Some(van) = vanilla_cash_leaf_cap(lh)
                         && van > 0
                     {
@@ -37882,6 +37863,7 @@ fn restore_vanilla_cash_leaf_table(base: u64, rvas: &RvaTable, invs: &[u64]) {
                             for k in 0..u64::from(acnt.min(256)) {
                                 let ca = (arr + k * 0x0C) as usize;
                                 if let Some(lh) = reader.read::<u32>(ca)
+                                    && !SAVINGS_CASH_LEAF_SLOTS.contains(&lh)
                                     && let Some(van) = vanilla_cash_leaf_cap(lh)
                                     && van > 0
                                 {
@@ -37923,6 +37905,7 @@ fn restore_vanilla_cash_leaf_table(base: u64, rvas: &RvaTable, invs: &[u64]) {
                 for k in 0..u64::from(acnt.min(256)) {
                     let ca = (arr + k * 0x0C) as usize;
                     if let Some(lh) = reader.read::<u32>(ca)
+                        && !SAVINGS_CASH_LEAF_SLOTS.contains(&lh)
                         && let Some(van) = vanilla_cash_leaf_cap(lh)
                         && van > 0
                     {
@@ -37966,6 +37949,7 @@ fn restore_cash_caps_vanilla_safe(base: u64, rvas: &RvaTable) {
         }
     }
     restore_vanilla_cash_leaf_table(base, rvas, &invs);
+    family::restore_after_cash_reset(base, rvas);
     CASH_CAPS_RAISED_COUNT.store(0, Ordering::Relaxed);
     if let Some(&primary_inv) = invs.first()
         && primary_inv > 0x10000
@@ -38043,8 +38027,9 @@ fn step_early_boot_catalog_cash_caps(base: u64, rvas: &RvaTable) {
         return;
     }
     let cash64 = cash_cap_target();
-    let sav64 = savings_cap_target();
-    let (raised, _) = set_cap2_catalog_item_info_ex(item_info, cash64, sav64);
+    // At this point there may be no usable slot chains. Never classify an
+    // unknown chapter-specific slot as an ordinary cash slot.
+    let (raised, _) = set_cap2_catalog_scoped(item_info, cash64, family::Scope::OtherAccounts(&[]));
     CASH_EARLY_BOOT_CATALOG_APPLIED.store(true, Ordering::Release);
     if raised > 0 {
         CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
@@ -38055,7 +38040,7 @@ fn step_early_boot_catalog_cash_caps(base: u64, rvas: &RvaTable) {
 /// Runs ONCE after spawn (`tick >= 90`):
 /// - **100% ZERO-TOUCH on clean vanilla boots** when `keep_custom_cash_caps` & `Unlock Cash Caps` are OFF
 ///   (NEVER runs `scan_and_dedupe_bank_containers` and NEVER auto-unlocks vanilla Ch1–Ch4 saves!).
-/// - Re-applies persisted custom Cash / Phone Savings caps ONLY when `keep_custom_cash_caps = true`
+/// - Re-applies persisted non-family cash limits only when `keep_custom_cash_caps = true`
 ///   or when `CASH_CAPS_AUTO_UNLOCKED` was explicitly armed by a genuinely over-cap modded save load!
 fn step_boot_overcap_cash_check(base: u64, rvas: &RvaTable) {
     let invs = collect_cash_cap_inventories(base, rvas);
@@ -38067,13 +38052,7 @@ fn step_boot_overcap_cash_check(base: u64, rvas: &RvaTable) {
     refresh_cash_balances(base, rvas);
     if KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Acquire) {
         CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
-        let _ = ensure_cash_caps_set_to_ex(
-            base,
-            rvas,
-            &invs,
-            cash_cap_target(),
-            savings_cap_target(),
-        );
+        let _ = ensure_cash_caps_set_to_ex(base, rvas, &invs, cash_cap_target());
     } else if CASH_CAPS_AUTO_UNLOCKED.load(Ordering::Acquire)
         || (LOOP_MASK_EX.load(Ordering::Acquire) & LOOP_EX_UNLOCK_CASH_CAPS) != 0
     {
@@ -38096,6 +38075,16 @@ fn resolve_cash_slot_def_targets(
     rvas: &RvaTable,
     invs: &[u64],
     slot_def_hashes: &[u32],
+) -> (Vec<[u8; 16]>, Vec<u32>) {
+    cash_slot_targets(base, rvas, invs, slot_def_hashes, false)
+}
+
+fn cash_slot_targets(
+    base: u64,
+    rvas: &RvaTable,
+    invs: &[u64],
+    slot_def_hashes: &[u32],
+    include_empty_family: bool,
 ) -> (Vec<[u8; 16]>, Vec<u32>) {
     let mut item_guids: Vec<[u8; 16]> = Vec::new();
     let mut leaf_hashes: Vec<u32> = Vec::new();
@@ -38153,11 +38142,17 @@ fn resolve_cash_slot_def_targets(
                     // Only record `leaf_h` when an existing item GUID was present; empty containers
                     // (`ex_guid == [0; 16]`) share the same leaf slot hash across Pocket/Checking/Safe
                     // and must never fall back to matching another account's cash item!
-                    if has_existing {
-                        let leaf_h = trainer::safe_read::<u32>(entry_addr + 0x30).unwrap_or(0);
-                        if leaf_h != 0 && !leaf_hashes.contains(&leaf_h) {
-                            leaf_hashes.push(leaf_h);
-                        }
+                    let leaf_h = trainer::safe_read::<u32>(entry_addr + 0x30).unwrap_or(0);
+                    // Family-only capacity discovery also needs tiers without an existing cash item.
+                    let available_family = include_empty_family
+                        && def_hash == rvas.cash_atm_alt_slot
+                        && SAVINGS_CASH_LEAF_SLOTS.contains(&leaf_h)
+                        && trainer::safe_read::<i64>(entry_addr + 0x20).is_some_and(|v| v > 0);
+                    if (has_existing || available_family)
+                        && leaf_h != 0
+                        && !leaf_hashes.contains(&leaf_h)
+                    {
+                        leaf_hashes.push(leaf_h);
                     }
                 }
             }
@@ -39055,6 +39050,10 @@ fn apply_add_story_cash_account_inner(
     if amount_dollars <= 0 || rvas.currency_cash_hash == 0 {
         return;
     }
+    if account == 2 {
+        family::deposit(base, rvas, amount_dollars);
+        return;
+    }
     let invs = collect_local_ped_inventories_with_primary(base, rvas);
     if invs.is_empty() {
         return;
@@ -39188,41 +39187,9 @@ fn apply_add_story_cash_account_inner(
         }
     }
 
-    let mut stacks = locate_primary_account_cash_stacks(base, rvas, primary_inv, account);
-    if account == 2 {
-        stacks.sort_by_key(|s| {
-            SAVINGS_CASH_LEAF_SLOTS
-                .iter()
-                .position(|&h| h == s.slot_h)
-                .unwrap_or(SAVINGS_CASH_LEAF_SLOTS.len())
-        });
-    }
-
-    // Tier 2: Only if Tier 1 returned None (e.g. FindSlotsForItem returned avails=[]!) — submit
-    // direct existing-stack (parent_guid, slot_h, existing_item_guid) AddItemTransaction.
-    // For Phone Savings (`account == 2`) without a custom Savings cap override, split deposits
-    // strictly across unlocked Savings tiers by each tier's vanilla cap (`$5k/$95k/$400k/$500k/$1M`)!
+    let stacks = locate_primary_account_cash_stacks(base, rvas, primary_inv, account);
     if tx_res.is_none() {
-        if account == 2 && savings_cap_target() == 0 && !stacks.is_empty() {
-            let tiers: Vec<(u32, i64, i64)> = stacks
-                .iter()
-                .map(|s| {
-                    let cap = vanilla_cash_leaf_cap(s.slot_h)
-                        .filter(|&v| v > 0)
-                        .unwrap_or(5_000);
-                    (s.slot_h, s.cur_val, cap)
-                })
-                .collect();
-            for (idx, dep_amt) in plan_savings_tier_deposits(clamped_add, &tiers) {
-                if let Some(st) = stacks.get(idx)
-                    && let Some(tx2) =
-                        try_add_cash_direct_guid(base, rvas, primary_inv, st, dep_amt)
-                {
-                    tx_res = Some(tx2);
-                    tier_used = "t2_savings_tiers_tx";
-                }
-            }
-        } else if let Some(first_stack) = stacks.first()
+        if let Some(first_stack) = stacks.first()
             && let Some(tx2) =
                 try_add_cash_direct_guid(base, rvas, primary_inv, first_stack, clamped_add)
         {
@@ -39262,38 +39229,6 @@ fn apply_add_story_cash_account_inner(
                 deadline_tick: now_tick.saturating_add(14),
             });
             PENDING_CASH_ADD_ACTIVE.store(true, Ordering::Release);
-        }
-    } else if account == 2 && savings_cap_target() == 0 && !stacks.is_empty() {
-        let tiers: Vec<(u32, i64, i64)> = stacks
-            .iter()
-            .map(|s| {
-                let cap = vanilla_cash_leaf_cap(s.slot_h)
-                    .filter(|&v| v > 0)
-                    .unwrap_or(5_000);
-                (s.slot_h, s.cur_val, cap)
-            })
-            .collect();
-        let mut wrote_any = false;
-        for (idx, dep_amt) in plan_savings_tier_deposits(clamped_add, &tiers) {
-            if let Some(st) = stacks.get(idx)
-                && try_add_cash_first_stack_delta(
-                    base,
-                    rvas,
-                    primary_inv,
-                    st,
-                    dep_amt,
-                    st.cur_val,
-                    tiers[idx].2,
-                    false,
-                )
-                .is_some()
-            {
-                wrote_any = true;
-            }
-        }
-        if wrote_any {
-            cur_after = read_account_cash_balance(base, rvas, &invs, account);
-            tier_used = "t3_savings_tiers_delta";
         }
     } else if let Some(first_stack) = stacks.first()
         && try_add_cash_first_stack_delta(
@@ -39361,7 +39296,7 @@ fn step_pending_cash_add_fallback(base: u64, rvas: &RvaTable, tick: u64) {
         return;
     };
     for p in ready.into_iter().flatten() {
-        if primary_now != p.primary_inv {
+        if p.account == 2 || primary_now != p.primary_inv {
             continue;
         }
         let cur = read_account_cash_balance(base, rvas, &invs, p.account);
@@ -39424,7 +39359,10 @@ fn apply_remove_story_cash_account(base: u64, rvas: &RvaTable, amount_dollars: i
     if invs.is_empty() {
         return;
     }
-    let caps_unlocked = is_cash_caps_unlock_active();
+    if account == 2 && family::busy() {
+        return;
+    }
+    let caps_unlocked = account != 2 && is_cash_caps_unlock_active();
     let cap_invs = if caps_unlocked {
         let ci = collect_cash_cap_inventories(base, rvas);
         let _ = ensure_cash_caps_raised(base, rvas, &ci);
@@ -39437,7 +39375,7 @@ fn apply_remove_story_cash_account(base: u64, rvas: &RvaTable, amount_dollars: i
     let mut temp_headroom_bumped = false;
     if items.is_empty() && read_account_cash_balance(base, rvas, &invs, account) > 0 && caps_unlocked {
         // Only bump headroom if `Unlock Cash Caps` is ALREADY ON (a custom lower cap hit 100% full).
-        let _ = ensure_cash_caps_set_to_ex(base, rvas, &cap_invs, CASH_CAP_UNLOCKED_I64, 0);
+        let _ = ensure_cash_caps_set_to_ex(base, rvas, &cap_invs, CASH_CAP_UNLOCKED_I64);
         temp_headroom_bumped = true;
         items = locate_all_story_cash_items(base, rvas, &invs, account);
     }
@@ -39504,7 +39442,10 @@ fn apply_set_story_cash_account(base: u64, rvas: &RvaTable, target_dollars: i64,
     if invs.is_empty() {
         return;
     }
-    let caps_unlocked = is_cash_caps_unlock_active();
+    if account == 2 && family::busy() {
+        return;
+    }
+    let caps_unlocked = account != 2 && is_cash_caps_unlock_active();
     let eff_target = if caps_unlocked {
         target_dollars
     } else {
@@ -39517,6 +39458,14 @@ fn apply_set_story_cash_account(base: u64, rvas: &RvaTable, target_dollars: i64,
         }
     };
     let cur_val = read_account_cash_balance(base, rvas, &invs, account);
+    // A stale limit must never turn an attempted deposit into a withdrawal.
+    if account == 2 && target_dollars >= cur_val && eff_target < cur_val {
+        push_coop_toast(
+            "Family Account".into(),
+            "The limit is below your current balance. Balance unchanged.".into(),
+        );
+        return;
+    }
     let delta = compute_cash_set_delta(cur_val, eff_target);
     if delta > 0 {
         apply_add_story_cash_account(base, rvas, delta, account);
@@ -62647,6 +62596,7 @@ pub(crate) fn saved_cash_exceeds_catalog_caps(entries: &[(u32, i64)], item_info:
 ///   unlock is enabled, raises `CItemInfo(CURRENCY_CASH).defaultCaps` BEFORE the deserializer clamps
 ///   it, and arms `CASH_BOOT_OVERCAP_CHECKED = false` so Cap #3 container limits sync right after load!
 fn prepare_cash_caps_before_save_load(entries: &[(u32, i64)]) {
+    family::on_load();
     // Always re-arm post-load Cap #3 / per-inventory check whenever a savegame loads or reloads!
     CASH_BOOT_OVERCAP_CHECKED.store(false, Ordering::Release);
 
@@ -62670,27 +62620,40 @@ fn prepare_cash_caps_before_save_load(entries: &[(u32, i64)]) {
         return;
     }
 
-    let over_cap = saved_cash_exceeds_catalog_caps(entries, item_info);
-    let keep_on_boot = KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Acquire);
-    if over_cap.is_none() && !keep_on_boot && !cash_caps_unlocked() {
-        return;
+    // Saved quantities are leaf-specific. Never promote a pocket balance to every family tier.
+    let mut floor = [0i64; 5];
+    let mut other = Vec::new();
+    for &(hash, qty) in entries {
+        if let Some(i) = SAVINGS_CASH_LEAF_SLOTS.iter().position(|&h| h == hash) {
+            floor[i] = floor[i].max(qty.clamp(0, CASH_CAP_UNLOCKED_I64));
+        } else {
+            other.push((hash, qty));
+        }
     }
-    let max_saved = entries
-        .iter()
-        .map(|&(_, q)| q)
-        .max()
-        .unwrap_or(0)
-        .clamp(0, CASH_CAP_UNLOCKED_I64);
-    let eff_cash = cash_cap_target().max(max_saved);
-    let sav_cfg = savings_cap_target();
-    let eff_sav = if sav_cfg > 0 {
-        sav_cfg.max(max_saved)
-    } else {
-        eff_cash
-    };
-    let (raised, _) = set_cap2_catalog_item_info_ex(item_info, eff_cash, eff_sav);
-    CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
-    CASH_EARLY_BOOT_CATALOG_APPLIED.store(true, Ordering::Release);
+    let over_cap = saved_cash_exceeds_catalog_caps(&other, item_info);
+    let mut raised = 0;
+    if floor.iter().any(|&v| v > 0) {
+        raised += set_cap2_catalog_scoped(item_info, 0, family::Scope::SavedMinimum(floor)).0;
+    }
+    if over_cap.is_some()
+        || KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Acquire)
+        || cash_caps_unlocked()
+    {
+        let max_saved = other
+            .iter()
+            .map(|&(_, q)| q)
+            .max()
+            .unwrap_or(0)
+            .clamp(0, CASH_CAP_UNLOCKED_I64);
+        raised += set_cap2_catalog_scoped(
+            item_info,
+            cash_cap_target().max(max_saved),
+            family::Scope::OtherAccounts(&[]),
+        )
+        .0;
+        CASH_CAPS_AUTO_UNLOCKED.store(true, Ordering::Release);
+        CASH_EARLY_BOOT_CATALOG_APPLIED.store(true, Ordering::Release);
+    }
     if raised > 0 || over_cap.is_some() {
         sync_cash_caps_raised_diag();
         DIAG_CASH_SAVELOAD_PRESERVED.fetch_add(1, Ordering::Relaxed);
@@ -114059,7 +114022,12 @@ fn step_lock_cash(base: u64, rvas: &RvaTable, active: bool, tick: u64) {
         match g.as_mut() {
             Some((saved_inv, snap, cooldowns)) if *saved_inv == inv => {
                 for acct in 0..4usize {
-                    if tick < cooldowns[acct] || snap[acct] <= 0 || cur[acct] == snap[acct] {
+                    // The separate family account must be able to progress on a real transfer.
+                    if acct == 2
+                        || tick < cooldowns[acct]
+                        || snap[acct] <= 0
+                        || cur[acct] == snap[acct]
+                    {
                         continue;
                     }
                     let d = snap[acct].saturating_sub(cur[acct]);
@@ -119999,7 +119967,6 @@ mod tests {
     #[test]
     fn v334_phone_savings_4account_and_non_shrinking_caps_test() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev_sav = savings_cap_target();
         let prev_keep = KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Relaxed);
 
         // 1. Non-shrinking cap target math: NEVER shrink higher vanilla Ch2-5 tiers!
@@ -120065,17 +120032,10 @@ mod tests {
         assert!(!any_account_over_cap(&[(20_000, 20_000), (15_000, 25_000), (5_000, 5_000), (20_000, 100_000)]));
         assert!(!any_account_over_cap(&[(100_000, -1), (0, 0)]));
 
-        // 5. Dedicated Savings Cap & boot persistence setters round-trip cleanly.
-        set_savings_cap_target(0);
-        assert_eq!(savings_cap_target(), 0);
-        set_savings_cap_target(500_000);
-        assert_eq!(savings_cap_target(), 500_000);
-        set_savings_cap_target(999_999_999);
-        assert_eq!(savings_cap_target(), CASH_CAP_UNLOCKED_I64);
+        // 5. Regular cash caps still have independent boot persistence.
         set_keep_custom_cash_caps(true);
         assert!(KEEP_CUSTOM_CASH_CAPS_ON_BOOT.load(Ordering::Relaxed));
 
-        set_savings_cap_target(prev_sav);
         set_keep_custom_cash_caps(prev_keep);
     }
 
@@ -120723,9 +120683,7 @@ mod tests {
         restore_cash_caps_vanilla();
         let prev_keep = KEEP_CUSTOM_CASH_CAPS_ON_BOOT.swap(false, Ordering::SeqCst);
         let prev_cap = cash_cap_target();
-        let prev_sav = savings_cap_target();
         set_cash_cap_target(CASH_CAP_UNLOCKED_I64);
-        set_savings_cap_target(0);
 
         const TEST_CASH: u32 = 0x7C40_7083;
         const SLOT_POCKET: u32 = 0x96F2_DE61;
@@ -120817,9 +120775,17 @@ mod tests {
         );
         prepare_cash_caps_before_save_load(&rich_entries);
         assert_eq!(cap_entries[0].cap, CASH_CAP_UNLOCKED_I64);
-        assert_eq!(cap_entries[1].cap, CASH_CAP_UNLOCKED_I64);
+        assert_eq!(
+            cap_entries[1].cap, 20_000,
+            "a large pocket balance must not inflate family limits"
+        );
+        prepare_cash_caps_before_save_load(&[(SLOT_SAVINGS, 2_800_000)]);
+        assert_eq!(
+            cap_entries[1].cap, 2_800_000,
+            "only the saved family tier needs headroom"
+        );
         assert!(CASH_CAPS_AUTO_UNLOCKED.load(Ordering::SeqCst));
-        assert_eq!(cash_saveload_preserved_count(), before_preserved + 1);
+        assert_eq!(cash_saveload_preserved_count(), before_preserved + 2);
 
         // 4. Verify `SavegameInventoryV1` pointer-array scanner extracts `(slot_id, qty)` cleanly!
         let mut v1_item = [0u8; 0x30];
@@ -120845,7 +120811,6 @@ mod tests {
         SAVELOAD_CURRENCY_CASH_HASH.store(0, Ordering::SeqCst);
         KEEP_CUSTOM_CASH_CAPS_ON_BOOT.store(prev_keep, Ordering::SeqCst);
         set_cash_cap_target(prev_cap);
-        set_savings_cap_target(prev_sav);
         let _ = std::hint::black_box(&v2_items);
         let _ = std::hint::black_box(&v2_slots);
         let _ = std::hint::black_box(&v2_qtys);
@@ -124131,6 +124096,7 @@ mod tests {
 
         // 5. `repair_target_for_cash_leaf`: Unlock OFF restores exact vanilla leaf cap; Unlock ON uses target!
         assert_eq!(repair_target_for_cash_leaf(0x937A_1270, false, 1_000_000, 0), 5_000);
+        assert_eq!(repair_target_for_cash_leaf(0x937A_1270, true, 1_000_000, 0), 5_000);
         assert_eq!(repair_target_for_cash_leaf(0x0068_54CF, false, 1_000_000, 0), 15_000);
         assert_eq!(repair_target_for_cash_leaf(0x937A_1270, true, 1_000_000, 500_000), 500_000);
         assert_eq!(repair_target_for_cash_leaf(0x0068_54CF, true, 1_000_000, 500_000), 1_000_000);

@@ -1689,7 +1689,7 @@ pub enum TextPromptKind {
     RemoveCustomCash,
     SetCustomCash,
     SetCustomCashCap,
-    SetCustomSavingsCap,
+    SetFamilyTotal,
     ApplyWardrobeHash,
     CoopQuickChat,
     CoopRoomCode,
@@ -1755,7 +1755,7 @@ pub enum Action {
     AddStoryCashSelected(i64),
     ToggleUnlockCashCaps,
     CycleCashCapLimit,
-    CycleSavingsCapLimit,
+    CycleFamilyTotal,
     RefreshCashBalances,
     AdjustWardrobeSeed,
     ApplyWardrobeSeed,
@@ -4315,7 +4315,7 @@ pub struct MenyooState {
     pub global_search_hits: Vec<GlobalSearchHit>,
     /// Selected Cash Account target in `Cash & Bank` (`0` = Pocket Cash, `1` = Checking / Wallet, `2` = Phone Savings, `3` = Safe / Stash Bag).
     pub cash_account_idx: u8,
-    /// Native reversible `$250M/slot` (`$1B` total) Chapter 1 cash cap unlock toggle (auto-enabled on cash add / over-cap saves).
+    /// Per-slot cash cap toggle. Family account totals are configured independently.
     pub unlock_cash_caps: bool,
     /// Discovered same-Wi-Fi LAN hosts (`UDP 27016`, polled while browsing Co-Op network submenus).
     pub coop_lan_hosts: Vec<crate::coop::LanHostInfo>,
@@ -5167,7 +5167,7 @@ impl MenyooState {
             state.cfg.pad_open_combo_trigger,
         );
         hook::set_cash_cap_target(state.cfg.custom_cash_cap);
-        hook::set_savings_cap_target(state.cfg.custom_savings_cap);
+        hook::set_family_total_target(state.cfg.custom_family_total);
         hook::set_keep_custom_cash_caps(state.cfg.keep_custom_cash_caps);
         if state.cfg.keep_custom_cash_caps {
             state.unlock_cash_caps = true;
@@ -5448,6 +5448,7 @@ impl MenyooState {
     /// without restarting the game (`Ctrl+F7`).
     pub fn hot_reload_all(&mut self) {
         self.cfg = MenyooConfig::load(&self.stuff_dir);
+        hook::set_family_total_target(self.cfg.custom_family_total);
         self.rvas = RvaTable::load(&self.stuff_dir);
         self.disable_all_npcs = self.cfg.disable_all_npcs;
         self.disable_all_traffic = self.cfg.disable_all_traffic;
@@ -6693,6 +6694,71 @@ impl MenyooState {
         }
     }
 
+    fn save_cap_setting(&self, reset: bool) -> &'static str {
+        if !reset && !self.cfg.sync_with_config {
+            "Auto-save off"
+        } else if self.cfg.save(&self.stuff_dir).is_ok() {
+            "Settings saved"
+        } else {
+            "Save failed"
+        }
+    }
+
+    /// Update the non-family cap loop without changing the family total.
+    fn request_cash_limit(&mut self, enabled: bool, amount: Option<i64>) {
+        let cmd = if let Some(value) = amount {
+            self.cfg.custom_cash_cap = value;
+            MainThreadCmd::SetCustomCashCap(value)
+        } else {
+            MainThreadCmd::SetUnlockCashCaps(enabled)
+        };
+        self.unlock_cash_caps = enabled;
+        self.cfg.keep_custom_cash_caps = enabled;
+        hook::set_cash_cap_target(self.cfg.custom_cash_cap);
+        hook::set_keep_custom_cash_caps(enabled);
+        self.sync_hook_loops();
+        let queued = hook::enqueue(cmd);
+        let saved = self.save_cap_setting(!enabled);
+        let status = if queued {
+            "Change requested"
+        } else {
+            "Request failed"
+        };
+        self.push_toast(
+            "Cash & Bank",
+            "Cash Cap",
+            &format!("{saved} · {status}. Phone Savings has its own limit."),
+            Duration::from_secs(4),
+            false,
+        );
+    }
+
+    fn request_family_limit(&mut self, total: i64) {
+        if !hook::request_family_total(total) {
+            self.push_toast(
+                "Cash & Bank",
+                "Family Limit Request Failed",
+                "Check the family account and the amount.",
+                Duration::from_secs(4),
+                false,
+            );
+            return;
+        }
+        self.cfg.custom_family_total = total;
+        let saved = self.save_cap_setting(total == 0);
+        self.push_toast(
+            "Cash & Bank",
+            if total == 0 {
+                "Story Limit Requested"
+            } else {
+                "Family Limit Requested"
+            },
+            &format!("{saved}. See Family Account Status for the result."),
+            Duration::from_secs(4),
+            false,
+        );
+    }
+
     pub fn open_text_prompt(&mut self, kind: TextPromptKind) {
         let (title, hint, initial) = match kind {
             TextPromptKind::VehicleSearch => (
@@ -6886,10 +6952,10 @@ impl MenyooState {
                 "Enter custom slot cash limit (1000 - 25000000; never shrinks higher chapters!)",
                 self.cfg.custom_cash_cap.to_string(),
             ),
-            TextPromptKind::SetCustomSavingsCap => (
-                "Set Custom Phone Savings Cap ($)",
-                "Enter Phone Savings limit (0 = Follow Cash Cap, or 1000 - 25000000; saved!)",
-                self.cfg.custom_savings_cap.to_string(),
+            TextPromptKind::SetFamilyTotal => (
+                "Set Family Account Limit ($)",
+                "Enter $1,000 to $25,000,000 in whole dollars, or 0 to use the story limit.",
+                self.cfg.custom_family_total.to_string(),
             ),
             TextPromptKind::ApplyWardrobeHash => (
                 "Apply Wardrobe Hash / ID",
@@ -7812,15 +7878,24 @@ impl MenyooState {
                         2 => "Phone Savings",
                         _ => "Safe / Stash Bag",
                     };
-                    let _ = hook::enqueue(MainThreadCmd::SetStoryCashAccount {
+                    if !hook::enqueue(MainThreadCmd::SetStoryCashAccount {
                         amount: clamped,
                         account: acct,
-                    });
+                    }) {
+                        self.push_toast(
+                            "Cash & Bank",
+                            acct_lbl,
+                            "Could not queue the request.",
+                            Duration::from_secs(4),
+                            false,
+                        );
+                        return;
+                    }
                     sound::play(MenuSound::Select);
                     self.push_toast(
                         "Cash & Bank",
                         acct_lbl,
-                        &format!("Set {acct_lbl} directly to ${clamped}!"),
+                        &format!("Requested a balance of ${clamped} for {acct_lbl}."),
                         Duration::from_secs(4),
                         true,
                     );
@@ -7835,83 +7910,25 @@ impl MenyooState {
                     );
                 }
             }
-            TextPromptKind::SetCustomCashCap => {
-                let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
-                if let Ok(cap) = digits.parse::<i64>() {
-                    let clamped = cap.clamp(
-                        crate::config::CUSTOM_CASH_CAP_MIN,
-                        crate::config::CUSTOM_CASH_CAP_MAX,
-                    );
-                    self.cfg.custom_cash_cap = clamped;
-                    self.cfg.keep_custom_cash_caps = true;
-                    hook::set_cash_cap_target(clamped);
-                    hook::set_keep_custom_cash_caps(true);
-                    self.unlock_cash_caps = true;
-                    self.sync_hook_loops();
-                    let _ = hook::enqueue(MainThreadCmd::SetCustomCashCap(clamped));
-                    if self.cfg.sync_with_config {
-                        let _ = self.cfg.save(&self.stuff_dir);
+            TextPromptKind::SetCustomCashCap | TextPromptKind::SetFamilyTotal => {
+                let family = prompt.kind == TextPromptKind::SetFamilyTotal;
+                if let Some(amount) = crate::config::parse_cap_dollars(val, family) {
+                    if family {
+                        self.request_family_limit(amount);
+                    } else {
+                        self.request_cash_limit(true, Some(amount));
                     }
-                    sound::play(MenuSound::Select);
-                    self.push_toast(
-                        "Cash & Bank",
-                        "Custom Cash Cap Applied",
-                        &format!("Set custom Story Mode cash cap to ${clamped}/slot (saved)!"),
-                        Duration::from_secs(4),
-                        true,
-                    );
                 } else {
                     sound::play(MenuSound::Error);
                     self.push_toast(
                         "Cash & Bank",
                         "Invalid Amount",
-                        "Enter a whole dollar limit (1000 - 25000000).",
-                        Duration::from_secs(3),
-                        false,
-                    );
-                }
-            }
-            TextPromptKind::SetCustomSavingsCap => {
-                let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
-                if let Ok(cap) = digits.parse::<i64>() {
-                    let clamped = if cap <= 0 {
-                        0
-                    } else {
-                        cap.clamp(
-                            crate::config::CUSTOM_CASH_CAP_MIN,
-                            crate::config::CUSTOM_CASH_CAP_MAX,
-                        )
-                    };
-                    self.cfg.custom_savings_cap = clamped;
-                    self.cfg.keep_custom_cash_caps = true;
-                    hook::set_savings_cap_target(clamped);
-                    hook::set_keep_custom_cash_caps(true);
-                    self.unlock_cash_caps = true;
-                    self.sync_hook_loops();
-                    let _ = hook::enqueue(MainThreadCmd::SetCustomSavingsCap(clamped));
-                    if self.cfg.sync_with_config {
-                        let _ = self.cfg.save(&self.stuff_dir);
-                    }
-                    let msg = if clamped <= 0 {
-                        "Phone Savings Cap set to Follow Cash Cap (saved)!".to_owned()
-                    } else {
-                        format!("Set Phone Savings cap to ${clamped}/tier (saved)!")
-                    };
-                    sound::play(MenuSound::Select);
-                    self.push_toast(
-                        "Cash & Bank",
-                        "Phone Savings Cap Applied",
-                        &msg,
+                        if family {
+                            "Enter 0 or a whole number from 1,000 to 25,000,000. Limit unchanged."
+                        } else {
+                            "Enter a whole number from 1,000 to 25,000,000. Limit unchanged."
+                        },
                         Duration::from_secs(4),
-                        true,
-                    );
-                } else {
-                    sound::play(MenuSound::Error);
-                    self.push_toast(
-                        "Cash & Bank",
-                        "Invalid Amount",
-                        "Enter 0 (Follow Cash Cap) or 1000 - 25000000.",
-                        Duration::from_secs(3),
                         false,
                     );
                 }
@@ -8777,7 +8794,7 @@ impl MenyooState {
         );
         sync_v343_config_atomics(&self.cfg);
         hook::set_cash_cap_target(self.cfg.custom_cash_cap);
-        hook::set_savings_cap_target(self.cfg.custom_savings_cap);
+        hook::set_family_total_target(self.cfg.custom_family_total);
         hook::set_keep_custom_cash_caps(self.cfg.keep_custom_cash_caps);
         if self.cfg.keep_custom_cash_caps {
             self.unlock_cash_caps = true;
@@ -9982,6 +9999,7 @@ impl MenyooState {
                 let sub_shows_world = matches!(
                     self.current_sub,
                     SubmenuId::Players
+                        | SubmenuId::CashEditor
                         | SubmenuId::TeleportOptions
                         | SubmenuId::WaypointManager
                         | SubmenuId::TeleportCustomCoords
@@ -12564,29 +12582,7 @@ impl MenyooState {
             }
             Action::ToggleUnlockCashCaps => {
                 let next = !(self.unlock_cash_caps || hook::cash_caps_unlocked());
-                self.unlock_cash_caps = next;
-                self.cfg.keep_custom_cash_caps = next;
-                self.sync_hook_loops();
-                hook::set_cash_cap_target(self.cfg.custom_cash_cap);
-                hook::set_savings_cap_target(self.cfg.custom_savings_cap);
-                hook::set_keep_custom_cash_caps(next);
-                let _ = hook::enqueue(MainThreadCmd::SetUnlockCashCaps(next));
-                if !next || self.cfg.sync_with_config {
-                    let _ = self.cfg.save(&self.stuff_dir);
-                }
-                let cap_str = format!("${}", self.cfg.custom_cash_cap);
-                let cap_msg = if next {
-                    format!("Raised cash & Phone Savings caps to {cap_str}/slot (saved across reloads)!")
-                } else {
-                    "Restored original chapter cash limits safely without truncating your live balance!".to_owned()
-                };
-                self.push_toast(
-                    "Cash & Bank",
-                    if next { "Cash Caps Unlocked" } else { "Cash Caps Restored (Chapter-Safe)" },
-                    &cap_msg,
-                    Duration::from_secs(4),
-                    next,
-                );
+                self.request_cash_limit(next, None);
             }
             Action::CycleCashCapLimit => {
                 let presets = crate::config::CUSTOM_CASH_CAP_PRESETS;
@@ -12594,56 +12590,26 @@ impl MenyooState {
                     .iter()
                     .position(|&v| v == self.cfg.custom_cash_cap)
                     .unwrap_or(0);
-                let next_idx = ((cur as i32 + step_dir).rem_euclid(presets.len() as i32)) as usize;
-                let cap = presets[next_idx];
-                self.cfg.custom_cash_cap = cap;
-                self.cfg.keep_custom_cash_caps = true;
-                hook::set_cash_cap_target(cap);
-                hook::set_keep_custom_cash_caps(true);
-                self.unlock_cash_caps = true;
-                self.sync_hook_loops();
-                let _ = hook::enqueue(MainThreadCmd::SetCustomCashCap(cap));
-                if self.cfg.sync_with_config {
-                    let _ = self.cfg.save(&self.stuff_dir);
-                }
-                self.push_toast(
-                    "Cash & Bank",
-                    "Cash Cap Limit",
-                    &format!("Applied custom cash cap: ${cap}/slot (saved)!"),
-                    Duration::from_secs(3),
-                    true,
-                );
+                let idx = ((cur as i32 + step_dir).rem_euclid(presets.len() as i32)) as usize;
+                self.request_cash_limit(true, Some(presets[idx]));
             }
-            Action::CycleSavingsCapLimit => {
-                let presets = crate::config::CUSTOM_SAVINGS_CAP_PRESETS;
-                let cur = presets
-                    .iter()
-                    .position(|&v| v == self.cfg.custom_savings_cap)
-                    .unwrap_or(0);
-                let next_idx = ((cur as i32 + step_dir).rem_euclid(presets.len() as i32)) as usize;
-                let cap = presets[next_idx];
-                self.cfg.custom_savings_cap = cap;
-                self.cfg.keep_custom_cash_caps = true;
-                hook::set_savings_cap_target(cap);
-                hook::set_keep_custom_cash_caps(true);
-                self.unlock_cash_caps = true;
-                self.sync_hook_loops();
-                let _ = hook::enqueue(MainThreadCmd::SetCustomSavingsCap(cap));
-                if self.cfg.sync_with_config {
-                    let _ = self.cfg.save(&self.stuff_dir);
-                }
-                let msg = if cap <= 0 {
-                    "Phone Savings Cap set to Follow Cash Cap (saved)!".to_owned()
+            Action::CycleFamilyTotal => {
+                let presets = crate::config::CUSTOM_FAMILY_TOTAL_PRESETS;
+                // A manually entered amount can fall between two presets.
+                let current = self.cfg.custom_family_total;
+                let next = if step_dir < 0 {
+                    presets
+                        .iter()
+                        .rev()
+                        .find(|&&v| v < current)
+                        .unwrap_or(&presets[presets.len() - 1])
                 } else {
-                    format!("Applied Phone Savings cap: ${cap}/tier (saved)!")
+                    presets
+                        .iter()
+                        .find(|&&v| v > current)
+                        .unwrap_or(&presets[0])
                 };
-                self.push_toast(
-                    "Cash & Bank",
-                    "Phone Savings Cap",
-                    &msg,
-                    Duration::from_secs(3),
-                    true,
-                );
+                self.request_family_limit(*next);
             }
             Action::CycleCashAccount => {
                 self.cash_account_idx = if dir < 0 {
@@ -12713,8 +12679,18 @@ impl MenyooState {
                 }
             }
             Action::RefreshCashBalances => {
-                let _ = hook::enqueue(MainThreadCmd::RefreshCashBalances);
-                self.push_toast("Cash & Bank", "Refreshed", "Queried live Story Mode Wallet & Bank balances.", Duration::from_secs(2), false);
+                let queued = hook::enqueue(MainThreadCmd::RefreshCashBalances);
+                self.push_toast(
+                    "Cash & Bank",
+                    "Refresh Balances",
+                    if queued {
+                        "Requested account balances and limits."
+                    } else {
+                        "Refresh failed. Previous values may still be shown."
+                    },
+                    Duration::from_secs(3),
+                    false,
+                );
             }
             Action::AdjustWardrobeSeed => {
                 self.wardrobe_seed = ((self.wardrobe_seed as i32 + step_dir).rem_euclid(256)) as u32;
@@ -22249,8 +22225,8 @@ impl MenyooState {
                     self.cfg.pad_open_combo_trigger,
                 );
                 hook::set_cash_cap_target(self.cfg.custom_cash_cap);
-                hook::set_savings_cap_target(self.cfg.custom_savings_cap);
                 hook::set_keep_custom_cash_caps(self.cfg.keep_custom_cash_caps);
+                hook::set_family_total_target(self.cfg.custom_family_total);
                 hook::set_god_keep_dirt_blood(self.cfg.god_keep_dirt_blood);
                 hook::set_telekinesis_unarmed_lt(self.cfg.telekinesis_unarmed_lt);
                 self.npc_health_mult = self.cfg.npc_health_mult;
@@ -22615,24 +22591,23 @@ impl MenyooState {
                     );
                 }
             }
-            Action::RepairOverflowedCashCaps => {
-                let _ = hook::enqueue(MainThreadCmd::RepairOverflowedCashCaps);
+            Action::RepairOverflowedCashCaps | Action::RepairBuckMeAccounts => {
+                let (title, cmd) = if action == Action::RepairOverflowedCashCaps {
+                    ("Repair Cash Caps", MainThreadCmd::RepairOverflowedCashCaps)
+                } else {
+                    ("Repair Bank Accounts", MainThreadCmd::RepairBuckMeAccounts)
+                };
+                let queued = hook::enqueue(cmd);
                 self.push_toast(
                     "Cash & Bank",
-                    "Repaired Cash Caps",
-                    "Healed BuckMe accounts & clamped all cash leaf caps safely to <= $25M/slot!",
+                    title,
+                    if queued {
+                        "Repair requested. Refresh balances to check the result."
+                    } else {
+                        "Could not queue the repair."
+                    },
                     Duration::from_secs(4),
-                    true,
-                );
-            }
-            Action::RepairBuckMeAccounts => {
-                let _ = hook::enqueue(MainThreadCmd::RepairBuckMeAccounts);
-                self.push_toast(
-                    "Cash & Bank",
-                    "BuckMe Accounts Repaired",
-                    "Merged duplicate containers, rebalanced Savings tiers losslessly, and refreshed Phone Banking!",
-                    Duration::from_secs(4),
-                    true,
+                    false,
                 );
             }
             Action::ToggleWeaponsAnywhere => {
@@ -25057,10 +25032,12 @@ impl MenyooState {
         self.disable_cinematic_slowmo = false;
         self.disable_veh_cam_autocenter = false;
         self.unlock_cash_caps = false;
-        if self.cfg.keep_custom_cash_caps {
+        if self.cfg.keep_custom_cash_caps || self.cfg.custom_family_total != 0 {
             self.cfg.keep_custom_cash_caps = false;
+            self.cfg.custom_family_total = 0;
             let _ = self.cfg.save(&self.stuff_dir);
         }
+        hook::set_family_total_target(0);
         hook::set_keep_custom_cash_caps(false);
         self.bullet_time_on_aim = false;
         self.timescale = 1.0;
@@ -27950,8 +27927,9 @@ mod tests {
             "Total Net Cash",
             "Lock Wallet (Pocket Cash)",
             "Lock BuckMe (Checking)",
-            "Phone Savings Cap",
-            "Set Custom Savings Cap...",
+            "Family Account Limit",
+            "Set Family Limit...",
+            "Family Account Status",
         ] {
             assert!(
                 items.iter().any(|it| it.label == req),
@@ -27959,32 +27937,55 @@ mod tests {
             );
         }
 
-        // Cycle Phone Savings Cap from Follow Cash Cap (0) -> $5,000 -> persists to INI!
-        assert_eq!(s.cfg.custom_savings_cap, 0);
-        assert!(!s.cfg.keep_custom_cash_caps);
-        s.execute(Action::CycleSavingsCapLimit, 1);
-        assert_eq!(s.cfg.custom_savings_cap, 5_000);
-        assert!(s.cfg.keep_custom_cash_caps);
-        assert!(s.unlock_cash_caps);
+        assert_eq!(s.cfg.custom_family_total, 0);
+        assert!(items.iter().any(|it| it.action == Action::CycleFamilyTotal
+            && matches!(&it.right, ItemRight::Slider { text, .. } if text == "Story")));
+        s.execute(Action::CycleFamilyTotal, 1);
+        assert_eq!(s.cfg.custom_family_total, 2_500_000);
+        assert!(
+            s.build_items()
+                .iter()
+                .any(|it| it.action == Action::CycleFamilyTotal
+                    && matches!(&it.right, ItemRight::Slider { text, .. } if text == "$2,500,000"))
+        );
+        assert!(!s.cfg.keep_custom_cash_caps && !s.unlock_cash_caps);
+        assert_eq!(
+            hook::active_loop_mask_ex() & hook::LOOP_EX_UNLOCK_CASH_CAPS,
+            0
+        );
 
-        // Prompt SetCustomSavingsCap sets $500,000 cleanly and reloads on fresh MenyooState!
-        s.open_text_prompt(TextPromptKind::SetCustomSavingsCap);
-        if let Some(ref mut p) = s.text_prompt {
-            p.buffer = "500000".to_owned();
+        let enter = |s: &mut MenyooState, value: &str| {
+            s.open_text_prompt(TextPromptKind::SetFamilyTotal);
+            s.text_prompt.as_mut().unwrap().buffer = value.to_owned();
+            s.handle_text_input(None, false, true, false);
+        };
+        enter(&mut s, "2,500,001");
+        for invalid in ["-5000000", "999", "25000001", "2.5", "5,00,000", ""] {
+            enter(&mut s, invalid);
+            assert_eq!(s.cfg.custom_family_total, 2_500_001);
         }
-        s.handle_text_input(None, false, true, false);
-        assert_eq!(s.cfg.custom_savings_cap, 500_000);
-        assert_eq!(hook::savings_cap_target(), 500_000);
-
         let s2 = MenyooState::new_in_dir(dir.clone());
-        assert_eq!(s2.cfg.custom_savings_cap, 500_000);
-        assert!(s2.cfg.keep_custom_cash_caps);
-        assert!(s2.unlock_cash_caps);
-
-        // Reset restores defaults cleanly.
+        assert_eq!(s2.cfg.custom_family_total, 2_500_001);
+        assert!(!s2.cfg.keep_custom_cash_caps && !s2.unlock_cash_caps);
+        s.execute(Action::CycleFamilyTotal, 1);
+        assert_eq!(s.cfg.custom_family_total, 5_000_000);
+        s.execute(Action::ToggleUnlockCashCaps, 0);
+        assert!(s.cfg.keep_custom_cash_caps && s.unlock_cash_caps);
+        assert_eq!(s.cfg.custom_family_total, 5_000_000);
+        enter(&mut s, "0");
+        assert_eq!(s.cfg.custom_family_total, 0);
+        assert!(s.cfg.keep_custom_cash_caps && s.unlock_cash_caps);
+        s.execute(Action::CycleFamilyTotal, -1);
+        assert_eq!(s.cfg.custom_family_total, 25_000_000);
+        s.execute(Action::CycleCashCapLimit, 1);
+        s.execute(Action::ToggleUnlockCashCaps, 0);
+        assert_eq!(s.cfg.custom_family_total, 25_000_000);
+        assert!(!s.cfg.keep_custom_cash_caps && !s.unlock_cash_caps);
+        s.cfg.sync_with_config = false;
         s.reset_all_to_vanilla();
         assert!(!s.cfg.keep_custom_cash_caps);
-        hook::set_savings_cap_target(0);
+        assert_eq!(s.cfg.custom_family_total, 0);
+        assert_eq!(MenyooConfig::load(&dir).custom_family_total, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

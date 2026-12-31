@@ -482,7 +482,7 @@ impl MenyooState {
                 items.push(MenuItem::sep("---Live Story Mode Balances---"));
                 items.push(MenuItem::tag("Pocket Cash", fmt_bal_cap(d.cash_pocket, d.cap_pocket), "Live Pocket cash / engine cap (shop-spendable, top-right green icon)", true));
                 items.push(MenuItem::tag("Checking (BuckMe)", fmt_bal_cap(d.cash_wallet, d.cap_wallet), "Live BuckMe Checking balance / cap (purple icon & Phone Checking)", true));
-                items.push(MenuItem::tag("Phone Savings", fmt_bal_cap(d.cash_savings, d.cap_savings), "Live Phone Banking Savings balance / cap (matches Phone Savings 1:1!)", true));
+                items.push(MenuItem::tag("Phone Savings", fmt_bal_cap(d.cash_savings, d.cap_savings), "Last known family account balance / limit. Refresh balances to update.", true));
                 items.push(MenuItem::tag("Safe / Stash Bag", fmt_bal_cap(d.cash_bank, d.cap_safe), "Live Safehouse Safe / Stash Bag balance / cap (top-right green bag icon)", true));
                 items.push(MenuItem::tag(
                     "Total Net Cash",
@@ -520,7 +520,7 @@ impl MenyooState {
                     "Lock Cash",
                     self.player_lock_cash,
                     Action::ToggleLockCash,
-                    "Freezes your current cash balances so spending never deducts money.",
+                    "Locks Pocket, Checking and Safe balances. Family deposits remain available.",
                     true,
                 ));
                 items.push(MenuItem::toggle(
@@ -534,38 +534,44 @@ impl MenyooState {
                     "Unlock Cash Caps (Spendable)",
                     self.unlock_cash_caps || hook::cash_caps_unlocked(),
                     Action::ToggleUnlockCashCaps,
-                    "Raises Pocket, Checking, Phone Savings & Safe caps (persists across reloads!)",
+                    "Adjust Pocket, Checking and Safe caps. Set the family account limit separately.",
                     true,
                 ));
                 items.push(MenuItem::slider(
                     "Cash Cap Limit",
                     fmt_dollars(self.cfg.custom_cash_cap),
                     Action::CycleCashCapLimit,
-                    "Global cap preset ($20K..$25M/slot; up to $200M Checking / $125M Savings safely!)",
+                    "Per-slot limit for Pocket, Checking and Safe.",
                     true,
                 ));
                 items.push(MenuItem::option(
                     "Set Custom Cash Cap...",
                     Action::OpenTextPrompt(TextPromptKind::SetCustomCashCap),
-                    "Type any exact custom dollar cap per slot ($1,000 - $25,000,000; anti-overflow!)",
+                    "Enter $1,000 to $25,000,000 per slot. Excludes Phone Savings.",
                     true,
                 ));
-                let sav_cap_val = if self.cfg.custom_savings_cap <= 0 {
-                    "Follow Cash Cap".to_owned()
+                let family_total = if self.cfg.custom_family_total == 0 {
+                    "Story".to_owned()
                 } else {
-                    fmt_dollars(self.cfg.custom_savings_cap)
+                    fmt_dollars(self.cfg.custom_family_total)
                 };
                 items.push(MenuItem::slider(
-                    "Phone Savings Cap",
-                    sav_cap_val,
-                    Action::CycleSavingsCapLimit,
-                    "Dedicated Phone Savings limit (Follow Cash Cap or $5K..$25M/slot; zero overflow!)",
+                    "Family Account Limit",
+                    family_total,
+                    Action::CycleFamilyTotal,
+                    "Set a total for Phone Savings. This does not change your balance.",
                     true,
                 ));
                 items.push(MenuItem::option(
-                    "Set Custom Savings Cap...",
-                    Action::OpenTextPrompt(TextPromptKind::SetCustomSavingsCap),
-                    "Type an exact Phone Savings limit (0 = Follow Cash Cap, or $1K - $25M/slot)!",
+                    "Set Family Limit...",
+                    Action::OpenTextPrompt(TextPromptKind::SetFamilyTotal),
+                    "Enter the total in dollars, or 0 for the story limit. Old per-tier settings are ignored.",
+                    true,
+                ));
+                items.push(MenuItem::tag(
+                    "Family Account Status",
+                    hook::family_status_text(),
+                    "Check the requested limit here. Phone Savings shows the last balance and limit.",
                     true,
                 ));
                 items.push(MenuItem::option(
@@ -577,7 +583,7 @@ impl MenyooState {
                 items.push(MenuItem::option(
                     "Repair BuckMe Accounts",
                     Action::RepairBuckMeAccounts,
-                    "Merges duplicate bank containers & rebalances Savings tiers ($0 cash lost)!",
+                    "Repairs duplicate Checking containers without moving family deposits.",
                     true,
                 ));
                 let acct_names = [
