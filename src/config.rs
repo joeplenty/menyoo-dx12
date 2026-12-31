@@ -350,9 +350,7 @@ pub static PAD_OPEN_COMBO_MASK: AtomicU32 = AtomicU32::new(PAD_OPEN_COMBO_DEFAUL
 /// order-agnostic matching for `LB + RB` / `L3 + R3`).
 pub static PAD_OPEN_COMBO_TRIGGER: AtomicU32 = AtomicU32::new(0);
 
-/// Safe custom cash cap bounds per leaf slot (`$1,000 ..= $25,000,000`; across all 21 finite
-/// story cash leaves `$525M < i32::MAX / 4` -> up to `$200M` Checking / `$125M` Savings with zero
-/// signed-`i32` BuckMe `Limit $0K` overflow!).
+/// Bounds for each non-family cash slot and, separately, the entire family account.
 pub const CUSTOM_CASH_CAP_MIN: i64 = 1_000;
 pub const CUSTOM_CASH_CAP_MAX: i64 = 25_000_000;
 pub const CUSTOM_CASH_CAP_DEFAULT: i64 = 25_000_000;
@@ -370,18 +368,33 @@ pub const CUSTOM_CASH_CAP_PRESETS: [i64; 9] = [
     20_000,
 ];
 
-/// Curated Phone Savings Cap presets (`0` = Follow Cash Cap Limit, or exact `$5K..=$25M`/leaf override, `#39`).
-pub const CUSTOM_SAVINGS_CAP_PRESETS: [i64; 9] = [
+/// Whole-account dollar amounts. Zero restores the game's chapter-based family limit.
+pub const CUSTOM_FAMILY_TOTAL_PRESETS: [i64; 6] = [
     0,
-    5_000,
-    50_000,
-    100_000,
-    500_000,
-    1_000_000,
+    2_500_000,
     5_000_000,
     10_000_000,
+    20_000_000,
     25_000_000,
 ];
+
+/// Parse dollar amounts consistently in the prompt and INI. Reject invalid signs,
+/// decimals, broken thousands groups and overflow rather than changing the amount.
+pub(crate) fn parse_cap_dollars(text: &str, allow_default: bool) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit() || c == b',') {
+        return None;
+    }
+    if text.contains(',') {
+        let mut groups = text.split(',');
+        if !(1..=3).contains(&groups.next()?.len()) || groups.any(|g| g.len() != 3) {
+            return None;
+        }
+    }
+    let value = text.replace(',', "").parse::<i64>().ok()?;
+    ((allow_default && value == 0) || (CUSTOM_CASH_CAP_MIN..=CUSTOM_CASH_CAP_MAX).contains(&value))
+        .then_some(value)
+}
 
 /// Returns `true` strictly for the symmetric 2-button combos that players naturally press together
 /// in either order (`LB + RB` / `L1 + R1` and `L3 + R3`, `#48`).
@@ -1574,11 +1587,13 @@ pub struct MenyooConfig {
     pub pad_open_combo_mask: u32,
     /// Explicit last-pressed trigger button bit for custom-ordered asymmetric open combos (`0` = canonical rightmost, `#48`).
     pub pad_open_combo_trigger: u32,
-    /// Custom Story Mode cash cap target (`$1,000 ..= $250,000,000`, default `$250,000,000`, `#39`).
+    /// Per-slot custom limit for non-family accounts.
     pub custom_cash_cap: i64,
-    /// Optional dedicated Phone Savings cap override (`0` = follow `custom_cash_cap`, or `$1,000..=$250M`, `#39`).
+    /// Legacy per-tier amount, retained only for INI compatibility. Never apply as a total.
     pub custom_savings_cap: i64,
-    /// Re-apply configured custom Cash / Phone Savings caps automatically on startup (`default = false`, `#39`).
+    /// Independent total for the entire family account in dollars. Zero uses game defaults.
+    pub custom_family_total: i64,
+    /// Re-apply non-family cash caps automatically on startup.
     pub keep_custom_cash_caps: bool,
     /// Keep world time scale at `1.0x` during unwanted death/arrest/crash/killcam slow-motion (`[gameplay]`).
     pub disable_cinematic_slowmo: bool,
@@ -2023,6 +2038,7 @@ impl Default for MenyooConfig {
             pad_open_combo_trigger: 0,
             custom_cash_cap: CUSTOM_CASH_CAP_DEFAULT,
             custom_savings_cap: 0,
+            custom_family_total: 0,
             keep_custom_cash_caps: false,
             disable_cinematic_slowmo: false,
             freecam_mouse_look: true,
@@ -2888,6 +2904,13 @@ impl MenyooConfig {
                         };
                     }
                 }
+                ("gameplay", "custom_family_total")
+                | ("player", "custom_family_total")
+                | ("", "custom_family_total") => {
+                    if let Some(total) = parse_cap_dollars(v, true) {
+                        cfg.custom_family_total = total;
+                    }
+                }
                 ("gameplay", "keep_custom_cash_caps")
                 | ("player", "keep_custom_cash_caps")
                 | ("", "keep_custom_cash_caps") => {
@@ -3683,6 +3706,7 @@ impl MenyooConfig {
              npc_health_mult = {:.2}\n\
              custom_cash_cap = {}\n\
              custom_savings_cap = {}\n\
+             custom_family_total = {}\n\
              keep_custom_cash_caps = {}\n\n\
              [keybinds]\n\
              ragdoll = {}\n\
@@ -4002,6 +4026,11 @@ impl MenyooConfig {
                 0
             } else {
                 self.custom_savings_cap.clamp(CUSTOM_CASH_CAP_MIN, CUSTOM_CASH_CAP_MAX)
+            },
+            if (CUSTOM_CASH_CAP_MIN..=CUSTOM_CASH_CAP_MAX).contains(&self.custom_family_total) {
+                self.custom_family_total
+            } else {
+                0
             },
             b(self.keep_custom_cash_caps),
             vk_name(self.custom_binds[0]),
@@ -5681,11 +5710,58 @@ mod tests {
         let parsed = MenyooConfig::parse_ini(&ini);
         assert_eq!(parsed.custom_cash_cap, 500_000);
         assert_eq!(parsed.custom_savings_cap, 100_000);
+        assert_eq!(parsed.custom_family_total, 0);
         assert!(parsed.keep_custom_cash_caps);
 
         let follow = MenyooConfig::parse_ini("[gameplay]\ncustom_savings_cap = 0\nkeep_custom_cash_caps = false\n");
         assert_eq!(follow.custom_savings_cap, 0);
         assert!(!follow.keep_custom_cash_caps);
+    }
+
+    #[test]
+    fn family_total_ini_is_independent_and_never_inherits_a_per_tier_amount() {
+        for legacy in [
+            "",
+            "custom_savings_cap = 0",
+            "custom_savings_cap = 25000000",
+        ] {
+            let ini = format!(
+                "[gameplay]\ncustom_cash_cap = 25000000\nkeep_custom_cash_caps = true\n{legacy}\n"
+            );
+            let cfg = MenyooConfig::parse_ini(&ini);
+            assert_eq!(cfg.custom_family_total, 0);
+            for total in CUSTOM_FAMILY_TOTAL_PRESETS
+                .into_iter()
+                .chain([1_000, 2_500_001])
+            {
+                let cfg = MenyooConfig::parse_ini(&format!("{ini}custom_family_total = {total}\n"));
+                let parsed = MenyooConfig::parse_ini(&cfg.format_ini());
+                assert_eq!(parsed.custom_family_total, total);
+                assert_eq!(parsed.custom_cash_cap, 25_000_000);
+                assert!(parsed.keep_custom_cash_caps);
+            }
+        }
+    }
+
+    #[test]
+    fn family_total_rejects_bad_input_without_reinterpreting_the_amount() {
+        assert_eq!(parse_cap_dollars("2,500,001", true), Some(2_500_001));
+        assert_eq!(parse_cap_dollars("0", false), None);
+        for bad in [
+            "",
+            "-1000000",
+            "0.00",
+            "999",
+            "25,000,001",
+            "1,23,000",
+            "2M",
+            "9999999999999999999999",
+        ] {
+            assert_eq!(parse_cap_dollars(bad, true), None, "{bad}");
+            let ini =
+                format!("[gameplay]\ncustom_family_total = 5000000\ncustom_family_total = {bad}\n");
+            assert_eq!(MenyooConfig::parse_ini(&ini).custom_family_total, 5_000_000);
+        }
     }
 
     #[test]
@@ -5987,7 +6063,7 @@ mod tests {
         assert_eq!(CUSTOM_CASH_CAP_MAX, 25_000_000);
         assert_eq!(CUSTOM_CASH_CAP_DEFAULT, 25_000_000);
         assert!(CUSTOM_CASH_CAP_PRESETS.iter().all(|&p| p <= CUSTOM_CASH_CAP_MAX));
-        assert!(CUSTOM_SAVINGS_CAP_PRESETS.iter().all(|&p| p <= CUSTOM_CASH_CAP_MAX));
+        assert!(CUSTOM_FAMILY_TOTAL_PRESETS.iter().all(|&p| p <= CUSTOM_CASH_CAP_MAX));
         let legacy_250m = MenyooConfig::parse_ini(
             "[gameplay]\ncustom_cash_cap = 250000000\ncustom_savings_cap = 250000000\n",
         );
