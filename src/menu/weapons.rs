@@ -373,6 +373,24 @@ impl MenyooState {
                     format!("Rescan Live Attachments ({} Found)", self.live_attachments.len())
                 };
                 items.push(MenuItem::option(&scan_lbl, Action::ScanLiveAttachments, "Scans live 3D weapon scopes, suppressors, magazines & grips!", true));
+                let auto = hook::suppressor::enabled() != 0;
+                items.push(MenuItem::toggle(
+                    "Auto Suppressor", auto, Action::ToggleAutoSuppressor,
+                    "Fit on draw in story mode with VISE. Turning off keeps fitted parts.",
+                    true,
+                ));
+                items.push(MenuItem::tag(
+                    "Suppressor", hook::suppressor::status().into(),
+                    "Draw the weapon again to retry.", true,
+                ));
+                if !auto {
+                    for (gun, part, name) in hook::suppressor::options() {
+                        items.push(MenuItem::option(
+                            &format!("{name} [{part:08X}]"), Action::FitSuppressor(gun, part),
+                            "Fit this suppressor on the held weapon once.", true,
+                        ));
+                    }
+                }
                 if self.last_equipped_att_hash != 0 {
                     items.push(MenuItem::option(
                         &format!("Remove Last Attachment (0x{:08X})", self.last_equipped_att_hash),

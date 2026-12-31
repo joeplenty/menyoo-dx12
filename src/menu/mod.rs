@@ -2171,6 +2171,8 @@ pub enum Action {
     AdjustWeaponDirt,
     AdjustWeaponRust,
     ScanLiveAttachments,
+    ToggleAutoSuppressor,
+    FitSuppressor(u32, u32),
     EquipLiveAttachment(usize),
     RemoveLiveAttachment(usize),
     // Schema v12.0 Live Waypoint Setter/Clearer & Real MetaPed Outfits
@@ -18697,6 +18699,12 @@ impl MenyooState {
                 self.wep_rust = self.wep_rust.clamp(0.0, 1.0);
                 let _ = hook::enqueue(MainThreadCmd::SetWeaponWearChannels { soot: self.wep_soot, dirt: self.wep_dirt, rust: self.wep_rust });
             }
+            Action::FitSuppressor(gun, part) => {
+                hook::suppressor::fit_once(gun, part);
+            }
+            Action::ToggleAutoSuppressor => {
+                hook::suppressor::set_enabled(hook::suppressor::enabled() == 0);
+            }
             Action::ScanLiveAttachments => {
                 self.rescan_live_attachments(false);
             }
@@ -24954,6 +24962,7 @@ impl MenyooState {
     /// Master 1-click Reset Everything to Vanilla / Default (`v3.1.2`):
     /// Zeroes all gameplay loops/cheats and restores world, vehicle, camera, body & original character!
     pub fn reset_all_to_vanilla(&mut self) {
+        hook::suppressor::set_enabled(false);
         // 1. Player toggles & scales
         self.player_invincible = false;
         self.cfg.free_purchases = false;
