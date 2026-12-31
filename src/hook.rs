@@ -8819,6 +8819,7 @@ pub fn install(base: u64, rvas: &RvaTable) -> Result<(), &'static str> {
     if base == 0 {
         return Err("Offline preview mode (launch title to install hook)");
     }
+    suppressor::start();
     if !rvas.loaded || rvas.main_tick_callsite == 0 || rvas.main_tick_orig_target == 0 {
         return Err("main_tick_callsite / main_tick_orig_target missing in rvas.json");
     }
@@ -11189,6 +11190,7 @@ fn install_raw_callsite(
 
 /// Restores the exact original 4-byte `rel32` displacement cleanly.
 pub fn uninstall() -> Result<(), &'static str> {
+    suppressor::shutdown();
     // If native metabolism height scaling is active, dispatch `SetPlayerScale(1.0)` on the real
     // engine main thread BEFORE unhooking so `ped_clear_scale_override` + `ped_set_scale_metab(1.0)`
     // restores `[ped+0x5c]=0`, `[ped+0x6c]=0`, and the base `phBound` race-free!
@@ -12255,7 +12257,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let need_escort = pending_escort && (tick % 4 == 0);
 
     // Ultra-fast idle path (~10 ns) when no commands, no pending spawns, and no active loops.
+    let check_suppressor = tick % 10 == 7 && suppressor::needs_tick();
     if batch.is_empty()
+        && !check_suppressor
         && !need_per_tick
         && !need_veh_rainbow
         && !need_veh_rainbow_neon
@@ -12679,6 +12683,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     // 5c. First-Person ped visibility hygiene, Detached Photo/Drone Cam, & Extra Chaos/Powers/Photo Freeze.
     step_first_person_and_detached_cam(base, &rvas, loops, loops_ex, tick, menu_open);
     step_extra_powers_and_photo_freeze(base, &rvas, loops_ex, tick, menu_open);
+    if check_suppressor {
+        suppressor::step(base, &rvas);
+    }
 
     // 5d. Schema v11.0 Extended Loops (Player Powers, Eagle Eye, Animal Ride, Carry, Tow, Slam, Triggerbot,
     //     Tranq Rounds, PTFX Flame/Wheel Trails, Teleporter Portals, Live FOV Lock, Rope Tether, Task Seq)!
@@ -127293,3 +127300,6 @@ mod tests {
         assert_eq!(compute_overridden_weapon_damage(18.0, 1.0, true), 1.0);
     }
 }
+
+#[path = "suppressor/mod.rs"]
+pub(crate) mod suppressor;
