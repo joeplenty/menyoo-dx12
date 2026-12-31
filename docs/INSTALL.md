@@ -38,6 +38,7 @@ Menyoo DX12 supports three install methods from the same universal binary so it 
   - Copy and rename `dxgi.dll` to **`menyoo.dll`** (or **`MenyooDX12.dll`**) inside your runner's `mods\` folder.
   - Place `menyooStuff\` either inside `mods\` or in the parent runner folder.
   - When loaded under a name other than `dxgi.dll`, Menyoo hooks DXGI automatically without touching `dxgi.dll` — including late-attach fallback if injected mid-game after the swapchain already exists.
+  - **Vodka Continued:** its **Native** renderer does not load `dxgi.dll` from the runner folder, so use this mode there. The **Legacy** renderer keeps using `dxgi.dll`. Both copies can stay installed, the second one stays inactive.
 
 ### Changing the Open Hotkey
 

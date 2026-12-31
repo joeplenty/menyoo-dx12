@@ -13012,6 +13012,11 @@ fn scan_known_input_modules_silent(include_ctrl: bool, outside_dllmain: bool) {
             hook_module_input_iat_once_ex(h, include_ctrl, true);
         }
     }
+    // Vodka Continued's Native renderer runs the converted game as the program and reads the input in this DLL.
+    let native_host = unsafe { GetModuleHandleA(b"hustler_game.dll\0".as_ptr()) as usize };
+    if native_host >= 0x10000 {
+        hook_module_input_iat_once_ex(native_host, include_ctrl, false);
+    }
     if outside_dllmain {
         scan_enumerated_input_modules_outside_dllmain(include_ctrl);
     }
