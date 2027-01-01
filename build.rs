@@ -504,6 +504,17 @@ fn emit_preview_version_res(out_dir: &PathBuf) {
 }
 
 fn main() {
+    // Build the inventory adapter with MSVC for its structured exception boundary.
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
+    if env::var("TARGET").as_deref() == Ok("x86_64-pc-windows-msvc") {
+        println!("cargo:rerun-if-changed=src/wheel/booking.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("src/wheel/booking.cpp")
+            .compile("menyoo_wheel");
+    }
+
     println!("cargo:rerun-if-env-changed=MENYOO_EMBED_RVAS_PATH");
     println!("cargo:rerun-if-changed=build.rs");
 

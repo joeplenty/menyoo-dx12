@@ -4584,6 +4584,9 @@ struct CachedModernCard {
     pixels: Vec<u32>,
 }
 
+#[path = "wheel/panel.rs"]
+mod wheel_panel;
+
 pub struct MenyooRenderer {
     pub canvas: Canvas,
     text: TextRasterizer,
@@ -4847,6 +4850,28 @@ impl MenyooRenderer {
         // 4d. Plugin SDK v2 custom 2D HUD overlay queue (0.00 ms atomic bypass when empty!).
         if allow_ext && super::plugins::has_plugin_draw_cmds() {
             self.draw_plugin_overlay_cmds();
+            self.canvas.commit_dirty_region();
+        }
+
+        // Keep the native wheel and its centre visible. This is a passive HUD,
+        // never a menu panel, modal control or input capture target.
+        if allow_ext && !state.is_open && !spooner_cam_live && state.text_prompt.is_none()
+            && let Some(hud) = crate::hook::wheel::hud()
+        {
+            let bottom = if state.cfg.cinematic_bars {
+                144
+            } else if crate::menu::manual_trans_pad_hud_visible() {
+                112
+            } else {
+                42
+            };
+            if let Some(hash) = hud.candidate {
+                self.draw_locker_candidate(
+                    &state.stuff_dir, hash, hud.variant, &hud.title, &hud.detail, &hud.hint, bottom,
+                );
+            } else {
+                self.draw_wheel_hud(&hud.title, &hud.detail, &hud.hint, hud.tone, bottom);
+            }
             self.canvas.commit_dirty_region();
         }
 

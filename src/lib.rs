@@ -35,6 +35,10 @@ pub mod plugins;
 pub mod postfx;
 pub mod previews;
 pub mod render;
+#[path = "wheel/image.rs"]
+mod wheel_image;
+#[path = "wheel/items.rs"]
+mod wheel_items;
 pub mod scripts;
 pub mod sound;
 pub mod trainer;
@@ -6797,6 +6801,9 @@ pub fn xinput_toggle_chord_suppress_mask(raw_buttons: u16) -> u16 {
 /// asymmetric presses (`#48`).
 #[inline]
 pub fn raw_hid_toggle_chord_suppress_bridge_mask(bridge_mask: u32) -> u32 {
+    if enabled() && config::controller_support_enabled() && hook::wheel::consumes_raw_horizontal(bridge_mask) {
+        return bridge_mask & 0x380;
+    }
     if !enabled() || !config::controller_support_enabled() || !config::pad_open_combo_enabled() {
         return 0;
     }
@@ -7228,6 +7235,7 @@ pub fn has_overlay_to_draw() -> bool {
     ensure_input_thread();
     BRIDGE.overlay_active.load(Ordering::Acquire)
         || hook::timed_randomizer_hud_active()
+        || hook::wheel::hud_visible()
         || menu::manual_trans_pad_hud_visible()
         || plugins::has_plugin_draw_cmds()
         || coop::should_draw_any_hud()
@@ -7309,11 +7317,15 @@ pub fn record_present_overlay(
     let scoreboard_now = coop_scoreboard_visible();
     let scoreboard_just_hid = PREV_COOP_SCOREBOARD_DRAWN.swap(scoreboard_now, Ordering::Relaxed)
         && !scoreboard_now;
+    static PREV_WHEEL: AtomicBool = AtomicBool::new(false);
+    let wheel_visible = hook::wheel::hud_visible();
+    let wheel_closed = PREV_WHEEL.swap(wheel_visible, Ordering::Relaxed) && !wheel_visible;
     let has_ext_draws = plugins::has_plugin_draw_cmds()
+        || wheel_visible
         || coop::should_draw_any_hud()
         || scoreboard_now;
     let had_ext_draws = PREV_PLUGIN_DRAWS.load(Ordering::Relaxed);
-    let need_ext_clear = (had_ext_draws && !has_ext_draws) || scoreboard_just_hid;
+    let need_ext_clear = (had_ext_draws && !has_ext_draws) || scoreboard_just_hid || wheel_closed;
     if !rt.state.has_visible_hud() && !has_ext_draws && !need_ext_clear {
         drop(rt);
         if gpu::composited_png_pending() {
@@ -7338,7 +7350,7 @@ pub fn record_present_overlay(
         need_ext_clear,
         elapsed_ms,
         rt.state.dirty,
-        plugins::has_plugin_draw_cmds(),
+        plugins::has_plugin_draw_cmds() || wheel_visible,
         coop::nametags_need_redraw,
     );
     if should_render {

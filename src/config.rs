@@ -1725,6 +1725,8 @@ pub struct MenyooConfig {
     pub disable_hunger_tiredness: bool,
     pub hide_back_weapons: bool,
     pub all_weapons_driveby: bool,
+    /// Opt in to the VISE-backed weapon locker on the controller wheel.
+    pub wheel_locker: bool,
     /// `v4.1.0` (`GH #90 #2`, `GH #32`): Bypass gym workout cooldowns & prevent shop/safehouse disturbance lockdowns.
     pub no_gym_cooldown: bool,
     pub prevent_shop_lockdown: bool,
@@ -2114,6 +2116,7 @@ impl Default for MenyooConfig {
             disable_hunger_tiredness: false,
             hide_back_weapons: false,
             all_weapons_driveby: false,
+            wheel_locker: false,
             no_gym_cooldown: false,
             prevent_shop_lockdown: false,
             dx12_vtable_probe: true,
@@ -2712,6 +2715,7 @@ impl MenyooConfig {
                 | ("settings", "all_weapons_driveby") => {
                     cfg.all_weapons_driveby = b();
                 }
+                ("weapons", "wheel_locker") => cfg.wheel_locker = b(),
                 ("player", pk) if pk.starts_with("body_profile_") => {
                     if let Some(rest) = pk.strip_prefix("body_profile_") {
                         for (idx, &slug) in BODY_PROFILE_SLUGS.iter().enumerate() {
@@ -3612,7 +3616,8 @@ impl MenyooConfig {
              no_recoil_perfect_acc = {}\n\
              dismember_filter_mode = {}\n\
              hide_back_weapons = {}\n\
-             all_weapons_driveby = {}\n\n\
+             all_weapons_driveby = {}\n\
+             wheel_locker = {}\n\n\
              [player]\n\
              permanent_skin_enabled = {}\n\
              permanent_skin_hash64 = 0x{:016X}\n\
@@ -3927,6 +3932,7 @@ impl MenyooConfig {
             self.dismember_filter_mode.min(2),
             b(self.hide_back_weapons),
             b(self.all_weapons_driveby),
+            b(self.wheel_locker),
             b(self.permanent_skin_enabled),
             self.permanent_skin_hash64,
             b(self.separate_protag_body_profiles),
@@ -5145,6 +5151,22 @@ pub fn resolve_stuff_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_locker_is_opt_in_and_round_trips_independently() {
+        assert!(!MenyooConfig::parse_ini("[weapons]\nall_weapons_driveby = true").wheel_locker);
+        assert!(!MenyooConfig::parse_ini("[weapons]\nwheel_locker = invalid").wheel_locker);
+        assert!(!MenyooConfig::parse_ini("[player]\nwheel_locker = true").wheel_locker);
+        for value in [true, false] {
+            let cfg = MenyooConfig::parse_ini(&format!("[weapons]\nwheel_locker = {value}\n"));
+            assert_eq!(cfg.wheel_locker, value);
+            let saved = cfg.format_ini();
+            assert_eq!(saved.matches("wheel_locker = ").count(), 1);
+            let restored = MenyooConfig::parse_ini(&saved);
+            assert_eq!(restored.wheel_locker, value);
+            assert!(!restored.all_weapons_driveby);
+        }
+    }
 
     #[test]
     fn population_and_proxy_log_round_trip() {

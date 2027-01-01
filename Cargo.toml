@@ -44,6 +44,9 @@ menyoo-relay = { path = "crates/menyoo-relay", optional = true }
 tracing = "0.1"
 zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
+[target.'cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))'.build-dependencies]
+cc = "1"
+
 [dev-dependencies]
 tempfile = "3"
 

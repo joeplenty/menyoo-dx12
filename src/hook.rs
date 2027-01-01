@@ -36,6 +36,13 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use super::menu::BRIDGE;
 use super::trainer::{self, RvaTable};
 
+#[path = "wheel/api.rs"]
+mod wheel_api;
+#[path = "wheel/carry.rs"]
+mod wheel_carry;
+pub(crate) use wheel_api::wheel;
+static WHEEL_STOPPING: AtomicBool = AtomicBool::new(false);
+
 /// Bitmask flags for continuous per-frame / periodic main-thread trainer loops.
 pub const LOOP_PLAYER_GOD: u64 = 1 << 0;
 pub const LOOP_NEVER_WANTED: u64 = 1 << 1;
@@ -8819,6 +8826,7 @@ pub fn install(base: u64, rvas: &RvaTable) -> Result<(), &'static str> {
     if base == 0 {
         return Err("Offline preview mode (launch title to install hook)");
     }
+    wheel_api::start();
     if !rvas.loaded || rvas.main_tick_callsite == 0 || rvas.main_tick_orig_target == 0 {
         return Err("main_tick_callsite / main_tick_orig_target missing in rvas.json");
     }
@@ -11189,6 +11197,7 @@ fn install_raw_callsite(
 
 /// Restores the exact original 4-byte `rel32` displacement cleanly.
 pub fn uninstall() -> Result<(), &'static str> {
+    wheel_api::shutdown();
     // If native metabolism height scaling is active, dispatch `SetPlayerScale(1.0)` on the real
     // engine main thread BEFORE unhooking so `ped_clear_scale_override` + `ped_set_scale_metab(1.0)`
     // restores `[ped+0x5c]=0`, `[ped+0x6c]=0`, and the base `phBound` race-free!
@@ -12228,7 +12237,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let need_radio_mute = VEH_RADIO_MUTE_LOCK.load(Ordering::Relaxed);
 
     let need_live_speed = LIVE_VEH_SPEED_WATCH_TICKS.load(Ordering::Relaxed) > 0;
+    let need_wheel = wheel::needs_main(tick);
     let need_per_tick = (loops & PER_TICK_MASK) != 0
+        || need_wheel
         || need_density
         || need_ex
         || need_custom_grip
@@ -12540,6 +12551,9 @@ extern "system" fn menyoo_main_tick_trampoline() {
     let pt_mov = (prof && ((loops & PER_TICK_MASK) != 0 || freecam_active)).then(Instant::now);
     if freecam_active || FREECAM_LOOK_SEEDED.load(Ordering::Relaxed) {
         step_freecam_mouse_look(base, &rvas, freecam_active, cam_menu_paused);
+    }
+    if need_wheel {
+        wheel::primary(base, &rvas, freecam_active || spooner_live_cam || menu_open);
     }
     if (loops & LOOP_FREECAM_NOCLIP) == 0 && NOCLIP_ANCHOR_VALID.load(Ordering::Relaxed) {
         NOCLIP_ANCHOR_VALID.store(false, Ordering::Release);
@@ -27927,10 +27941,38 @@ fn record_inv_diag(base: u64, rvas: &RvaTable, inv: u64) -> u32 {
 /// wheel slot placement via `desc+0x64` item-info hash, with ordered overflow/table fallbacks)
 /// + `CWeaponInventory::AddWeaponAmmo`.
 fn add_weapon_via_wep_inv(base: u64, rvas: &RvaTable, inv: u64, weapon_hash32: u32) -> u32 {
+    add_weapon_to_inventory(base, rvas, inv, weapon_hash32, None)
+}
+
+// A wheel order is tied to one owner's active inventory. A rejection must
+// never redirect the same order to the batch giver's overflow inventory.
+fn add_wheel_weapon(
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    weapon_hash32: u32,
+    expected_inv: u32,
+) -> u32 {
+    if matches!(expected_inv, 0 | u32::MAX) {
+        return 0;
+    }
+    add_weapon_to_inventory(base, rvas, inv, weapon_hash32, Some(expected_inv))
+}
+
+fn add_weapon_to_inventory(
+    base: u64,
+    rvas: &RvaTable,
+    inv: u64,
+    weapon_hash32: u32,
+    expected: Option<u32>,
+) -> u32 {
     if weapon_hash32 == 0 || inv < 0x10000 || rvas.fn_inv_add_weapon == 0 {
         return 0;
     }
     let inv_id = record_inv_diag(base, rvas, inv);
+    if expected.is_some_and(|id| id != inv_id) {
+        return 0;
+    }
     let reason = if rvas.weapon_add_reason != 0 {
         rvas.weapon_add_reason
     } else if rvas.give_loadout_reason != 0 {
@@ -27964,7 +28006,8 @@ fn add_weapon_via_wep_inv(base: u64, rvas: &RvaTable, inv: u64, weapon_hash32: u
 
     let mut out_tx_id: u32 = 0;
     let mut matched_mode: u32 = 0;
-    for (mode, hash_off, target_inv_id, remove_if_present) in attempts {
+    let limit = if expected.is_some() { 1 } else { attempts.len() };
+    for (mode, hash_off, target_inv_id, remove_if_present) in attempts.into_iter().take(limit) {
         let mut desc = trainer::WeaponAddDesc::default();
         desc.raw[0x28..0x2c].copy_from_slice(&1u32.to_le_bytes());
         desc.raw[0x2c..0x30].copy_from_slice(&1u32.to_le_bytes());
@@ -27983,6 +28026,9 @@ fn add_weapon_via_wep_inv(base: u64, rvas: &RvaTable, inv: u64, weapon_hash32: u
             break;
         }
     }
+    if expected.is_some() && out_tx_id == 0 {
+        return 0;
+    }
     WEAPONS_GIVEN.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut hist) = GRANTED_WEP_HASHES.try_lock()
         && !hist.contains(&weapon_hash32)
@@ -27996,7 +28042,9 @@ fn add_weapon_via_wep_inv(base: u64, rvas: &RvaTable, inv: u64, weapon_hash32: u
         DIAG_LAST_GIVE_TX.store(out_tx_id, Ordering::Relaxed);
     }
 
-    if rvas.fn_inv_add_weapon_ammo != 0 {
+    if rvas.fn_inv_add_weapon_ammo != 0
+        && (expected.is_none() || crate::wheel_items::info(weapon_hash32).is_none())
+    {
         let ammo_reason = if rvas.give_loadout_reason != 0 {
             rvas.give_loadout_reason
         } else {
