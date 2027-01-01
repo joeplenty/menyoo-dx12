@@ -3,6 +3,11 @@
 use super::*;
 
 impl MenyooState {
+    // Pause All Cheats must suspend input without changing the saved opt-in.
+    pub(super) fn sync_wheel_locker(&self) {
+        hook::wheel::set_enabled(self.cfg.wheel_locker && self.cheats_paused_snapshot.is_none());
+    }
+
     pub(super) fn build_weapons_items(&self, sub: SubmenuId, proxy: bool, _has_trainer: bool) -> Option<Vec<MenuItem>> {
         let mut items = Vec::with_capacity(24);
         match sub {
@@ -173,6 +178,23 @@ impl MenyooState {
                     }
                     items.push(MenuItem::option(&scan_w_lbl, Action::ScanLiveWeapons, "Scans available weapons from live gameplay memory.", true));
                     items.push(MenuItem::option("Assign Selected -> Nearest NPC", Action::AssignSelectedWeaponNearestNpc, "Quick-equips your selected NPC weapon onto the nearest human NPC!", true));
+                    items.push(MenuItem::toggle(
+                        "L1/LB Wheel Locker",
+                        self.cfg.wheel_locker,
+                        Action::ToggleWheelLocker,
+                        "Hold L1/LB, aim right stick, use D-pad left/right. Release to equip. Circle/B cancels.",
+                        true,
+                    ));
+                    items.push(MenuItem::tag(
+                        "Wheel Status",
+                        if self.cheats_paused_snapshot.is_some() {
+                            "All Cheats Paused".into()
+                        } else {
+                            hook::wheel::status()
+                        },
+                        "Requires VISE and pad shortcuts. Confirming may grant a weapon you don't own.",
+                        true,
+                    ));
 
                     let show_flat = !self.weapon_search.is_empty() || self.wep_category_idx != 0;
                     if !self.live_weapons.is_empty() && !show_flat {
@@ -666,5 +688,56 @@ impl MenyooState {
             _ => return None,
         }
         Some(items)
+    }
+}
+
+#[cfg(test)]
+mod wheel_locker_tests {
+    use super::*;
+
+    #[test]
+    fn wheel_locker_favourite_reload_pause_and_reset() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = MenyooState::new_in_dir(tmp.path().to_path_buf());
+        let check = |s: &MenyooState, enabled: bool| {
+            let rows = s.build_items_for(SubmenuId::WeaponBrowser);
+            let mut toggles = rows.iter().filter(|row| row.action == Action::ToggleWheelLocker);
+            assert!(matches!(toggles.next().unwrap().right, ItemRight::ToggleGlobe(on) if on == enabled));
+            assert!(toggles.next().is_none());
+            assert_eq!(s.cfg.wheel_locker, enabled);
+            assert!(rows.iter().any(|row| row.action == Action::ScanLiveWeapons));
+        };
+
+        check(&state, false);
+        assert_eq!(state.toggle_favourite_entry(SubmenuId::WeaponBrowser, "L1/LB Wheel Locker"), Some(true));
+        let favourites = state.build_items_for(SubmenuId::Favourites);
+        assert!(favourites.iter().any(|row| row.action == Action::ToggleWheelLocker));
+        state.execute(Action::ToggleWheelLocker, 0);
+        check(&state, true);
+        assert!(MenyooConfig::load(tmp.path()).wheel_locker);
+        state.cfg.wheel_locker = false;
+        state.hot_reload_all();
+        check(&state, true);
+
+        state.execute(Action::TogglePauseAllCheats, 0);
+        assert!(state.cheats_paused_snapshot.as_ref().unwrap().wheel_locker);
+        assert!(MenyooConfig::load(tmp.path()).wheel_locker);
+        state.execute(Action::TogglePauseAllCheats, 0);
+        check(&state, true);
+        state.weapon_browser_folder = Some(0);
+        assert!(!state.build_items_for(SubmenuId::WeaponBrowser).iter()
+            .any(|row| row.action == Action::ToggleWheelLocker));
+        state.weapon_browser_folder = None;
+        state.reset_all_to_vanilla();
+        check(&state, false);
+        assert!(!MenyooConfig::load(tmp.path()).wheel_locker);
+
+        state.cfg.sync_with_config = false;
+        state.execute(Action::ToggleWheelLocker, 0);
+        check(&state, true);
+        assert!(!MenyooConfig::load(tmp.path()).wheel_locker);
+        state.execute(Action::ResetMenuSettings, 0);
+        check(&state, false);
     }
 }

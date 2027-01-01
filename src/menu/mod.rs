@@ -1834,6 +1834,7 @@ pub enum Action {
     RemoveAllWeaponsInclLocker,
     RefillAllAmmo,
     ScanLiveWeapons,
+    ToggleWheelLocker,
     CycleWeaponCategory,
     ClearWeaponSearch,
     GiveLiveWeapon(usize),
@@ -2862,6 +2863,7 @@ pub struct PausedCheatsSnapshot {
     pub hurt_protected_npcs: bool,
     pub multi_dismember: bool,
     pub all_weapons_driveby: bool,
+    pub wheel_locker: bool,
     pub fun_gun_mode: usize,
     pub gravity_gun_mode: bool,
     pub car_launch_gun_mode: bool,
@@ -2960,6 +2962,7 @@ impl PausedCheatsSnapshot {
             self.hurt_protected_npcs,
             self.multi_dismember,
             self.all_weapons_driveby,
+            self.wheel_locker,
             self.gravity_gun_mode,
             self.car_launch_gun_mode,
             self.veh_invincible,
@@ -5143,6 +5146,7 @@ impl MenyooState {
         state.disable_hunger_tiredness = state.cfg.disable_hunger_tiredness;
         state.hide_back_weapons = state.cfg.hide_back_weapons;
         state.all_weapons_driveby = state.cfg.all_weapons_driveby;
+        state.sync_wheel_locker();
         hook::set_strip_npc_gender_filter(state.cfg.strip_npc_gender_filter.min(2));
         state.disable_vignette = state.cfg.disable_vignette;
         state.disable_dof = state.cfg.disable_dof;
@@ -5448,6 +5452,7 @@ impl MenyooState {
     /// without restarting the game (`Ctrl+F7`).
     pub fn hot_reload_all(&mut self) {
         self.cfg = MenyooConfig::load(&self.stuff_dir);
+        self.sync_wheel_locker();
         self.rvas = RvaTable::load(&self.stuff_dir);
         self.disable_all_npcs = self.cfg.disable_all_npcs;
         self.disable_all_traffic = self.cfg.disable_all_traffic;
@@ -8742,6 +8747,7 @@ impl MenyooState {
         self.disable_hunger_tiredness = self.cfg.disable_hunger_tiredness;
         self.hide_back_weapons = self.cfg.hide_back_weapons;
         self.all_weapons_driveby = self.cfg.all_weapons_driveby;
+        self.sync_wheel_locker();
         hook::set_strip_npc_gender_filter(self.cfg.strip_npc_gender_filter.min(2));
         self.sync_wardrobe_preview_cam();
         self.disable_vignette = self.cfg.disable_vignette;
@@ -13693,6 +13699,19 @@ impl MenyooState {
             Action::GiveAllWeapons => {
                 self.execute(Action::GiveTacticalLoadout, 0);
             }
+            Action::ToggleWheelLocker => {
+                self.cfg.wheel_locker = !self.cfg.wheel_locker;
+                self.sync_wheel_locker();
+                if self.cfg.sync_with_config && self.cfg.save(&self.stuff_dir).is_err() {
+                    self.push_toast(
+                        "Weapon Locker",
+                        "Save Failed",
+                        "Could not save the wheel locker setting.",
+                        Duration::from_secs(3),
+                        false,
+                    );
+                }
+            }
             Action::ScanLiveWeapons => {
                 self.rescan_live_weapons(false, false);
                 self.current_op = 0;
@@ -15866,7 +15885,10 @@ impl MenyooState {
                 } else {
                     let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                     match hook::install(base, &self.rvas) {
-                        Ok(()) => self.push_toast("Main-Thread Hook", "LIVE Active", "Installed 5-byte CALL rel32 dispatcher!", Duration::from_secs(4), true),
+                        Ok(()) => {
+                            self.sync_wheel_locker();
+                            self.push_toast("Main-Thread Hook", "LIVE Active", "Installed 5-byte CALL rel32 dispatcher!", Duration::from_secs(4), true);
+                        }
                         Err(e) => {
                             sound::play(MenuSound::Error);
                             self.push_toast("Main-Thread Hook", "Status", e, Duration::from_secs(4), false);
@@ -22239,6 +22261,7 @@ impl MenyooState {
             },
             Action::ResetMenuSettings => {
                 self.cfg = MenyooConfig::default();
+                self.sync_wheel_locker();
                 crate::render::bump_custom_font_reload();
                 crate::config::set_block_all_game_input_while_open(
                     self.cfg.block_all_game_input_while_open,
@@ -24513,6 +24536,7 @@ impl MenyooState {
             hurt_protected_npcs: self.hurt_protected_npcs,
             multi_dismember: self.multi_dismember,
             all_weapons_driveby: self.all_weapons_driveby,
+            wheel_locker: self.cfg.wheel_locker,
             fun_gun_mode: self.fun_gun_mode,
             gravity_gun_mode: self.gravity_gun_mode,
             car_launch_gun_mode: self.car_launch_gun_mode,
@@ -24616,6 +24640,7 @@ impl MenyooState {
         self.hurt_protected_npcs = false;
         self.multi_dismember = false;
         self.all_weapons_driveby = false;
+        hook::wheel::set_enabled(false);
         self.fun_gun_mode = 0;
         self.gravity_gun_mode = false;
         self.car_launch_gun_mode = false;
@@ -24768,6 +24793,7 @@ impl MenyooState {
         self.hurt_protected_npcs = s.hurt_protected_npcs;
         self.multi_dismember = s.multi_dismember;
         self.all_weapons_driveby = s.all_weapons_driveby;
+        self.sync_wheel_locker();
         self.fun_gun_mode = s.fun_gun_mode;
         self.gravity_gun_mode = s.gravity_gun_mode;
         self.car_launch_gun_mode = s.car_launch_gun_mode;
@@ -25028,6 +25054,9 @@ impl MenyooState {
         self.disable_hunger_tiredness = false;
         self.hide_back_weapons = false;
         self.all_weapons_driveby = false;
+        let persist_wheel_reset = self.cfg.wheel_locker && self.cfg.sync_with_config;
+        self.cfg.wheel_locker = false;
+        self.sync_wheel_locker();
         self.cfg.strip_npc_gender_filter = 0;
         let _ = hook::enqueue(MainThreadCmd::ClearCustomGroomingLock);
         self.disable_vignette = false;
@@ -25254,7 +25283,7 @@ impl MenyooState {
         if !hook::enqueue(MainThreadCmd::SetVehDensity(1.0)) && pop_base != 0 {
             let _ = trainer::direct_set_veh_density(pop_base, &self.rvas, 1.0);
         }
-        if had_density_cfg_override {
+        if had_density_cfg_override || persist_wheel_reset {
             let _ = self.cfg.save(&self.stuff_dir);
         }
         let _ = hook::enqueue(MainThreadCmd::SetRadarZoomScale(1.0));
